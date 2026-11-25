@@ -109,7 +109,6 @@ bool DelayReturn::callback(const Callback& callback)
     judging = laterRefreshes;
     laterSince.reset();
     ignoreUpTo = callback.lastPicture;
-    ++made;
     return true;
 }
 

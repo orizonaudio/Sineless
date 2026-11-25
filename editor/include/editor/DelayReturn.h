@@ -77,16 +77,14 @@ public:
     // The window is on another display: everything starts again.
     void displayChanged();
 
-    // The wait in use, and how many returns were made. For tests and the benchmark.
+    // The wait in use. For tests and the benchmark.
     [[nodiscard]] double waitSeconds() const { return wait; }
-    [[nodiscard]] std::uint64_t returns() const { return made; }
 
 private:
     void take(const Landed& landed, double time);
     void reach(bool byReturn);
 
     double wait = kFirstWaitSeconds;
-    std::uint64_t made = 0;
     // Pictures numbered up to this were drawn before the queue last drained or the link paused,
     // and say nothing of the pictures after.
     std::uint64_t ignoreUpTo = 0;
