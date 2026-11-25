@@ -84,6 +84,13 @@ struct Display
         }
         return returns - before;
     }
+    // A refresh the display link skipped (a busy machine): no callback, so no word to the policy,
+    // and the queue is one shorter, as at a callback that drew nothing.
+    void skipped()
+    {
+        time += 1.0 / rate;
+        drain();
+    }
     // A picture misses the window server's deadline: this one and every later one a refresh
     // later.
     void late()
@@ -399,6 +406,77 @@ TEST_P(DelayReturnAtRate, StartsAgainAfterAPause)
     display.time += 30.0;
     display.run(1.0);
     display.lateThenReturn();
+    EXPECT_DOUBLE_EQ(display.policy.waitSeconds(), wait);
+}
+
+// A refresh the display link skips drains the queue with no word to the policy: the pictures
+// landing at the shortest again are what says so. No return follows, which would repeat a picture
+// for nothing.
+TEST_P(DelayReturnAtRate, MakesNoReturnOnceASkippedCallbackBroughtTheDelayBack)
+{
+    Display display(GetParam());
+    display.run(5.0);
+    display.late();
+    display.run(1.0);
+    display.skipped();
+    EXPECT_EQ(display.run(300.0), 0U);
+    EXPECT_EQ(display.depth, DelayReturn::kShortestRefreshesAfterTarget);
+}
+
+// A minute held is a minute held, however the shorter delay was reached: a view that got lighter
+// and came back by itself earns the short wait back too.
+TEST_P(DelayReturnAtRate, HalvesTheWaitAfterComingBackByItselfToo)
+{
+    Display display(GetParam());
+    display.run(5.0);
+    for (int loss = 0; loss < 4; ++loss) {
+        display.lateThenReturn();
+        display.run(1.0);
+    }
+    display.late();
+    display.run(1.0);
+    display.step(false); // Comes back by itself.
+    const double grown = display.policy.waitSeconds();
+    ASSERT_GT(grown, 2.0 * DelayReturn::kFirstWaitSeconds);
+    display.run(DelayReturn::kHeldSeconds + 2.0);
+    EXPECT_DOUBLE_EQ(display.policy.waitSeconds(), grown / 2.0);
+}
+
+// A picture late within a minute of a return, and a callback that drew nothing before it has even
+// landed: the queue is back where the return left it, so when that picture lands a refresh late
+// it is no loss of what the return gained, and the wait stays.
+TEST_P(DelayReturnAtRate, LeavesTheWaitWhenACallbackDrewNothingBeforeALatePictureLanded)
+{
+    Display display(GetParam());
+    display.run(5.0);
+    display.lateThenReturn();
+    display.run(1.0);
+    display.late();
+    display.step();
+    display.step(false);
+    display.run(1.0);
+    EXPECT_DOUBLE_EQ(display.policy.waitSeconds(), DelayReturn::kFirstWaitSeconds);
+    EXPECT_EQ(display.run(300.0), 0U);
+}
+
+// Hidden and shown again after the shorter delay has held for minutes: the minutes held before
+// do not count a second time, so the wait is as it was and a view at the deadline is not
+// brought back, and lost, sooner than it had earned.
+TEST_P(DelayReturnAtRate, KeepsTheWaitThroughAPauseAfterItHeldForMinutes)
+{
+    Display display(GetParam());
+    display.run(5.0);
+    for (int loss = 0; loss < 5; ++loss) {
+        display.lateThenReturn();
+        display.run(1.0);
+    }
+    const double grown = display.policy.waitSeconds();
+    display.run(2.0 * DelayReturn::kHeldSeconds + 10.0);
+    const double wait = display.policy.waitSeconds();
+    ASSERT_DOUBLE_EQ(wait, grown / 4.0);
+    display.policy.pause();
+    display.time += 30.0;
+    display.run(1.0);
     EXPECT_DOUBLE_EQ(display.policy.waitSeconds(), wait);
 }
 
