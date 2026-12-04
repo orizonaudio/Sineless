@@ -207,6 +207,17 @@ protected:
                     scene.barcode ? &*scene.barcode : nullptr);
     }
 
+    // The picture a renderer made now draws of the frame: none of its targets existed before.
+    std::optional<Picture> drawWithNewRenderer(std::size_t width, std::size_t height,
+                                               const FrameView& frame, const TraceView& view)
+    {
+        std::unique_ptr<MetalTraceRenderer> kept = MetalTraceRenderer::create(device);
+        std::swap(renderer, kept);
+        auto drawn = draw(width, height, &frame, view, 1.0);
+        std::swap(renderer, kept);
+        return drawn;
+    }
+
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
     std::unique_ptr<MetalTraceRenderer> renderer;
@@ -937,6 +948,151 @@ TEST_F(MetalTraceRendererTest, ReportsARefusedTargetForADifferencesFilledLane)
     const auto drawn = draw(*difference);
     ASSERT_TRUE(drawn);
     expectSamePicture(*difference, *drawn);
+}
+
+// A frame of `count` traces, as Multi's lanes or Single's views, each a ramp across the screen at a
+// height of its own, so every coverage target the frame uses holds some of its picture. It owns the
+// values the frame's spans point into.
+struct TracesFrame
+{
+    std::vector<std::vector<float>> values;
+    FrameView frame;
+};
+
+TracesFrame tracesFrame(std::size_t count, bool views = false)
+{
+    constexpr std::uint32_t kPoints = 40;
+    TracesFrame out;
+    out.frame.mode = protocol::FrameMode::kMinMax;
+    out.frame.pointCount = kPoints;
+    out.values.reserve(count);
+    for (std::size_t trace = 0; trace < count; ++trace) {
+        std::vector<float>& values = out.values.emplace_back();
+        for (std::uint32_t point = 0; point < kPoints; ++point) {
+            const float value = -0.9f +
+                                1.6f * static_cast<float>(point) / static_cast<float>(kPoints - 1) +
+                                0.012f * static_cast<float>(trace);
+            values.insert(values.end(), {value, value});
+        }
+        if (views) {
+            out.frame.views.push_back({.channelView = static_cast<int>(trace), .values = values});
+        } else {
+            out.frame.lanes.emplace_back(values);
+        }
+    }
+    return out;
+}
+
+// A trace view that draws every view and lane in a colour that shows on its screen.
+TraceView visibleTraces()
+{
+    TraceView view;
+    view.viewColours.fill({1.0f, 1.0f, 1.0f, 1.0f});
+    view.fallbackColours = {
+        {1.0f, 0.4f, 0.2f, 1.0f}, {0.2f, 0.8f, 1.0f, 1.0f}, {0.6f, 1.0f, 0.3f, 1.0f}};
+    view.screen = {0.0f, 0.0f, 0.0f, 1.0f};
+    return view;
+}
+
+// The traces a window shows first and the traces it shows next, at one size.
+struct Growth
+{
+    std::size_t first = 0;
+    bool firstAsViews = false;
+    std::size_t then = 0;
+};
+
+// Every pair of the lane counts either side of each step in the targets needed (the first and the
+// last trace of each target), and Single's views before each of them.
+std::vector<Growth> growths()
+{
+    std::vector<std::size_t> counts;
+    for (std::size_t count = 1; count <= protocol::kMaxLanes; ++count) {
+        if (count == 1 || count == protocol::kMaxLanes ||
+            coverageTargets(count) != coverageTargets(count - 1) ||
+            coverageTargets(count) != coverageTargets(count + 1)) {
+            counts.push_back(count);
+        }
+    }
+    std::vector<Growth> out;
+    for (const std::size_t then : counts) {
+        out.push_back({.first = protocol::kChannelViewCount, .firstAsViews = true, .then = then});
+        for (const std::size_t first : counts) {
+            out.push_back({.first = first, .firstAsViews = false, .then = then});
+        }
+    }
+    return out;
+}
+
+std::string growthName(const ::testing::TestParamInfo<Growth>& info)
+{
+    return std::to_string(info.param.first) + (info.param.firstAsViews ? "Views" : "Lanes") +
+           "Then" + std::to_string(info.param.then) + "Lanes";
+}
+
+class MetalTraceRendererGrowth : public MetalTraceRendererTest,
+                                 public ::testing::WithParamInterface<Growth>
+{
+protected:
+    static constexpr std::size_t kWidth = 240;
+    static constexpr std::size_t kHeight = 120;
+};
+
+// A window holds the coverage targets its traces have needed, not all four: Metal is asked for
+// another only when a frame has more traces than the targets made so far hold (Single's views and
+// up to four lanes fit the first). So with the memory refused from the second frame on, that frame
+// is drawn exactly when it needs no more targets than the first did. And a frame drawn after one
+// with fewer or more traces is the picture a renderer made for it draws.
+TEST_P(MetalTraceRendererGrowth, AsksForACoverageTargetOnlyWhenAFramesTracesNeedIt)
+{
+    const Growth& growth = GetParam();
+    const TracesFrame first = tracesFrame(growth.first, growth.firstAsViews);
+    const TracesFrame then = tracesFrame(growth.then);
+    const TraceView view = visibleTraces();
+    ASSERT_TRUE(draw(kWidth, kHeight, &first.frame, view, 1.0));
+    renderer->refuseCoverageTargetsForTesting(true);
+    const bool grows = coverageTargets(growth.then) > coverageTargets(growth.first);
+    EXPECT_EQ(draw(kWidth, kHeight, &then.frame, view, 1.0).has_value(), !grows);
+    renderer->refuseCoverageTargetsForTesting(false);
+
+    // Granted: the targets a renderer has after the first frame, grown for the next or more than
+    // it reads.
+    renderer = MetalTraceRenderer::create(device);
+    ASSERT_TRUE(draw(kWidth, kHeight, &first.frame, view, 1.0));
+    const auto drawn = draw(kWidth, kHeight, &then.frame, view, 1.0);
+    ASSERT_TRUE(drawn);
+    const auto expected = drawWithNewRenderer(kWidth, kHeight, then.frame, view);
+    ASSERT_TRUE(expected);
+    EXPECT_EQ(drawn->pixels, expected->pixels);
+}
+
+INSTANTIATE_TEST_SUITE_P(Traces, MetalTraceRendererGrowth, ::testing::ValuesIn(growths()),
+                         growthName);
+
+// A window resized keeps only the targets the frame it then shows needs: after every lane at one
+// size and a single lane at another, Metal refusing more memory refuses every lane at the new
+// size. Granted, the lanes are drawn there as a renderer made at that size draws them.
+TEST_F(MetalTraceRendererTest, KeepsOnlyTheCoverageTargetsAFrameNeedsWhenTheSizeChanges)
+{
+    const TracesFrame every = tracesFrame(protocol::kMaxLanes);
+    const TracesFrame one = tracesFrame(1);
+    const TraceView view = visibleTraces();
+    constexpr std::size_t kWidth = 300;
+    constexpr std::size_t kHeight = 160;
+    ASSERT_TRUE(draw(240, 120, &every.frame, view, 1.0));
+    ASSERT_TRUE(draw(kWidth, kHeight, &one.frame, view, 1.0));
+    renderer->refuseCoverageTargetsForTesting(true);
+    EXPECT_FALSE(draw(kWidth, kHeight, &every.frame, view, 1.0));
+    renderer->refuseCoverageTargetsForTesting(false);
+
+    renderer = MetalTraceRenderer::create(device);
+    ASSERT_TRUE(draw(240, 120, &every.frame, view, 1.0));
+    ASSERT_TRUE(draw(kWidth, kHeight, &one.frame, view, 1.0));
+    const auto drawn = draw(kWidth, kHeight, &every.frame, view, 1.0);
+    ASSERT_TRUE(drawn);
+    const auto expected = drawWithNewRenderer(kWidth, kHeight, every.frame, view);
+    ASSERT_TRUE(expected);
+    EXPECT_EQ(drawn->pixels, expected->pixels);
 }
 
 // The frame barcode is drawn on every picture the switch is on for, whatever the renderer takes

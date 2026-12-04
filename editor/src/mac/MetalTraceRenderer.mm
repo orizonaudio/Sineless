@@ -516,9 +516,6 @@ public:
     {
         const auto width = static_cast<double>(target.width);
         const auto height = static_cast<double>(target.height);
-        if (!fitCoverage(target.width, target.height)) {
-            return Result::kOutOfMemory;
-        }
 
         // The traces: views in ChannelView order, or lanes, each in its own lane of the screen.
         std::vector<std::span<const float>> blocks;
@@ -534,6 +531,14 @@ public:
         }
         if (blocks.size() > kTracesPerPass) {
             blocks.resize(kTracesPerPass);
+        }
+        // The coverage targets the frame's traces need, and always the first: Metal refusing the
+        // memory is then found as the window opens or its size changes, traces or none, and the
+        // composite has a target for the slots it does not read.
+        const bool traces = !blocks.empty() && frame->pointCount > 0;
+        if (!fitCoverage(target.width, target.height,
+                         std::max<std::size_t>(1, coverageTargets(traces ? blocks.size() : 0)))) {
+            return Result::kOutOfMemory;
         }
         // A difference's lane is filled, not traced (differenceAreas): its parts are drawn as
         // traces are, in a pass and a target of their own, under the lanes; its own wave is not
@@ -599,7 +604,6 @@ public:
             addBarcode(over, *barcode, width, height, pixelRatio);
         }
 
-        const bool traces = !blocks.empty() && frame->pointCount > 0;
         std::size_t valueCount = 0;
         if (traces) {
             for (const auto& block : blocks) {
@@ -705,8 +709,10 @@ public:
             // Then the traces layered over the screen, once.
             [encoder setRenderPipelineState:compositePipeline];
             [encoder setFragmentBytes:&composite length:sizeof(composite) atIndex:0];
+            // A slot the composite does not read holds the first target, as above.
             for (std::size_t index = 0; index < kCoverageTargets; ++index) {
-                [encoder setFragmentTexture:coverage[index] atIndex:index];
+                [encoder setFragmentTexture:coverage[index] != nil ? coverage[index] : coverage[0]
+                                    atIndex:index];
             }
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         }
@@ -751,22 +757,31 @@ private:
         return static_cast<float>((clip + 1.0) / 2.0 * size);
     }
 
-    // The coverage targets at the target's size, all four allocated together, as the page does.
-    bool fitCoverage(NSUInteger width, NSUInteger height)
+    // The first `targets` coverage targets at the target's size, as the page makes them
+    // (trace-renderer.ts, fitCoverage): those of another size are released, and each is made when a
+    // frame's traces first need it, so a window holds the targets of the most traces it has shown
+    // at its size, not all four (each is 4 bytes a pixel, used or not).
+    bool fitCoverage(NSUInteger width, NSUInteger height, std::size_t targets)
     {
-        if (coverage[0] != nil && coverage[0].width == width && coverage[0].height == height) {
-            return true;
+        if (coverage[0] != nil && (coverage[0].width != width || coverage[0].height != height)) {
+            coverage = {};
         }
-        MTLTextureDescriptor* descriptor =
-            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                               width:width
-                                                              height:height
-                                                           mipmapped:NO];
-        descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        descriptor.storageMode = MTLStorageModePrivate;
-        for (auto& texture : coverage) {
-            texture = refuseTargets ? nil : [device newTextureWithDescriptor:descriptor];
-            if (texture == nil) {
+        MTLTextureDescriptor* descriptor = nil;
+        for (std::size_t index = 0; index < targets; ++index) {
+            if (coverage[index] != nil) {
+                continue;
+            }
+            if (descriptor == nil) {
+                descriptor = [MTLTextureDescriptor
+                    texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                 width:width
+                                                height:height
+                                             mipmapped:NO];
+                descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+                descriptor.storageMode = MTLStorageModePrivate;
+            }
+            coverage[index] = refuseTargets ? nil : [device newTextureWithDescriptor:descriptor];
+            if (coverage[index] == nil) {
                 coverage = {};
                 return false;
             }
@@ -849,7 +864,7 @@ private:
             blocks.size(), view.layout, frame.compared(), view.highlightedTrace(frame));
         CompositeUniforms composite;
         composite.traces = static_cast<std::int32_t>(blocks.size());
-        composite.attachments = static_cast<std::int32_t>((blocks.size() + 3) / 4);
+        composite.attachments = static_cast<std::int32_t>(coverageTargets(blocks.size()));
         id<MTLRenderCommandEncoder> encoder = nil;
         std::size_t bound = kCoverageTargets;
         for (std::size_t place = 0; place < blocks.size(); ++place) {
