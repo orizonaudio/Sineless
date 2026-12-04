@@ -1,0 +1,34 @@
+// What the parts of the page read of the page as a whole. Each value has one owner, which writes
+// it; the others read it here. A part is handed the page as the few of these it reads.
+import type { TraceShape } from "../../protocol/src/enums.ts";
+import type { SettingsStore } from "./store/settings-store.ts";
+import type { LaneSets } from "./view/lane-sets.ts";
+import type { Shown } from "./view/shown.ts";
+import type { ViewWindow } from "./view/zoom.ts";
+
+// The screen's size and the pixel ratio the canvases were last sized for.
+export interface Sized {
+  readonly width: number;
+  readonly height: number;
+  readonly ratio: number;
+}
+
+export interface PageState {
+  // The settings, as the engine reported them.
+  readonly store: SettingsStore;
+  // What the frame on screen says (shown.ts).
+  readonly shown: Shown;
+  // Multi's lane sets, as they are named and coloured.
+  readonly laneSets: LaneSets;
+  // Whether the editor draws the traces itself (macOS), as its snapshot said.
+  readonly nativeTraces: boolean;
+  readonly sized: Sized | undefined;
+  // The part of the span on screen, which zooming and panning change.
+  readonly view: ViewWindow;
+  // Whether the page waits for a trigger, which dims the traces.
+  readonly waiting: boolean;
+  // The overlaid trace highlighted, by its lane label's id.
+  readonly highlight: number | undefined;
+  // The style the traces are drawn in, as the setting says.
+  readonly traceShape: TraceShape;
+}
