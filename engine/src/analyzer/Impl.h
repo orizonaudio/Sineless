@@ -1,6 +1,8 @@
 #pragma once
 
 #include "analyzer/CommandInbox.h"
+#include "analyzer/Crop.h"
+#include "analyzer/FrameBody.h"
 #include "analyzer/Reads.h"
 #include "engine/Analyzer.h"
 
@@ -55,6 +57,7 @@ public:
 
 private:
     using Commands = analysis::Commands;
+    using Crop = analysis::Crop;
 
     // The last window shown while live, which a freeze holds on to.
     struct Window
@@ -348,13 +351,6 @@ private:
     void resume(const Settings& settings, Commands& command);
     bool freeze(double sampleRate, std::uint64_t minimumSamples = 0,
                 std::optional<std::uint64_t> holdEnd = std::nullopt);
-    // Replaces each of the first `blocks` blocks of a raw frame's points, read with `crop`'s
-    // neighbours, by the wave through its samples at `factor` points per sample, with no curve
-    // across any of `seams(block)`, the joins in that block (a view's, a lane's, the sum's), as
-    // indices into it. Data after the blocks is kept.
-    void reconstruct(FrameHeaderValues& header, std::size_t blocks, const Crop& crop,
-                     std::size_t factor,
-                     const std::function<std::span<const std::size_t>(std::size_t)>& seams);
     bool render(const SampleSource& source, const Settings& settings, double sampleRate,
                 const Window& window, std::uint64_t sampleCount, std::size_t columns,
                 std::vector<std::byte>& frame);
@@ -362,6 +358,7 @@ private:
     Engine& engine;
     const InstanceRegistry& registry;
     analysis::Reads counted;
+    analysis::FrameBody body;
     HoldBuffer hold;
     SweepImage image;
     std::optional<SweepWindow> imageWindow; // The window `image` was built for.
@@ -756,20 +753,12 @@ private:
     std::vector<float> triggerSamples;
     std::vector<float> viewSamples;
     std::vector<float> scratch;
-    std::vector<float> reduced;
-    std::vector<float> frameData;
-    // Raw frames: the wave between the samples.
-    Reconstruction reconstruction;
-    // Min/max columns of windows reduced afresh: the wave around their extreme samples.
-    ColumnPeaks columnPeaks;
     // The joins in a sweep's columns: the views', a lane's, and the Compare sum's (the playhead's
     // and every lane's).
     std::vector<std::size_t> viewSeams;
     std::vector<std::size_t> laneSeams;
     std::vector<std::vector<std::size_t>> lanesSeams; // Each Multi lane's, in lane order.
     std::vector<std::size_t> sumSeams;
-    std::vector<float> upsampled;
-    std::vector<float> reconstructed;
 };
 
 } // namespace orizon::engine
