@@ -21,6 +21,7 @@ import {
 import type { TraceViewMessage } from "../../../protocol/src/messages.ts";
 import { graphicsMessages } from "../../src/app.ts";
 import type { ControlMessage } from "../../src/bridge/transport.ts";
+import { fallbackPalette } from "../../src/view/lanes.ts";
 import {
   byId,
   chips,
@@ -405,6 +406,59 @@ describe("native traces: what the page sends", () => {
       check(last, first);
     }
   });
+});
+
+// A lane with no colour from the host takes the palette's colour for its place in the list of
+// tracks, in the labels and in the traces alike: when a new list moves the places, the editor is
+// told the new colours.
+test("a new list of tracks that moves two uncoloured lanes sends their new colours", async () => {
+  const started = await startNative();
+  const track = (id: number, own = false) => ({
+    id,
+    name: "",
+    colour: null,
+    own,
+    instance: 0,
+    shown: true,
+  });
+  const lane = ({
+    id,
+    name,
+    colour,
+    own,
+    instance,
+  }: ReturnType<typeof track>) => ({
+    id,
+    name,
+    colour,
+    own,
+    instance,
+  });
+  const coloursOf = () =>
+    traceViews(started.sent)
+      .at(-1)
+      ?.laneSets.find((entry) => entry.laneSet === 41)
+      ?.lanes.map((each) => rgbOf(each.colour));
+  const palette = (place: number) => {
+    const colour = fallbackPalette[place] ?? 0;
+    return [(colour >> 16) & 0xff, (colour >> 8) & 0xff, colour & 0xff];
+  };
+  started.deliver({
+    type: "tracks",
+    tracks: [track(1, true), track(7), track(8)],
+  });
+  started.deliver({
+    type: "lanes",
+    laneSet: 41,
+    lanes: [lane(track(7)), lane(track(8))],
+  });
+  await expect.poll(coloursOf).toEqual([palette(1), palette(2)]);
+  // The host's tracks reordered: the two lanes change places in the list.
+  started.deliver({
+    type: "tracks",
+    tracks: [track(8), track(1, true), track(7)],
+  });
+  await expect.poll(coloursOf).toEqual([palette(2), palette(0)]);
 });
 
 // While Normal mode waits for a trigger, no frame comes to carry it: the page alone tells the
