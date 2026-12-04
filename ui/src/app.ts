@@ -23,7 +23,7 @@ import type { SettingName } from "../../protocol/src/settings.ts";
 import type { Backend } from "./bridge/backend.ts";
 import { element, rgba, screenPoint, token } from "./dom.ts";
 import { CheckList } from "./components/check-list.ts";
-import { cutName, fitCutNames } from "./components/cut-name.ts";
+import { fitCutNames } from "./components/cut-name.ts";
 import { DragField } from "./components/drag-field.ts";
 import { followDrag } from "./components/follow-drag.ts";
 import { clampTo, numberFields, type NumberField } from "./view/fields.ts";
@@ -34,7 +34,6 @@ import { StackedSummary } from "./components/stacked-summary.ts";
 import { streamGap, wheelUnit } from "./components/wheel-steps.ts";
 import { RenderLoop } from "./render/render-loop.ts";
 import {
-  traceLayering,
   screenLaneOf,
   screenLanes,
   sumCancellation,
@@ -42,7 +41,9 @@ import {
 } from "./render/trace-geometry.ts";
 import type { PageState, Sized } from "./page-state.ts";
 import { DrawingState } from "./render/drawing-state.ts";
+import { laneNameNodes } from "./components/lane-name.ts";
 import { Cursors } from "./screen/cursors.ts";
+import { Hover } from "./screen/hover.ts";
 import { readoutInterval, Status } from "./screen/status.ts";
 import { TriggerMarker } from "./screen/trigger-marker.ts";
 import type { Rgba, TraceStyle, TraceView } from "./render/trace-renderer.ts";
@@ -67,22 +68,16 @@ import {
   type GridSettingKind,
   type TimeBaseName,
 } from "./view/grid-settings.ts";
-import {
-  hoverReadout,
-  secondsFromSamples,
-  type HoverContext,
-  type HoverTrace,
-} from "./view/hover.ts";
+import { secondsFromSamples } from "./view/hover.ts";
 import { Inputs } from "./view/inputs.ts";
 import { laneY } from "./view/lane-pixels.ts";
 import {
   LaneSets,
   sumLaneId,
   viewColorTokens,
-  viewLabelId,
   type LabelStyle,
 } from "./view/lane-sets.ts";
-import { cssColour, laneName, laneStyles } from "./view/lanes.ts";
+import { cssColour, laneStyles } from "./view/lanes.ts";
 import { isMac, type HelpTopic, triggerModeHelp } from "./view/help.ts";
 import { brand } from "@brand/brand.ts";
 import {
@@ -104,7 +99,6 @@ import {
 import { shownOf, type Asked, type Shown } from "./view/shown.ts";
 import {
   clampPan,
-  readoutView,
   viewNames,
   viewOrder,
   viewToggleState,
@@ -167,42 +161,6 @@ interface ChoiceSummary {
 // The status bar's popovers, which CSS places above their buttons; the others open under their
 // field.
 const placedByStyle = new Set<string>(["about-popover", "grid-popover"]);
-// The hover readout keeps this far (CSS px) from the pointer.
-const hoverOffset = 14;
-
-// A lane's name as it is shown wherever a lane is named: the name alone, or, for one of several
-// instances on a track, the name with its number small and lowered after it (styled, as the
-// embedded fonts have no subscript digits) and, for a screen reader, the words that say what the
-// number is. A name too long for its place is cut in the middle (cut-name.ts), whole to a screen
-// reader; `live` where it stays on screen, so it follows its width and rolls under the pointer.
-function laneNameNodes(
-  lane: {
-    readonly name: string;
-    readonly instance: number;
-  },
-  live: boolean,
-  trigger?: HTMLElement,
-): HTMLElement[] {
-  const { name: text, number, spoken } = laneName(lane);
-  const name = cutName(
-    text,
-    trigger === undefined ? { live } : { live, trigger },
-  );
-  if (number === undefined || spoken === undefined) {
-    return [name];
-  }
-  const shown = document.createElement("span");
-  shown.className = "instance";
-  shown.setAttribute("aria-hidden", "true");
-  shown.textContent = number;
-  const said = document.createElement("span");
-  said.className = "visually-hidden";
-  said.textContent = spoken;
-  const whole = document.createElement("span");
-  whole.className = "lane-name";
-  whole.append(name, shown, said);
-  return [whole];
-}
 
 // A typed value that must be a whole number of its bare unit (`scale`: 0.01 for percent): that
 // value, divided rather than multiplied back so 57% is 0.57 exactly; undefined if not whole.
@@ -253,6 +211,8 @@ export class OscilloscopeApp implements PageState {
   private labelledZero = Number.NaN;
   // The chips, whether the page waits, the Meter's sample, and the readout schedule.
   private readonly status: Status;
+  // The hover readout and the highlighted trace.
+  private readonly hover: Hover;
   private readonly triggerMarker: TriggerMarker;
   private readonly cursors: Cursors;
   private lastZoomWheel = -Infinity; // When the last zooming wheel event came (ms).
@@ -280,12 +240,9 @@ export class OscilloscopeApp implements PageState {
   private gridSummary: StackedSummary | undefined;
   // The trigger's source: lit as the frame's trigger reads, not as the setting asks.
   private sourceChoices: Segmented | undefined;
-  // What the readouts were last read for at once, off their schedule; what the hover last
-  // followed at once; what the highlight was worked out from; and what the traces were last
-  // drawn again from (refresh).
+  // What the readouts were last read for at once, off their schedule, and what the traces were
+  // last drawn again from (refresh).
   private readonly passFrom = new Inputs();
-  private readonly hoverFrom = new Inputs();
-  private readonly highlightFrom = new Inputs();
   private readonly tracesFrom = new Inputs();
   // What the Source row last showed: the view lit and the views enabled.
   private readonly sourceRowShown = new Inputs();
@@ -296,13 +253,6 @@ export class OscilloscopeApp implements PageState {
   private readonly cycleShown = new Inputs();
   view: ViewWindow = fullView;
   private readonly freezeShown = new Inputs();
-  // The pointer over the traces, as fractions of the screen, for the hover readout.
-  private hover: { x: number; y: number } | undefined;
-  // One overlaid trace highlighted (FR-16.4), by its lane label's id, so it names the same trace in
-  // every frame: the label under the pointer, else the trace the hover readout reads; never saved.
-  private labelUnderPointer: number | undefined;
-  private readoutTrace: number | undefined;
-  highlight: number | undefined;
   // The Compare view: the fix preview, and the lane labels' readouts of each compared track (by
   // lane index) and of the sum, updated in place.
   private previewFix = false;
@@ -402,7 +352,7 @@ export class OscilloscopeApp implements PageState {
       traceShape: this.traceShape,
       dim: this.waiting,
       view: this.view,
-      ...this.highlightIndex(),
+      ...this.hover.highlightIndex(),
     });
     this.drawing = new DrawingState(this.traceCanvas, style, traceView, () => {
       this.loop.invalidate();
@@ -420,6 +370,9 @@ export class OscilloscopeApp implements PageState {
       },
     );
     this.buildControls();
+    this.hover = new Hover(this, () => {
+      this.refresh();
+    });
     this.triggerMarker = new TriggerMarker(this, (name, value) => {
       this.request(name, value);
     });
@@ -485,6 +438,10 @@ export class OscilloscopeApp implements PageState {
 
   get waiting(): boolean {
     return this.status.waiting;
+  }
+
+  get highlight(): number | undefined {
+    return this.hover.highlight;
   }
 
   get meter(): Status["meter"] {
@@ -1256,9 +1213,7 @@ export class OscilloscopeApp implements PageState {
     ) {
       return;
     }
-    // The chip under the pointer is gone: no leave event comes from it (Pointer Events 3, 4.1.3),
-    // so its highlight ends here, until the pointer moves again.
-    this.labelUnderPointer = undefined;
+    this.hover.labelsRebuilt();
     // Labels Off: no track or view is named, nor marked for samples that are not finite (the
     // status chip reports them), and no match shows. Compare's own lane keeps its label, which
     // holds its figure and its switch.
@@ -1445,7 +1400,7 @@ export class OscilloscopeApp implements PageState {
   }
 
   // What `frame`'s sum cancels (sumCancellation), worked out once per frame.
-  private sumCancellationOf(frame: Frame): SumCancellation | undefined {
+  sumCancellationOf(frame: Frame): SumCancellation | undefined {
     if (this.cancellation?.frame !== frame) {
       this.cancellation = { frame, value: sumCancellation(frame) };
     }
@@ -1663,200 +1618,7 @@ export class OscilloscopeApp implements PageState {
     }
   }
 
-  // The traces as the hover readout sees them, in lane order, named.
-  private hoverContext(frame: Frame): HoverContext {
-    let traces: HoverTrace[];
-    let overlaid = 0;
-    if (frame.lanes.length > 0) {
-      const styles = this.shown.lanes;
-      traces = frame.lanes.map((values, index) => ({
-        name: styles[index]?.name ?? `Track ${String(index + 1)}`,
-        instance: styles[index]?.instance ?? 0,
-        values,
-      }));
-      overlaid = this.shown.ownLane;
-    } else {
-      const source = readoutView(frame);
-      traces = [];
-      for (const [view, values] of frame.views) {
-        if (view === source) {
-          overlaid = traces.length;
-        }
-        traces.push({ name: viewNames[view], values });
-      }
-    }
-    return {
-      frame,
-      traces,
-      overlaid,
-      layout: this.layout(),
-      view: this.view,
-      a4: this.store.number("concertPitch"),
-      cancellation: () => this.sumCancellationOf(frame),
-    };
-  }
-
-  // The overlaid trace highlighted (FR-16.4), by its label's id: the lane label under the pointer,
-  // else the trace the hover readout reads; none where traceLayering highlights nothing (Stack,
-  // Compare's lane, a lane of one) and none for a label with no track to name (Compare's, or a lane
-  // whose set has not arrived, which the editor could not find either). The traces and the
-  // editor's message follow it (refresh), live or frozen.
-  private updateHighlight(): void {
-    const frame = this.shown.frame;
-    const labels = this.shown.labels;
-    if (
-      !this.highlightFrom.changed(
-        this.labelUnderPointer,
-        this.readoutTrace,
-        labels,
-        this.layout(),
-        frame !== undefined,
-        this.shown.compared,
-      )
-    ) {
-      return;
-    }
-    const id =
-      this.labelUnderPointer ??
-      (this.readoutTrace === undefined
-        ? undefined
-        : labels[this.readoutTrace]?.id);
-    const index = labels.findIndex((label) => label.id === id);
-    const named = id !== undefined && (id >= 0 || id <= viewLabelId);
-    this.highlight =
-      frame !== undefined &&
-      named &&
-      traceLayering(
-        labels.length,
-        this.layout(),
-        frame.comparison !== undefined,
-        index,
-      ).dimmed.includes(true)
-        ? id
-        : undefined;
-  }
-
-  // The highlighted trace's index in the last frame, as the page's renderer takes it.
-  private highlightIndex(): { highlight?: number } {
-    const index = this.shown.labels.findIndex(
-      (label) => label.id === this.highlight,
-    );
-    return this.highlight === undefined || index < 0
-      ? {}
-      : { highlight: index };
-  }
-
-  // Shows what lies under the pointer, beside it, with a line at the column or point read and a
-  // band over the cycle measured; hidden while a help tooltip shows.
-  private updateHover(): void {
-    const node = element("hover-readout");
-    const line = element("hover-line");
-    const band = element("hover-cycle");
-    const frame = this.shown.frame;
-    const readout =
-      this.store.get("hoverReadout") === "on" &&
-      this.hover !== undefined &&
-      frame !== undefined &&
-      element("help-tip").hidden
-        ? hoverReadout(this.hoverContext(frame), this.hover.x, this.hover.y)
-        : undefined;
-    // Shown over the overlaid traces, the readout's trace is highlighted (FR-16.4).
-    this.readoutTrace = readout?.trace;
-    if (readout === undefined || this.hover === undefined) {
-      node.hidden = true;
-      line.hidden = true;
-      band.hidden = true;
-      return;
-    }
-    // The marks cover the trace's lane only, in fractions of the screen as the readout gives
-    // them: its size in whole pixels need not be the trace's.
-    const percent = (fraction: number) => `${String(fraction * 100)}%`;
-    const laneTop = percent(readout.top);
-    const laneHeight = percent(readout.bottom - readout.top);
-    line.style.left = percent(readout.x);
-    line.style.top = laneTop;
-    line.style.height = laneHeight;
-    line.hidden = false;
-    if (readout.cycle === undefined) {
-      band.hidden = true;
-    } else {
-      band.style.left = percent(readout.cycle.start);
-      band.style.width = percent(readout.cycle.end - readout.cycle.start);
-      band.style.top = laneTop;
-      band.style.height = laneHeight;
-      band.hidden = false;
-    }
-    const title = document.createElement("strong");
-    title.append(
-      ...laneNameNodes(
-        { name: readout.title, instance: readout.instance },
-        false,
-      ),
-    );
-    node.replaceChildren(
-      title,
-      ...readout.rows.map(({ label, value, warn }) => {
-        const line = document.createElement("div");
-        line.className = "cursor-row";
-        const name = document.createElement("span");
-        name.textContent = label;
-        const shown = document.createElement("b");
-        shown.textContent = value;
-        shown.classList.toggle("cancels", warn === true);
-        line.append(name, shown);
-        return line;
-      }),
-    );
-    node.hidden = false;
-    fitCutNames(node);
-    // Below and right of the pointer, flipped where the screen ends.
-    const width = this.screen.clientWidth;
-    const height = this.screen.clientHeight;
-    const x = this.hover.x * width;
-    const y = this.hover.y * height;
-    const left =
-      x + hoverOffset + node.offsetWidth <= width
-        ? x + hoverOffset
-        : x - hoverOffset - node.offsetWidth;
-    const top =
-      y + hoverOffset + node.offsetHeight <= height
-        ? y + hoverOffset
-        : y - hoverOffset - node.offsetHeight;
-    // At whole pixels: the pointer comes in fractions of one, and text placed at a fraction snaps
-    // to the pixel grid apart from its box, so it would step a pixel up and down as the hand moves.
-    node.style.left = `${String(Math.round(Math.max(0, left)))}px`;
-    node.style.top = `${String(Math.round(Math.max(0, top)))}px`;
-  }
-
   private listenToScreen(): void {
-    // The hover readout follows the pointer over the traces while no button is held.
-    // A lane label under it highlights its trace (FR-16.4); the pointer is on a label or on the
-    // traces, never both.
-    this.screen.addEventListener("pointermove", (event) => {
-      const point = screenPoint(event);
-      this.hover =
-        event.buttons === 0 && event.target instanceof HTMLCanvasElement
-          ? { x: point.x, y: point.y }
-          : undefined;
-      const chip =
-        event.buttons === 0 && event.target instanceof Element
-          ? event.target.closest<HTMLElement>(".lane-label > span")
-          : null;
-      const trace = Number(chip?.dataset["trace"]);
-      this.labelUnderPointer = Number.isFinite(trace) ? trace : undefined;
-      this.refresh();
-    });
-    for (const type of ["pointerleave", "pointerdown", "wheel"] as const) {
-      this.screen.addEventListener(
-        type,
-        () => {
-          this.hover = undefined;
-          this.labelUnderPointer = undefined;
-          this.refresh();
-        },
-        { passive: true },
-      );
-    }
     // Buttons on the screen (the Compare view's check boxes and fix preview) take their own
     // clicks: the screen would otherwise claim the pointer for a zoom drag, or reset the zoom.
     const overlay = element("lane-labels");
@@ -2128,14 +1890,8 @@ export class OscilloscopeApp implements PageState {
     if (pass && frame !== undefined) {
       this.updateMatches(frame);
     }
-    const pointed = this.hoverFrom.changed(
-      this.hover,
-      this.store.get("hoverReadout"),
-    );
-    if (pass || pointed) {
-      this.updateHover();
-    }
-    this.updateHighlight();
+    this.hover.show(pass);
+    this.hover.showHighlight();
     this.triggerMarker.show();
     this.cursors.showLines();
     this.cursors.showReadout(pass);
