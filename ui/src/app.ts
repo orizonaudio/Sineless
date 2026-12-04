@@ -548,7 +548,8 @@ export class OscilloscopeApp {
             if (!(error instanceof TraceMemoryError)) {
               throw error;
             }
-            // After a resize, the graphics memory for the larger traces was refused.
+            // After a resize, or when more traces are shown than the coverage targets made hold,
+            // the graphics memory for them was refused.
             this.renderer = undefined;
             this.showGraphicsMessage(graphicsMessages.memory);
           }

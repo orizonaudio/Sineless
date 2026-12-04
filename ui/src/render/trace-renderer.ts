@@ -487,10 +487,14 @@ export class TraceRenderer implements FrameRenderer {
   private readonly trace: Program;
   private readonly composite: Program;
   private readonly plain: Program;
-  // The traces' coverage, a channel each, drawn offscreen and layered over the screen; all
-  // allocated together at the drawing buffer's size, each the only target of its framebuffer.
-  private readonly coverage: WebGLTexture[];
-  private readonly coverageFramebuffers: WebGLFramebuffer[];
+  // The traces' coverage, a channel each, drawn offscreen and layered over the screen: the
+  // targets made so far at the drawing buffer's size, each the only target of its framebuffer.
+  // One is made when a frame's traces first need it, so a window holds the targets of the most
+  // traces it has shown at its size, not all of them (each is 4 bytes a pixel, used or not).
+  private readonly coverage: {
+    readonly texture: WebGLTexture;
+    readonly framebuffer: WebGLFramebuffer;
+  }[] = [];
   private coverageWidth = 0;
   private coverageHeight = 0;
   // The frame's values as received, and how many bytes the buffer holds.
@@ -528,10 +532,6 @@ export class TraceRenderer implements FrameRenderer {
       compositeFragmentShader,
     );
     this.plain = new Program(gl, plainShader, plainFragmentShader);
-    this.coverage = Array.from({ length: coverageAttachments }, () =>
-      gl.createTexture(),
-    );
-    this.coverageFramebuffers = this.coverage.map(() => gl.createFramebuffer());
     this.shadingBuffer = gl.createBuffer();
     this.valuesBuffer = gl.createBuffer();
     gl.enable(gl.BLEND);
@@ -542,21 +542,28 @@ export class TraceRenderer implements FrameRenderer {
       gl.ONE,
       gl.ONE_MINUS_SRC_ALPHA,
     );
-    this.fitCoverage();
+    // The first target, always: memory refused is then found as the editor opens, traces or none.
+    this.fitCoverage(1);
   }
 
-  // The coverage targets at the drawing buffer's size, which is at least 1×1 even for a hidden
-  // editor's canvas of no size (WebKit and Chromium), so an attachment is never empty.
-  private fitCoverage(): void {
+  // The first `targets` coverage targets at the drawing buffer's size, which is at least 1×1 even
+  // for a hidden editor's canvas of no size (WebKit and Chromium), so an attachment is never
+  // empty. Those of another size are deleted; the ones missing are made.
+  private fitCoverage(targets: number): void {
     const gl = this.gl;
     const width = gl.drawingBufferWidth;
     const height = gl.drawingBufferHeight;
-    if (width === this.coverageWidth && height === this.coverageHeight) {
-      return;
+    if (width !== this.coverageWidth || height !== this.coverageHeight) {
+      for (const { texture, framebuffer } of this.coverage.splice(0)) {
+        gl.deleteFramebuffer(framebuffer);
+        gl.deleteTexture(texture);
+      }
+      this.coverageWidth = width;
+      this.coverageHeight = height;
     }
-    this.coverageWidth = width;
-    this.coverageHeight = height;
-    const statuses = this.coverage.map((texture, target) => {
+    while (this.coverage.length < targets) {
+      const texture = gl.createTexture();
+      const framebuffer = gl.createFramebuffer();
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texImage2D(
         gl.TEXTURE_2D,
@@ -571,10 +578,7 @@ export class TraceRenderer implements FrameRenderer {
       );
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.bindFramebuffer(
-        gl.FRAMEBUFFER,
-        this.coverageFramebuffers[target] ?? null,
-      );
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       gl.framebufferTexture2D(
         gl.FRAMEBUFFER,
         gl.COLOR_ATTACHMENT0,
@@ -582,14 +586,16 @@ export class TraceRenderer implements FrameRenderer {
         texture,
         0,
       );
-      return gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-    });
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    const status = statuses.find((each) => each !== gl.FRAMEBUFFER_COMPLETE);
-    if (status !== undefined) {
-      throw new TraceMemoryError(
-        `The traces' coverage targets are incomplete (${String(status)})`,
-      );
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.deleteFramebuffer(framebuffer);
+        gl.deleteTexture(texture);
+        throw new TraceMemoryError(
+          `A coverage target for the traces is incomplete (${String(status)})`,
+        );
+      }
+      this.coverage.push({ texture, framebuffer });
     }
   }
 
@@ -733,7 +739,9 @@ export class TraceRenderer implements FrameRenderer {
     const start = this.upload(blocks.map(({ values }) => values));
     const minMax = frame.mode === FrameMode.minMax;
     const program = this.trace;
-    this.fitCoverage();
+    const slots = slotColors.length;
+    const targets = coverageTargets(slots);
+    this.fitCoverage(targets);
     gl.useProgram(program.program);
     const here = program.attribute("hereValues");
     const next = program.attribute("nextValues");
@@ -789,8 +797,6 @@ export class TraceRenderer implements FrameRenderer {
       sampleDotRadius * this.style.lineWidthPixels,
     );
 
-    const slots = slotColors.length;
-    const targets = coverageTargets(slots);
     // Each trace's coverage into its channel, the larger kept where its pieces overlap. Writing
     // only that channel of that target, rather than zeros into all four targets, takes about a
     // third of the GPU time (16 overlaid lanes on an M1); a framebuffer per target, rather than
@@ -810,7 +816,7 @@ export class TraceRenderer implements FrameRenderer {
         bound++;
         gl.bindFramebuffer(
           gl.FRAMEBUFFER,
-          this.coverageFramebuffers[bound] ?? null,
+          this.coverage[bound]?.framebuffer ?? null,
         );
         // A clear honours the colour mask: every channel, then each trace's own.
         gl.colorMask(true, true, true, true);
@@ -862,14 +868,19 @@ export class TraceRenderer implements FrameRenderer {
     gl.blendEquation(gl.FUNC_ADD);
     const composite = this.composite;
     gl.useProgram(composite.program);
-    this.coverage.forEach((texture, attachment) => {
+    // Every sampler has a texture: a target the composite does not read (none made for it yet)
+    // holds the first.
+    for (let attachment = 0; attachment < coverageAttachments; attachment++) {
       gl.activeTexture(gl.TEXTURE1 + attachment);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.bindTexture(
+        gl.TEXTURE_2D,
+        (this.coverage[attachment] ?? this.coverage[0])?.texture ?? null,
+      );
       gl.uniform1i(
         composite.uniform(`coverage${String(attachment)}`),
         1 + attachment,
       );
-    });
+    }
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform4fv(composite.uniform("colors"), colors);
     gl.uniform1i(composite.uniform("traces"), slots);

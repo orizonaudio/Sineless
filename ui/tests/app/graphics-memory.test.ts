@@ -1,10 +1,11 @@
-// The graphics memory the traces are drawn through refused, at start or when the window grows:
+// The graphics memory the traces are drawn through refused, at start, when the window grows or
+// when more traces are shown:
 // the page says the graphics are unavailable instead of drawing nothing. A screen hidden to no
 // size at all is not a failure.
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { graphicsMessages } from "../../src/app.ts";
-import { byId, settle, startApp } from "./harness.ts";
+import { byId, choice, press, settle, startApp } from "./harness.ts";
 
 const shown = () =>
   byId("message").hidden ? undefined : byId("message-title").textContent;
@@ -48,6 +49,18 @@ describe("graphics memory for the traces", () => {
     expect(shown()).toBeUndefined();
     refuseTraceMemory();
     resizeScreen({ width: "1100px" });
+    await expect.poll(shown).toBe("Graphics unavailable");
+    saysMemoryRefused();
+  });
+
+  // Single's views and up to four lanes are drawn through the first coverage target; a fifth
+  // lane needs a second, asked for when it appears.
+  test("refused when more traces are shown than the targets made hold, says the graphics are unavailable", async () => {
+    await startApp({ trackCount: 5 });
+    await settle();
+    expect(shown()).toBeUndefined();
+    refuseTraceMemory();
+    await press(choice("display-mode", "Multi"));
     await expect.poll(shown).toBe("Graphics unavailable");
     saysMemoryRefused();
   });

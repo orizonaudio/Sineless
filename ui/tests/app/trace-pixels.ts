@@ -71,7 +71,9 @@ let view: TraceView = {
   traceShape: TraceShape.line,
 };
 
-function surface(width: number, height: number): Surface {
+// The renderer kept for a canvas size, for a test that draws many frames in turn on one renderer
+// (a page holds only a few contexts, so such a test does not make one per frame).
+export function sharedSurface(width: number, height: number): Surface {
   const key = `${String(width)}x${String(height)}`;
   const existing = surfaces.get(key);
   if (existing !== undefined) {
@@ -165,7 +167,7 @@ export function traceFrame(
 
 export function draw(frame: Frame, options: DrawOptions = {}): Drawing {
   return drawOn(
-    surface(options.width ?? 400, options.height ?? 200),
+    sharedSurface(options.width ?? 400, options.height ?? 200),
     frame,
     options,
   );
