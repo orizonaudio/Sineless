@@ -65,11 +65,13 @@ function sameStyles(
 
 export class LaneSets {
   // The sets as the lanes messages describe them, and as they are named and coloured.
-  private readonly described = new Map<number, readonly LaneLabel[]>();
+  private readonly labelled = new Map<number, readonly LaneLabel[]>();
   private readonly styled = new Map<number, readonly LaneStyle[]>();
   private latest = 0;
   // Each track's place in the list of every instance, by id.
   private places = new Map<number, number>();
+  private messages = 0;
+  private changes = 0;
   private lanesMade:
     | {
         readonly from: readonly LaneStyle[];
@@ -93,13 +95,25 @@ export class LaneSets {
     this.style();
   }
 
+  // How many lanes messages have come, and how many times the kept sets have changed in what
+  // they hold (a set added, dropped, or named or coloured anew): numbers to tell a change by.
+  get described(): number {
+    return this.messages;
+  }
+
+  get revision(): number {
+    return this.changes;
+  }
+
   // A lanes message: the set is kept, and those well behind it are dropped.
   describe(laneSet: number, lanes: readonly LaneLabel[]): void {
-    this.described.set(laneSet, lanes);
-    for (const old of [...this.described.keys()]) {
+    this.messages++;
+    this.labelled.set(laneSet, lanes);
+    for (const old of [...this.labelled.keys()]) {
       if (old < laneSet - keptSets) {
-        this.described.delete(old);
+        this.labelled.delete(old);
         this.styled.delete(old);
+        this.changes++;
       }
     }
     this.style();
@@ -109,11 +123,12 @@ export class LaneSets {
   // A set that comes out as it was keeps its array: a new list of tracks or a lanes message that
   // changes nothing a set shows is no change to what follows it.
   private style(): void {
-    for (const [laneSet, labels] of this.described) {
+    for (const [laneSet, labels] of this.labelled) {
       const styles = laneStyles(labels, this.places);
       const before = this.styled.get(laneSet);
       if (before === undefined || !sameStyles(before, styles)) {
         this.styled.set(laneSet, styles);
+        this.changes++;
       }
     }
   }

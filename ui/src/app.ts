@@ -407,6 +407,14 @@ export class OscilloscopeApp {
   private readonly markerShown = new Inputs();
   private readonly timeLinesShown = new Inputs();
   private readonly levelLinesShown = new Inputs();
+  // What the readouts were last read for at once, off their schedule; what the hover and the
+  // corner readout last followed at once; what the traces were last drawn again from; and what
+  // the editor was last told (refresh).
+  private readonly passFrom = new Inputs();
+  private readonly hoverFrom = new Inputs();
+  private readonly cornerFrom = new Inputs();
+  private readonly tracesFrom = new Inputs();
+  private traceViewFrom = new Inputs();
   // What the Source row last showed: the view lit and the views enabled.
   private readonly sourceRowShown = new Inputs();
   private viewList: CheckList | undefined;
@@ -1917,6 +1925,12 @@ export class OscilloscopeApp {
   // Positions the cursors where their frame positions and levels are on screen, and their
   // readout.
   private placeCursors(): void {
+    this.placeCursorLines();
+    this.updateCursorReadout();
+  }
+
+  // The cursors' lines, where their frame positions and levels are on screen.
+  private placeCursorLines(): void {
     if (this.timeLinesShown.changed(this.timeCursors, this.view)) {
       for (const [id, position] of [
         ["cursor-a", this.timeCursors?.a],
@@ -1929,7 +1943,6 @@ export class OscilloscopeApp {
       }
     }
     this.placeLevelCursors();
-    this.updateCursorReadout();
   }
 
   // Level cursors are drawn in every lane. Their elements are only rebuilt when the number of
@@ -2574,6 +2587,11 @@ export class OscilloscopeApp {
         this.lastTraceView = text;
         this.backend.traceView(message);
       }
+      // In development the stylesheet may apply after start-up: until it has, the colours sent
+      // are not the page's, and the next refresh sends them again.
+      if (token("--sl-left") === "") {
+        this.traceViewFrom = new Inputs();
+      }
     });
   }
 
@@ -2665,11 +2683,7 @@ export class OscilloscopeApp {
         // A frame ends the wait: an editor drawing the traces stops dimming them too.
         this.queueTraceView();
       }
-      // Only changes touch the page: each one costs the page work to restyle.
-      if (this.freezeShown.changed(frame.frozen)) {
-        element("freeze").setAttribute("aria-pressed", String(frame.frozen));
-        this.freezeLabel?.show(frame.frozen ? "frozen" : "live");
-      }
+      this.showFreeze();
       // The engine may resume on its own (auto-freeze); a new freeze starts unpanned.
       if (!frame.frozen) {
         this.panSeconds = 0;
@@ -2712,16 +2726,13 @@ export class OscilloscopeApp {
       this.updateTrackList();
       this.updateGroupSummary();
       this.drawScreen();
-      this.loop.invalidate();
-      this.queueTraceView();
+      this.refresh();
     });
     this.backend.on("lanes", (message) => {
       this.laneSets.describe(message.laneSet, message.lanes);
       this.reshow();
       this.drawScreen();
-      this.loop.invalidate();
-      this.queueTraceView();
-      this.updateStatus();
+      this.refresh();
     });
     this.backend.on("snapshot", (message) => {
       if (message.nativeTraces === true) {
@@ -2741,13 +2752,11 @@ export class OscilloscopeApp {
       );
       this.engineError = false;
       element("message").hidden = !this.graphicsMessage;
+      // The track's channels decide what the Channels list, the Measure row and the Source row
+      // offer, and are no setting: they come here.
       this.inputChannels = message.inputChannels;
-      this.updateReadoutChoices();
-      this.updateSourceChoices();
       this.updateViewList();
-      this.showSetting("channelViews", this.store.get("channelViews"));
       this.drawScreen();
-      this.placeTriggerMarker();
       // Chosen at the first snapshot, never again: the editor decides before it, for the session.
       if (this.makeRenderer !== undefined) {
         if (!this.nativeTraces) {
@@ -2762,7 +2771,7 @@ export class OscilloscopeApp {
       if (this.nativeGraphicsLost) {
         this.showNativeGraphicsLost();
       }
-      this.queueTraceView();
+      this.refresh();
     });
     // What the editor says of itself: shown as it says it, never worked out by the page.
     this.backend.on("about", (message) => {
@@ -2789,6 +2798,127 @@ export class OscilloscopeApp {
   }
 
   private updateStatus(): void {
+    this.sampleStatus();
+    this.updateCursorReadout();
+    this.updateHover(); // Live data changes under a resting pointer.
+    const frame = this.shown.frame;
+    if (frame !== undefined) {
+      this.updateMatches(frame);
+    }
+  }
+
+  // Brings everything the page shows up to date with what it is drawn from, in one fixed order,
+  // each part after those whose results it reads: the controls that follow the frame; the chips
+  // and the Meter's sample, which decide whether the page waits; the lane labels; Compare's
+  // figures; the hover, which names the trace it reads; the highlight; the trigger marker; the
+  // cursors' lines; the corner readout; the traces drawn again; what the editor is told.
+  //
+  // Each part does nothing unless something it reads has changed, so this is called at the end of
+  // whatever may have changed anything. The parts that sample the audio (the chips, the Meter,
+  // Compare's figures, the hover, the cursors' times) are read again on the readout schedule
+  // (`scheduled`), or at once when the view, the lanes or the display changed; the hover also
+  // with the pointer, and the corner readout with the cursors, the Meter's switch and A4.
+  //
+  // The grid and the axis labels are not among them: drawScreen draws those where it is called.
+  private refresh(scheduled = false): void {
+    const frame = this.shown.frame;
+    const atOnce = this.passFrom.changed(
+      this.view,
+      this.laneSets.described,
+      this.store.get("displayMode"),
+      this.store.get("compare"),
+    );
+    const pass = scheduled || atOnce;
+    this.updateReadoutChoices();
+    this.updateSourceChoices();
+    this.showFreeze();
+    if (pass) {
+      this.sampleStatus();
+    }
+    this.placeLaneLabels();
+    if (pass && frame !== undefined) {
+      this.updateMatches(frame);
+    }
+    const pointed = this.hoverFrom.changed(
+      this.hover,
+      this.store.get("hoverReadout"),
+    );
+    if (pass || pointed) {
+      this.updateHover();
+    }
+    this.updateHighlight();
+    this.placeTriggerMarker();
+    this.placeCursorLines();
+    const measured = this.cornerFrom.changed(
+      this.timeCursors,
+      this.levelCursors,
+      this.store.get("meter"),
+      this.store.number("concertPitch"),
+    );
+    if (pass || measured) {
+      this.updateCursorReadout();
+    }
+    this.showTraces();
+    this.showTraceView();
+  }
+
+  // Freeze's button and label, as the frame says: the engine may freeze or resume on its own.
+  private showFreeze(): void {
+    const frozen = this.shown.frozen;
+    if (this.freezeShown.changed(frozen)) {
+      element("freeze").setAttribute("aria-pressed", String(frozen));
+      this.freezeLabel?.show(frozen ? "frozen" : "live");
+    }
+  }
+
+  // The traces drawn again from the frame on screen, when what the page's renderer reads besides
+  // the frame has changed: the scale, the layout, the style, whether the page waits, the view,
+  // the highlight, the lanes' colours, the canvases' size, the barcode switch.
+  private showTraces(): void {
+    if (
+      this.tracesFrom.changed(
+        this.store.number("verticalScale"),
+        this.layout(),
+        this.traceShape(),
+        this.waiting,
+        this.view,
+        this.highlight,
+        this.shown.lanes,
+        this.shown.labels,
+        this.sized,
+        this.frameBarcode,
+      )
+    ) {
+      this.loop.invalidate();
+    }
+  }
+
+  // What the editor reads besides the frame to draw the traces as this page would
+  // (traceViewMessage), sent again when any of it has changed.
+  private showTraceView(): void {
+    if (
+      this.traceViewFrom.changed(
+        this.nativeTraces,
+        this.view,
+        this.layout(),
+        this.traceShape(),
+        this.store.number("verticalScale"),
+        this.waiting,
+        this.highlight,
+        this.sized,
+        this.shown.emptyLanes,
+        this.laneSets.revision,
+        this.store.get("gridType"),
+        this.store.get("gridDensity"),
+        this.store.get("beatDivision"),
+      )
+    ) {
+      this.queueTraceView();
+    }
+  }
+
+  // The chips, whether the page waits for a trigger, and the Meter's sample of the frame.
+  private sampleStatus(): void {
     const now = performance.now();
     const sinceFrame = (now - this.lastFrameTime) / 1000;
     const mode = this.store.get("triggerMode") as string;
@@ -2817,11 +2947,6 @@ export class OscilloscopeApp {
         values: meterValuesOf(frame),
         source: meterSource(frame),
       };
-    }
-    this.updateCursorReadout();
-    this.updateHover(); // Live data changes under a resting pointer.
-    if (frame !== undefined) {
-      this.updateMatches(frame);
     }
   }
 
