@@ -35,6 +35,7 @@ std::optional<FrameView> FrameView::read(std::span<const std::byte> bytes)
     frame.viewStart = field<double>(bytes, FrameHeader::kViewStartOffset);
     frame.viewEnd = field<double>(bytes, FrameHeader::kViewEndOffset);
     frame.visibleSamples = field<float>(bytes, FrameHeader::kVisibleSamplesOffset);
+    frame.sampleRate = field<float>(bytes, FrameHeader::kSampleRateOffset);
     frame.pointsPerSample = field<std::uint32_t>(bytes, FrameHeader::kPointsPerSampleOffset);
     frame.compareLane = field<std::uint32_t>(bytes, FrameHeader::kCompareLaneOffset) ==
                                 static_cast<std::uint32_t>(protocol::CompareLane::kDifference)
@@ -76,14 +77,12 @@ std::optional<FrameView> FrameView::read(std::span<const std::byte> bytes)
         }
         frame.lanes.push_back(*block);
     }
+    // A Compare frame's matches follow its lanes: nothing drawn here reads them, but a frame cut
+    // short of them is refused, as the page's decoder refuses it.
     if (frame.compared()) {
         const std::size_t tracks = laneCount > 0 ? laneCount - 1U : 0U;
         if (used + tracks * protocol::kMatchValues > available) {
             return std::nullopt;
-        }
-        for (std::size_t track = 0; track < tracks; ++track) {
-            const float polarity = values[used + track * protocol::kMatchValues + 2];
-            frame.related.push_back(polarity != 0.0f);
         }
     }
     return frame;

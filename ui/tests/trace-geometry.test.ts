@@ -6,9 +6,11 @@ import {
   ViewLayout,
 } from "../../protocol/src/enums.ts";
 import { CompareLane } from "../../protocol/src/enums.ts";
-import type { Frame } from "../../protocol/src/frame-decoder.ts";
+import type { Frame, Match } from "../../protocol/src/frame-decoder.ts";
 import {
-  cancellationReachDivisor,
+  cancellationBridgedPoints,
+  cancellationQuietShare,
+  cancellationWindowSeconds,
   maxLanes,
 } from "../../protocol/src/limits.ts";
 import {
@@ -259,17 +261,43 @@ describe.each([1, 1.25, 1.5, 1.75, 2, 3])("playhead at %sx", (pixelRatio) => {
   });
 });
 
+// Compare's shading. The rule reads how much audio a point holds, so the frames here say it: the
+// hand-written ones are of columns as long as the window, each judged alone as columns were before
+// there was a window; the others are built from signals, and take every length from the limits
+// (w, the window, and the bridged gap), so that either can change.
 describe("cancellation bands", () => {
   const layout = { layout: ViewLayout.stacked };
+  const w = cancellationWindowSeconds;
+  const rate = 48000;
   // Each lane's match against this track: this track's own is zeros, never related.
   const own = { correlation: 0, related: false, offset: 0, inverted: false };
   // The last lane a sum, as Compare shows unless asked for the difference.
   const asSum = { lane: CompareLane.sum, nullDepth: Number.NaN };
   const alike = { correlation: 0.9, related: true, offset: 0, inverted: false };
+  const apart = {
+    correlation: 0.01,
+    related: false,
+    offset: 0,
+    inverted: false,
+  };
+  const unmeasured = {
+    correlation: Number.NaN,
+    related: false,
+    offset: Number.NaN,
+    inverted: false,
+  };
   const relatedMatches = [own, alike, alike];
-  const unrelatedMatches = [own, own, own];
+  const unrelatedMatches = [own, apart, apart];
+  const matchStates = [
+    ["related", relatedMatches],
+    ["unrelated", unrelatedMatches],
+    ["not measured", [own, unmeasured, unmeasured]],
+  ] as const;
+  // Columns as long as the window: each is judged alone.
+  const alone = (columns: number) => ({ visibleSamples: columns * rate * w });
   const compareFrame = (sum: number[]) => ({
     ...frame(FrameMode.minMax, [[ChannelView.left, [0, 0, 0, 0, 0, 0, 0, 0]]]),
+    ...alone(4),
     views: new Map(),
     lanes: [
       new Float32Array([-0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5]),
@@ -284,43 +312,468 @@ describe("cancellation bands", () => {
     },
   });
 
-  test("leave tracks that beat unshaded unless they are related", () => {
-    // Two steady tones a little apart in pitch: their sum swells and dips at the difference.
-    const columns = 1000;
-    const column = (signal: (t: number) => number) => {
-      const values: number[] = [];
-      for (let c = 0; c < columns; c++) {
-        let low = 0;
-        let high = 0;
-        for (let i = 0; i < 48; i++) {
-          const value = signal((c * 48 + i) / 48000);
-          low = Math.min(low, value);
-          high = Math.max(high, value);
-        }
-        values.push(low, high);
+  type Signal = (seconds: number) => number;
+  // A Compare frame of min/max columns of `samplesPerColumn` samples at `sampleRate`, over
+  // `seconds`, of these tracks and their sum.
+  const columnsOf = (
+    tracks: readonly Signal[],
+    seconds: number,
+    samplesPerColumn: number,
+    matches: readonly Match[] = unrelatedMatches,
+    sampleRate = rate,
+  ) => {
+    const columns = Math.floor((seconds * sampleRate) / samplesPerColumn);
+    const lanes = Array.from(
+      { length: tracks.length + 1 },
+      () => new Float32Array(columns * 2),
+    );
+    for (let column = 0; column < columns; column++) {
+      const low = lanes.map(() => 0);
+      const high = lanes.map(() => 0);
+      for (let i = 0; i < samplesPerColumn; i++) {
+        const t = (column * samplesPerColumn + i) / sampleRate;
+        let sum = 0;
+        tracks.forEach((track, lane) => {
+          const value = track(t);
+          sum += value;
+          low[lane] = Math.min(low[lane] ?? 0, value);
+          high[lane] = Math.max(high[lane] ?? 0, value);
+        });
+        low[tracks.length] = Math.min(low[tracks.length] ?? 0, sum);
+        high[tracks.length] = Math.max(high[tracks.length] ?? 0, sum);
       }
-      return new Float32Array(values);
-    };
-    const a = (t: number) => 0.5 * Math.sin(2 * Math.PI * 220 * t);
-    const b = (t: number) => 0.5 * Math.sin(2 * Math.PI * 223 * t);
-    const beating = {
+      lanes.forEach((lane, index) => {
+        lane[column * 2] = low[index] ?? 0;
+        lane[column * 2 + 1] = high[index] ?? 0;
+      });
+    }
+    return {
       ...frame(FrameMode.minMax, [[ChannelView.left, [0, 0]]]),
-      views: new Map(),
+      sampleRate,
       pointCount: columns,
-      lanes: [column(a), column(b), column((t) => a(t) + b(t))],
-      comparison: {
-        ...asSum,
-        sumGain: 0,
-        fixedGain: 0,
-        matches: unrelatedMatches,
+      visibleSamples: columns * samplesPerColumn,
+      views: new Map(),
+      lanes,
+      comparison: { ...asSum, sumGain: 0, fixedGain: 0, matches },
+    };
+  };
+  // The stretches shaded, in seconds from the frame's start, of a frame that shows `seconds`.
+  const marksOf = (shown: Frame, seconds: number): [number, number][] => {
+    const x = xs(cancellationBands(shown, layout));
+    const marks: [number, number][] = [];
+    for (let quad = 0; quad < x.length; quad += 6) {
+      marks.push([
+        (((x[quad] ?? 0) + 1) / 2) * seconds,
+        (((x[quad + 1] ?? 0) + 1) / 2) * seconds,
+      ]);
+    }
+    return marks;
+  };
+  const tone =
+    (hertz: number, level = 1, phase = 0): Signal =>
+    (t) =>
+      level * Math.sin(2 * Math.PI * hertz * t + phase);
+  // A tone of many cycles a window: beside a stretch, its sum with another cannot stay low for
+  // longer than a cycle. And tones of a cycle or two a window, whose sum can for some milliseconds.
+  const high = 40 / w;
+  const low = 1.4 / w;
+  // Column lengths, in samples at `sampleRate`: a few samples; a small part of the window; just
+  // under and just over half the window, where a column begins to be judged alone; long.
+  const columnKinds = (sampleRate: number) =>
+    [
+      ["a few samples a column", 4],
+      ["columns a small part of the window", Math.round((sampleRate * w) / 25)],
+      ["columns just under half the window", Math.floor((sampleRate * w) / 2)],
+      [
+        "columns just over half the window",
+        Math.floor((sampleRate * w) / 2) + 1,
+      ],
+      ["columns of two windows", Math.round(sampleRate * 2 * w)],
+    ] as const;
+  // Two tracks that cancel from `from` for `length` seconds: the second is the first negated
+  // there, and `beside` elsewhere.
+  const cancelling =
+    (first: Signal, beside: Signal, from: number, length: number) =>
+    (t: number) => (t >= from && t < from + length ? -first(t) : beside(t));
+
+  test.each(matchStates)(
+    "shade tracks that cancel for part of the view, their match %s",
+    (_, matches) => {
+      // A kick against a bass is not the same sound twice, so it matches nowhere clearly; where
+      // their sum falls is shaded all the same.
+      const seconds = 12 * w;
+      const first = tone(high);
+      const shown = columnsOf(
+        [first, cancelling(first, tone(2.37 * high, 0.8), 4 * w, 3 * w)],
+        seconds,
+        Math.round((rate * w) / 25),
+        matches,
+      );
+      const marks = marksOf(shown, seconds);
+      expect(marks).toHaveLength(1);
+      expect(marks[0]?.[0]).toBeCloseTo(4 * w, 2);
+      expect(marks[0]?.[1]).toBeCloseTo(7 * w, 2);
+    },
+  );
+
+  // The sample rates hosts run at.
+  const rates = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000];
+  describe.each(rates)("at %i Hz", (sampleRate) => {
+    test.each(columnKinds(sampleRate))(
+      "mark a stretch that cancels for a window or longer, and no shorter one: %s",
+      (_, samplesPerColumn) => {
+        const column = samplesPerColumn / sampleRate;
+        const short = column <= w / 20;
+        // Longer than any window the columns give: two windows, or three columns.
+        const long = Math.max(2 * w, 3 * column);
+        const seconds = 6 * long;
+        const from = 2 * long;
+        const first = tone(high);
+        const beside = tone(2.37 * high, 0.8);
+        const marks = (length: number) =>
+          marksOf(
+            columnsOf(
+              [first, cancelling(first, beside, from, length)],
+              seconds,
+              samplesPerColumn,
+              relatedMatches,
+              sampleRate,
+            ),
+            seconds,
+          );
+        // Beside tones of many cycles a window, the mark's ends are the stretch's: to a point,
+        // and a cycle of what stands beside it.
+        const near = column + 1 / high;
+        const whole = marks(long);
+        expect(whole).toHaveLength(1);
+        expect(Math.abs((whole[0]?.[0] ?? 0) - from)).toBeLessThanOrEqual(near);
+        expect(
+          Math.abs((whole[0]?.[1] ?? 0) - (from + long)),
+        ).toBeLessThanOrEqual(near);
+        // Under half a window, no column length marks it.
+        expect(marks(0.4 * w)).toHaveLength(0);
+        if (short) {
+          // Where points are short the window is itself: a little under it is not marked, a
+          // little over it is.
+          expect(marks(0.8 * w)).toHaveLength(0);
+          const just = marks(1.2 * w);
+          expect(just).toHaveLength(1);
+          expect(Math.abs((just[0]?.[0] ?? 0) - from)).toBeLessThanOrEqual(
+            near,
+          );
+          expect(
+            Math.abs((just[0]?.[1] ?? 0) - (from + 1.2 * w)),
+          ).toBeLessThanOrEqual(near);
+        }
       },
+    );
+  });
+
+  // A raw frame draws samples, not columns, so a view of it longer than the window exists only at
+  // the lower rates: its window is counted in drawn points, several a sample in a wide editor.
+  test.each(
+    [44100, 48000].flatMap((sampleRate) =>
+      [1, 2].map((pointsPerSample) => [sampleRate, pointsPerSample] as const),
+    ),
+  )(
+    "mark a stretch of a window or longer in a raw view at %i Hz, %i points a sample, and no shorter one",
+    (sampleRate, pointsPerSample) => {
+      const seconds = 2.6 * w;
+      const samples = Math.round(seconds * sampleRate);
+      const from = 0.7 * w;
+      const first = tone(high);
+      const beside = tone(2.37 * high, 0.8);
+      const marks = (length: number) => {
+        const tracks = [first, cancelling(first, beside, from, length)];
+        const held = (signal: Signal) =>
+          Float32Array.from({ length: samples * pointsPerSample }, (_, i) =>
+            signal(Math.floor(i / pointsPerSample) / sampleRate),
+          );
+        return marksOf(
+          {
+            ...frame(FrameMode.raw, [[ChannelView.left, [0]]]),
+            sampleRate,
+            pointCount: samples * pointsPerSample,
+            visibleSamples: samples,
+            pointsPerSample,
+            views: new Map(),
+            lanes: [
+              ...tracks.map(held),
+              held((t) => tracks.reduce((sum, track) => sum + track(t), 0)),
+            ],
+            comparison: {
+              ...asSum,
+              sumGain: 0,
+              fixedGain: 0,
+              matches: unrelatedMatches,
+            },
+          },
+          seconds,
+        );
+      };
+      // To a sample, and a cycle of what stands beside the stretch.
+      const near = 1 / sampleRate + 1 / high;
+      const whole = marks(1.2 * w);
+      expect(whole).toHaveLength(1);
+      expect(Math.abs((whole[0]?.[0] ?? 0) - from)).toBeLessThanOrEqual(near);
+      expect(
+        Math.abs((whole[0]?.[1] ?? 0) - (from + 1.2 * w)),
+      ).toBeLessThanOrEqual(near);
+      expect(marks(0.8 * w)).toHaveLength(0);
+    },
+  );
+
+  // Beside low tones the sum can be low for some milliseconds right next to the stretch, by
+  // their phase: the dip the rule sees is that much longer. The mark still holds the whole
+  // stretch, and runs on by less than a window.
+  const phases = [0, 1, 2, 3].map((k) => (k * Math.PI) / 4);
+  const besideLowTones = (
+    level: number,
+    samplesPerColumn: number,
+    phase: number,
+  ) => {
+    const seconds = 14 * w;
+    const from = 5 * w;
+    const length = 4 * w;
+    const hit = tone(low);
+    const shown = columnsOf(
+      [
+        (t) =>
+          t >= from && t < from + length
+            ? hit(t)
+            : tone(1.1 * low, level, phase)(t),
+        (t) =>
+          t >= from && t < from + length
+            ? -hit(t)
+            : tone(1.65 * low, level, 2 * phase + 1)(t),
+      ],
+      seconds,
+      samplesPerColumn,
+    );
+    const column = samplesPerColumn / rate;
+    const over = marksOf(shown, seconds).filter(
+      ([start, end]) => start < from + length && end > from,
+    );
+    expect(over).toHaveLength(1);
+    const [start, end] = over[0] ?? [0, 0];
+    expect(start).toBeLessThanOrEqual(from + column);
+    expect(end).toBeGreaterThanOrEqual(from + length - column);
+    const most = w + (cancellationBridgedPoints + 1) * column;
+    expect(from - start).toBeLessThan(most);
+    expect(end - (from + length)).toBeLessThan(most);
+  };
+  describe.each([
+    ["a small part of the window", Math.round((rate * w) / 25)],
+    ["just under half the window", Math.floor((rate * w) / 2)],
+  ] as const)("on columns %s", (_, samplesPerColumn) => {
+    test.each(phases)(
+      "hold a stretch beside low tones as loud, and run on by less than a window (phase %f)",
+      (phase) => {
+        besideLowTones(0.8, samplesPerColumn, phase);
+      },
+    );
+    test.each(phases)(
+      "hold a stretch beside tones 10 dB quieter, and run on by less than a window (phase %f)",
+      (phase) => {
+        besideLowTones(0.316, samplesPerColumn, phase);
+      },
+    );
+
+    test("start a mark with the sound and end it where the sound falls quiet", () => {
+      // A decaying hit and its flipped copy, silence before and after: nothing is shaded before
+      // the hit begins, nor once it has fallen under the quiet limit.
+      const seconds = 12 * w;
+      const from = 2 * w;
+      const decay = 1.5 * w;
+      const hit: Signal = (t) =>
+        t >= from && t < from + 9 * w
+          ? Math.exp(-(t - from) / decay) * tone(high)(t - from)
+          : 0;
+      const shown = columnsOf(
+        [hit, (t) => -hit(t)],
+        seconds,
+        samplesPerColumn,
+        relatedMatches,
+      );
+      const column = samplesPerColumn / rate;
+      const marks = marksOf(shown, seconds);
+      expect(marks).toHaveLength(1);
+      const [start, end] = marks[0] ?? [0, 0];
+      expect(Math.abs(start - from)).toBeLessThanOrEqual(column);
+      const quiet = from + decay * Math.log(1 / cancellationQuietShare);
+      // To a point either way, and the columns the window is rounded to.
+      expect(Math.abs(end - quiet)).toBeLessThanOrEqual(3 * column + 1 / high);
+    });
+  });
+
+  describe.each([
+    ["a small part of the window", Math.round((rate * w) / 25)],
+    ["of two windows", Math.round(rate * 2 * w)],
+  ] as const)("on columns %s", (_, samplesPerColumn) => {
+    const column = samplesPerColumn / rate;
+    const long = Math.max(4 * w, 12 * column);
+    const seconds = 4 * long;
+    const from = long;
+    const first = tone(high);
+    // The tracks in step for `points` columns inside the stretch: a click on both that does not
+    // cancel.
+    const withBlip = (points: number) => {
+      const blip = (Math.round((from + long / 2) / column) + 0) * column;
+      return marksOf(
+        columnsOf(
+          [
+            first,
+            (t) =>
+              t >= blip && t < blip + points * column
+                ? first(t)
+                : cancelling(first, tone(2.37 * high, 0.8), from, long)(t),
+          ],
+          seconds,
+          samplesPerColumn,
+          relatedMatches,
+        ),
+        seconds,
+      );
     };
-    expect(cancellationBands(beating, layout)).toHaveLength(0);
-    const related = {
-      ...beating,
-      comparison: { ...beating.comparison, matches: relatedMatches },
+    test("bridge a short gap in a cancelling stretch", () => {
+      expect(withBlip(cancellationBridgedPoints)).toHaveLength(1);
+    });
+    test("leave a longer gap in a cancelling stretch", () => {
+      const marks = withBlip(cancellationBridgedPoints + 1);
+      expect(marks).toHaveLength(2);
+      expect((marks[1]?.[0] ?? 0) - (marks[0]?.[1] ?? 0)).toBeCloseTo(
+        (cancellationBridgedPoints + 1) * column,
+        6,
+      );
+    });
+  });
+
+  // Tracks that are only out of step: their sum crosses zero while they do not, but it is as loud
+  // as either, and nothing cancels. Compared point by point they were striped at every crossing.
+  describe.each([
+    ["related", relatedMatches],
+    ["unrelated", unrelatedMatches],
+  ] as const)("tracks out of step, %s", (_, matches) => {
+    test.each(columnKinds(rate))(
+      "leave two low tones a quarter cycle apart unshaded: %s",
+      (...[, samplesPerColumn]) => {
+        const seconds = Math.max(16 * w, (samplesPerColumn / rate) * 12);
+        for (const phase of phases) {
+          const shown = columnsOf(
+            [tone(low, 1, phase), tone(low, 1, phase + Math.PI / 2)],
+            seconds,
+            samplesPerColumn,
+            matches,
+          );
+          expect(cancellationBands(shown, layout)).toHaveLength(0);
+        }
+      },
+    );
+    test.each(columnKinds(rate))(
+      "leave a low wave with a second harmonic, a quarter cycle on, unshaded: %s",
+      (...[, samplesPerColumn]) => {
+        const seconds = Math.max(16 * w, (samplesPerColumn / rate) * 12);
+        const wave =
+          (phase: number): Signal =>
+          (t) =>
+            tone(0.78 / w, 1, phase)(t) +
+            tone(1.56 / w, 0.6, 2 * phase + 0.5)(t);
+        for (const phase of phases) {
+          const shown = columnsOf(
+            [wave(phase), wave(phase + Math.PI / 2)],
+            seconds,
+            samplesPerColumn,
+            matches,
+          );
+          expect(cancellationBands(shown, layout)).toHaveLength(0);
+        }
+      },
+    );
+  });
+
+  // Two unrelated noises: the peak of their sum over a point of a few samples falls 3 dB under
+  // the louder one's by chance, which a window does not.
+  describe.each([
+    ["related", relatedMatches],
+    ["unrelated", unrelatedMatches],
+  ] as const)("unrelated noise, its match %s", (_, matches) => {
+    const noises = (count: number) => {
+      let seed = 11;
+      const noise = () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed / 2147483648 - 0.5;
+      };
+      const a = Float32Array.from({ length: count }, noise);
+      const b = Float32Array.from({ length: count }, noise);
+      return [a, b] as const;
     };
-    expect(cancellationBands(related, layout).length).toBeGreaterThan(0);
+    const covered = (shown: Frame) => {
+      const x = xs(cancellationBands(shown, layout));
+      let share = 0;
+      for (let quad = 0; quad < x.length; quad += 6) {
+        share += Math.abs((x[quad + 1] ?? 0) - (x[quad] ?? 0)) / 2;
+      }
+      return share;
+    };
+    test.each([2, 4, 6, 12, 20, 48, 200])(
+      "stays unshaded at %i samples a column",
+      (samplesPerColumn) => {
+        const columns = 2000;
+        const [a, b] = noises(columns * samplesPerColumn);
+        const at = (values: Float32Array) => (t: number) =>
+          values[Math.round(t * rate)] ?? 0;
+        const shown = columnsOf(
+          [at(a), at(b)],
+          (columns * samplesPerColumn) / rate,
+          samplesPerColumn,
+          matches,
+        );
+        expect(covered(shown)).toBeLessThan(0.02);
+      },
+    );
+    test.each([250, 500, 1000])(
+      "stays unshaded in a raw frame of %i samples",
+      (samples) => {
+        const pointsPerSample = 4;
+        const [a, b] = noises(samples);
+        const held = (value: (sample: number) => number) =>
+          Float32Array.from({ length: samples * pointsPerSample }, (_, i) =>
+            value(Math.floor(i / pointsPerSample)),
+          );
+        const raw = {
+          ...frame(FrameMode.raw, [[ChannelView.left, [0]]]),
+          pointCount: samples * pointsPerSample,
+          visibleSamples: samples,
+          pointsPerSample,
+          views: new Map(),
+          lanes: [
+            held((k) => a[k] ?? 0),
+            held((k) => b[k] ?? 0),
+            held((k) => (a[k] ?? 0) + (b[k] ?? 0)),
+          ],
+          comparison: { ...asSum, sumGain: 0, fixedGain: 0, matches },
+        };
+        expect(covered(raw)).toBeLessThan(0.02);
+      },
+    );
+  });
+
+  test("shade tracks that beat where their sum dips, related or not", () => {
+    // Two steady tones a little apart in pitch: their sum swells and dips at the difference, three
+    // times a second here, and is shaded in each dip.
+    const seconds = 1;
+    const shown = columnsOf([tone(220, 0.5), tone(223, 0.5)], seconds, 48);
+    const marks = marksOf(shown, seconds);
+    const dips = [1 / 6, 1 / 2, 5 / 6];
+    for (const dip of dips) {
+      expect(marks.some(([start, end]) => start < dip && end > dip)).toBe(true);
+    }
+    // Each mark within the third of the beat's period around a dip.
+    for (const [start, end] of marks) {
+      expect(
+        dips.some((dip) => start > dip - 1 / 18 && end < dip + 1 / 18),
+      ).toBe(true);
+    }
   });
 
   // The difference of the compared tracks is small where they agree: that is what it is for,
@@ -339,64 +792,77 @@ describe("cancellation bands", () => {
     expect(cancellationBands(difference, layout)).toHaveLength(0);
   });
 
-  test("leave unrelated noise unshaded", () => {
-    let seed = 11;
-    const noise = () => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
-      return seed / 2147483648 - 0.5;
+  // A view shorter than the window has no audio around it to judge by: it is judged as a whole,
+  // by the largest peaks in view.
+  describe("a view shorter than the window", () => {
+    const samples = Math.round((rate * w) / 8);
+    const pointsPerSample = 4;
+    const rawOf = (tracks: readonly Signal[]) => {
+      const held = (signal: Signal) =>
+        Float32Array.from({ length: samples * pointsPerSample }, (_, i) =>
+          signal(Math.floor(i / pointsPerSample) / rate),
+        );
+      return {
+        ...frame(FrameMode.raw, [[ChannelView.left, [0]]]),
+        pointCount: samples * pointsPerSample,
+        visibleSamples: samples,
+        pointsPerSample,
+        views: new Map(),
+        lanes: [
+          ...tracks.map(held),
+          held((t) => tracks.reduce((sum, track) => sum + track(t), 0)),
+        ],
+        comparison: {
+          ...asSum,
+          sumGain: 0,
+          fixedGain: 0,
+          matches: unrelatedMatches,
+        },
+      };
     };
-    const columns = 2000;
-    const a: number[] = [];
-    const b: number[] = [];
-    const sum: number[] = [];
-    for (let column = 0; column < columns; column++) {
-      let lowA = 0,
-        highA = 0,
-        lowB = 0,
-        highB = 0,
-        lowS = 0,
-        highS = 0;
-      for (let i = 0; i < 20; i++) {
-        const x = noise();
-        const y = noise();
-        lowA = Math.min(lowA, x);
-        highA = Math.max(highA, x);
-        lowB = Math.min(lowB, y);
-        highB = Math.max(highB, y);
-        lowS = Math.min(lowS, x + y);
-        highS = Math.max(highS, x + y);
-      }
-      a.push(lowA, highA);
-      b.push(lowB, highB);
-      sum.push(lowS, highS);
-    }
-    const unrelated = {
-      ...frame(FrameMode.minMax, [[ChannelView.left, a]]),
-      views: new Map(),
-      lanes: [new Float32Array(a), new Float32Array(b), new Float32Array(sum)],
-      comparison: {
-        ...asSum,
-        sumGain: 0,
-        fixedGain: 0,
-        matches: relatedMatches,
-      },
-    };
-    const shaded = xs(cancellationBands(unrelated, layout));
-    // Quads span columns: the share of the lane's width they cover.
-    let covered = 0;
-    for (let quad = 0; quad < shaded.length; quad += 6) {
-      covered += Math.abs((shaded[quad + 1] ?? 0) - (shaded[quad] ?? 0)) / 2;
-    }
-    expect(covered).toBeLessThan(0.02);
+    test("is shaded across where a track meets its flipped copy", () => {
+      const raw = rawOf([tone(low), tone(low, -1)]);
+      const x = xs(cancellationBands(raw, layout));
+      expect(x.length).toBe(6);
+      expect(Math.min(...x)).toBeCloseTo(-1 + 2 * pointPosition(raw, 0));
+      expect(Math.max(...x)).toBeCloseTo(
+        -1 + 2 * pointPosition(raw, raw.pointCount),
+      );
+    });
+    test("is not shaded where the sum in view is as loud as the louder track", () => {
+      const raw = rawOf([tone(high), tone(2.37 * high, 0.8)]);
+      expect(cancellationBands(raw, layout)).toHaveLength(0);
+    });
+  });
+
+  test("mark a stretch that runs to the view's edge", () => {
+    const seconds = 12 * w;
+    const from = seconds - 2 * w;
+    const first = tone(high);
+    const samplesPerColumn = Math.round((rate * w) / 25);
+    const marks = marksOf(
+      columnsOf(
+        [first, cancelling(first, tone(2.37 * high, 0.8), from, 3 * w)],
+        seconds,
+        samplesPerColumn,
+      ),
+      seconds,
+    );
+    expect(marks).toHaveLength(1);
+    expect(Math.abs((marks[0]?.[0] ?? 0) - from)).toBeLessThanOrEqual(
+      samplesPerColumn / rate + 1 / high,
+    );
+    expect(marks[0]?.[1]).toBeCloseTo(seconds, 6);
   });
 
   // A Compare frame of min/max columns with these peak levels per column, for the two tracks and
-  // their sum.
+  // their sum, each column judged alone.
   const columnsFrame = (a: number[], b: number[], sum: number[]) => {
     const columns = (levels: number[]) =>
       new Float32Array(levels.flatMap((level) => [-level, level]));
     return {
       ...frame(FrameMode.minMax, [[ChannelView.left, a.flatMap(() => [0, 0])]]),
+      ...alone(a.length),
       views: new Map(),
       lanes: [columns(a), columns(b), columns(sum)],
       comparison: {
@@ -500,9 +966,10 @@ describe("cancellation bands", () => {
   });
 
   test.each([1, 8, 16])(
-    "bridge a gap of a sample in a cancelling stretch at %i points per sample",
+    "bridge a gap of a sample not finite in a cancelling stretch at %i points per sample",
     (pointsPerSample) => {
-      // Forty samples of two tracks and a sum that cancels but for one sample, each sample's
+      // Forty samples of two tracks and a sum that cancels, one sample of it not finite (a view
+      // this short is judged as a whole, so a loud sample would unshade all of it), each sample's
       // value held across the points drawn between samples.
       const samples = 40;
       const points = (samples - 1) * pointsPerSample + 1;
@@ -523,7 +990,7 @@ describe("cancellation bands", () => {
         lanes: [
           held((k) => 0.5 * sign(k)),
           held((k) => -0.4 * sign(k)),
-          held((k) => (k === 20 ? 0.9 : 0.1) * sign(k)),
+          held((k) => (k === 20 ? Number.NaN : 0.1 * sign(k))),
         ],
         comparison: {
           ...asSum,
@@ -657,8 +1124,20 @@ describe("the coverage channels of a frame's traces", () => {
   );
 });
 
-// The levels Compare's shading compares, as a loop over each point's window computes them: the
-// largest finite level within the reach either side, NaN where the point is not finite.
+// The levels Compare's shading compares, as the rule reads: at each point the smallest, over the
+// points within the reach, of the largest finite peak within the reach of each of those; NaN where
+// the point's own peak is not finite. The reach is half the window, in whole points.
+function reachOf(frame: Frame): number {
+  const pointsPerSecond =
+    frame.mode === FrameMode.minMax
+      ? (frame.sampleRate * frame.pointCount) / frame.visibleSamples
+      : frame.sampleRate * frame.pointsPerSample;
+  return Math.min(
+    frame.pointCount,
+    Math.floor((cancellationWindowSeconds / 2) * pointsPerSecond),
+  );
+}
+
 function levelsByLoop(frame: Frame, values: Float32Array): Float32Array {
   const minMax = frame.mode === FrameMode.minMax;
   const own = new Float32Array(frame.pointCount);
@@ -670,49 +1149,50 @@ function levelsByLoop(frame: Frame, values: Float32Array): Float32Array {
         )
       : Math.abs(values[point] ?? 0);
   }
-  const reach = minMax
-    ? 0
-    : Math.max(1, Math.floor(frame.pointCount / cancellationReachDivisor));
-  const out = new Float32Array(own.length);
+  const reach = reachOf(frame);
+  const around = (point: number) => ({
+    first: Math.max(0, point - reach),
+    last: Math.min(own.length - 1, point + reach),
+  });
+  const largest = new Float32Array(own.length);
   for (let point = 0; point < own.length; point++) {
     let peak = 0;
-    const last = Math.min(own.length - 1, point + reach);
-    for (let near = Math.max(0, point - reach); near <= last; near++) {
+    const { first, last } = around(point);
+    for (let near = first; near <= last; near++) {
       const level = own[near] ?? 0;
       peak = Number.isFinite(level) ? Math.max(peak, level) : peak;
     }
-    out[point] = Number.isFinite(own[point]) ? peak : Number.NaN;
+    largest[point] = peak;
+  }
+  const out = new Float32Array(own.length);
+  for (let point = 0; point < own.length; point++) {
+    let level = Number.POSITIVE_INFINITY;
+    const { first, last } = around(point);
+    for (let near = first; near <= last; near++) {
+      level = Math.min(level, largest[near] ?? 0);
+    }
+    out[point] = Number.isFinite(own[point]) ? level : Number.NaN;
   }
   return out;
 }
 
-// Compare's shading takes each raw point's level in one pass (its cost follows the points, which a
-// raw frame at about a sample a column has four times more of), the same as the loop over each
-// point's window, as the native editor does (TraceGeometryTests): at the point counts where the
-// reach changes, for min/max columns, a trace not finite throughout, runs of equal levels, a level
-// not finite leaving the window, rising and falling levels, and random levels.
+// Compare's shading takes each point's level in passes whose cost follows the points (a raw frame
+// at about a sample a column has four times more of them), the same as the loop over each point's
+// windows, as the native editor does (TraceGeometryTests): where the reach is none, one point, a
+// few, about half the frame and more than the frame, for raw points and for min/max columns, a
+// trace not finite throughout, runs of equal levels, a level not finite leaving the window, rising
+// and falling levels, and random levels.
 describe("cancellation levels", () => {
-  const divisor = cancellationReachDivisor;
+  const half = cancellationWindowSeconds / 2;
+  const pointsPerSample = 4;
   let state = 12345;
   const random = () => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return (state >>> 8) / (1 << 24);
   };
-  const traces: [string, Float32Array][] = [];
-  for (const count of [
-    1,
-    2,
-    divisor - 1,
-    divisor,
-    divisor + 1,
-    2 * divisor - 1,
-    2 * divisor,
-    2 * divisor + 1,
-    5 * divisor + 3,
-    12000,
-  ]) {
-    traces.push([
-      `random ${String(count)}`,
+  const tracesOf = (count: number): [string, Float32Array][] => [
+    [
+      "random",
       Float32Array.from({ length: count }, () => {
         const draw = random();
         return draw < 0.05
@@ -721,57 +1201,77 @@ describe("cancellation levels", () => {
             ? Number.POSITIVE_INFINITY
             : 2 * random() - 1;
       }),
-    ]);
-    traces.push([
-      `rising ${String(count)}`,
-      Float32Array.from({ length: count }, (_, point) => point),
-    ]);
-    traces.push([
-      `falling ${String(count)}`,
+    ],
+    ["rising", Float32Array.from({ length: count }, (_, point) => point)],
+    [
+      "falling",
       Float32Array.from({ length: count }, (_, point) => point - count),
-    ]);
-    traces.push([
-      `runs ${String(count)}`,
+    ],
+    [
+      "runs",
       Float32Array.from(
         { length: count },
         (_, point) => Math.floor(point / 7) % 3,
       ),
-    ]);
-    traces.push([
-      `all NaN ${String(count)}`,
-      new Float32Array(count).fill(Number.NaN),
-    ]);
-  }
-  traces.push([
-    "not finite leaving",
-    Float32Array.from({ length: 3 * divisor }, (_, point) =>
-      point % 5 !== 0
-        ? 0.5
-        : point % 2 === 0
-          ? Number.POSITIVE_INFINITY
-          : Number.NaN,
-    ),
-  ]);
-
-  test.each(traces)("matches the loop: %s", (_, values) => {
-    const raw = {
-      ...frame(FrameMode.raw, []),
-      pointCount: values.length,
-      pointsPerSample: 4,
-    };
-    expect(Array.from(cancellationLevels(raw, values))).toEqual(
-      Array.from(levelsByLoop(raw, values)),
-    );
-    if (values.length % 2 === 0) {
-      const columns = {
-        ...frame(FrameMode.minMax, []),
-        pointCount: values.length / 2,
-      };
-      expect(Array.from(cancellationLevels(columns, values))).toEqual(
-        Array.from(levelsByLoop(columns, values)),
-      );
-    }
+    ],
+    ["all NaN", new Float32Array(count).fill(Number.NaN)],
+    [
+      "not finite leaving",
+      Float32Array.from({ length: count }, (_, point) =>
+        point % 5 !== 0
+          ? 0.5
+          : point % 2 === 0
+            ? Number.POSITIVE_INFINITY
+            : Number.NaN,
+      ),
+    ],
+  ];
+  // A frame of `count` points whose time scale gives this reach: the sample rate of a raw frame,
+  // the samples a min/max column holds.
+  const rawWith = (count: number, reach: number) => ({
+    ...frame(FrameMode.raw, []),
+    pointCount: count,
+    pointsPerSample,
+    sampleRate: (reach + 0.5) / (half * pointsPerSample),
   });
+  const columnsWith = (count: number, reach: number) => ({
+    ...frame(FrameMode.minMax, []),
+    pointCount: count,
+    visibleSamples: (count * half * 48000) / (reach + 0.5),
+  });
+  const cases: [string, number, number, Float32Array][] = [];
+  for (const [count, reaches] of [
+    [1, [0, 1, 6]],
+    [2, [0, 1, 7]],
+    [7, [0, 1, 3, 12]],
+    [64, [0, 1, 3, 32, 69]],
+    [300, [0, 1, 3, 150, 305]],
+    [12000, [3, 200]],
+  ] as const) {
+    for (const reach of reaches) {
+      for (const [name, values] of tracesOf(count)) {
+        cases.push([name, count, reach, values]);
+      }
+    }
+  }
+
+  test.each(cases)(
+    "match the loop: %s, %i values, a reach of %i",
+    (_, count, reach, values) => {
+      const raw = rawWith(count, reach);
+      expect(reachOf(raw)).toBe(Math.min(count, reach));
+      expect(Array.from(cancellationLevels(raw, values))).toEqual(
+        Array.from(levelsByLoop(raw, values)),
+      );
+      if (count % 2 === 0) {
+        const columns = columnsWith(count / 2, reach);
+        expect(reachOf(columns)).toBe(Math.min(count / 2, reach));
+        expect(Array.from(cancellationLevels(columns, values))).toEqual(
+          Array.from(levelsByLoop(columns, values)),
+        );
+      }
+    },
+  );
 });
 
 // A difference's lane is filled, not traced: each wave is the area between it and the zero line,

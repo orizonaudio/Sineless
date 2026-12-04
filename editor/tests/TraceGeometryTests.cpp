@@ -197,12 +197,12 @@ TEST(TraceGeometry, ShadesCancellationAsThePageDoes)
         frame.startFraction = entry.at("startFraction").get<float>();
         frame.viewStart = entry.at("frameViewStart").get<double>();
         frame.viewEnd = entry.at("frameViewEnd").get<double>();
+        frame.sampleRate = entry.at("sampleRate").get<float>();
         frame.visibleSamples = entry.at("visibleSamples").get<float>();
         frame.pointsPerSample = entry.at("pointsPerSample").get<std::uint32_t>();
         for (const auto& lane : data) {
             frame.lanes.emplace_back(lane);
         }
-        frame.related = entry.at("related").get<std::vector<bool>>();
         const auto bands = cancellationBands(frame, layoutNamed(entry.at("layout")),
                                              {.start = entry.at("viewStart").get<double>(),
                                               .end = entry.at("viewEnd").get<double>()});
@@ -255,25 +255,6 @@ TEST(TraceGeometry, FillsADifferencesLaneAsThePageDoes)
     }
 }
 
-// A track that matches this one nowhere clearly has nothing to fix: no shading, as on the page.
-TEST(TraceGeometry, ShadesNothingWithoutARelatedComparedTrack)
-{
-    const nlohmann::json& entry = vectors().at("cancellation").at(0);
-    std::vector<std::vector<float>> data;
-    for (const nlohmann::json& lane : entry.at("lanes")) {
-        data.push_back(laneValues(lane));
-    }
-    FrameView frame;
-    frame.mode = protocol::FrameMode::kMinMax;
-    frame.flags = static_cast<std::uint8_t>(protocol::FrameFlag::kCompared);
-    frame.pointCount = entry.at("pointCount").get<std::uint32_t>();
-    for (const auto& lane : data) {
-        frame.lanes.emplace_back(lane);
-    }
-    frame.related = {false, false};
-    EXPECT_TRUE(cancellationBands(frame, protocol::ViewLayout::kStacked, {}).empty());
-}
-
 // The difference of the compared tracks is not shaded, as on the page: where it is small the
 // tracks agree. The same frame, as a sum, is.
 TEST(TraceGeometry, ShadesNothingInTheDifference)
@@ -287,10 +268,11 @@ TEST(TraceGeometry, ShadesNothingInTheDifference)
     frame.mode = protocol::FrameMode::kMinMax;
     frame.flags = static_cast<std::uint8_t>(protocol::FrameFlag::kCompared);
     frame.pointCount = entry.at("pointCount").get<std::uint32_t>();
+    frame.sampleRate = entry.at("sampleRate").get<float>();
+    frame.visibleSamples = entry.at("visibleSamples").get<float>();
     for (const auto& lane : data) {
         frame.lanes.emplace_back(lane);
     }
-    frame.related = {false, true};
     ASSERT_FALSE(cancellationBands(frame, protocol::ViewLayout::kStacked, {}).empty());
     frame.compareLane = protocol::CompareLane::kDifference;
     EXPECT_TRUE(cancellationBands(frame, protocol::ViewLayout::kStacked, {}).empty());
@@ -325,8 +307,20 @@ TEST(TraceGeometry, DrawsThePlayheadAtItsExactPositionWithCoverage)
     }
 }
 
-// The levels Compare's shading compares, as a loop over each point's window computes them: the
-// largest finite level within the reach either side, NaN where the point is not finite.
+// The levels Compare's shading compares, as the rule reads: at each point the smallest, over the
+// points within the reach, of the largest finite peak within the reach of each of those; NaN where
+// the point's own peak is not finite. The reach is half the window, in whole points.
+std::size_t reachOf(const FrameView& frame)
+{
+    const auto count = static_cast<double>(frame.pointCount);
+    const auto rate = static_cast<double>(frame.sampleRate);
+    const double pointsPerSecond = frame.mode == protocol::FrameMode::kMinMax
+                                       ? rate * count / static_cast<double>(frame.visibleSamples)
+                                       : rate * static_cast<double>(frame.pointsPerSample);
+    return static_cast<std::size_t>(
+        std::min(count, std::floor(protocol::kCancellationWindowSeconds / 2.0 * pointsPerSecond)));
+}
+
 std::vector<double> levelsByLoop(const FrameView& frame, std::span<const float> values)
 {
     const std::size_t count = frame.pointCount;
@@ -337,74 +331,77 @@ std::vector<double> levelsByLoop(const FrameView& frame, std::span<const float> 
                                        std::abs(static_cast<double>(values[point * 2 + 1])))
                             : std::abs(static_cast<double>(values[point]));
     }
-    const std::size_t reach =
-        minMax ? 0 : std::max<std::size_t>(1, count / protocol::kCancellationReachDivisor);
-    std::vector<double> out(count);
+    const std::size_t reach = reachOf(frame);
+    const auto first = [&](std::size_t point) { return point >= reach ? point - reach : 0; };
+    const auto last = [&](std::size_t point) { return std::min(count - 1, point + reach); };
+    std::vector<double> largest(count);
     for (std::size_t point = 0; point < count; ++point) {
         double peak = 0.0;
-        for (std::size_t near = point >= reach ? point - reach : 0;
-             near <= std::min(count - 1, point + reach); ++near) {
+        for (std::size_t near = first(point); near <= last(point); ++near) {
             if (std::isfinite(own[near])) {
                 peak = std::max(peak, own[near]);
             }
         }
-        out[point] = std::isfinite(own[point]) ? peak : std::numeric_limits<double>::quiet_NaN();
+        largest[point] = peak;
+    }
+    std::vector<double> out(count);
+    for (std::size_t point = 0; point < count; ++point) {
+        double level = std::numeric_limits<double>::infinity();
+        for (std::size_t near = first(point); near <= last(point); ++near) {
+            level = std::min(level, largest[near]);
+        }
+        out[point] = std::isfinite(own[point]) ? level : std::numeric_limits<double>::quiet_NaN();
     }
     return out;
 }
 
-// Compare's shading takes each raw point's level in one pass (its cost follows the points, which a
-// raw frame at about a sample a column has four times more of), the same as the loop over each
-// point's window: at the point counts where the reach changes, for min/max columns, a trace not
-// finite throughout, runs of equal levels, a level not finite leaving the window, rising and
-// falling levels, and random levels with NaN and infinities.
-TEST(TraceGeometry, TakesCancellationLevelsInOnePassAsTheLoopDoes)
+// Compare's shading takes each point's level in passes whose cost follows the points (a raw frame
+// at about a sample a column has four times more of them), the same as the loop over each point's
+// windows: where the reach is none, one point, a few, about half the frame and more than the
+// frame, for raw points and for min/max columns, a trace not finite throughout, runs of equal
+// levels, a level not finite leaving the window, rising and falling levels, and random levels with
+// NaN and infinities.
+TEST(TraceGeometry, TakesCancellationLevelsInPassesAsTheLoopDoes)
 {
     constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
     constexpr float kInfinity = std::numeric_limits<float>::infinity();
-    const auto divisor = static_cast<std::size_t>(protocol::kCancellationReachDivisor);
-    std::vector<std::pair<std::string, std::vector<float>>> traces;
+    constexpr double kHalf = protocol::kCancellationWindowSeconds / 2.0;
+    constexpr std::uint32_t kPointsPerSample = 4;
     std::uint32_t state = 12345;
     const auto random = [&] {
         state = state * 1664525U + 1013904223U;
         return static_cast<float>(state >> 8U) / static_cast<float>(1U << 24U);
     };
-    for (const std::size_t count :
-         {std::size_t{1}, std::size_t{2}, divisor - 1, divisor, divisor + 1, 2 * divisor - 1,
-          2 * divisor, 2 * divisor + 1, 5 * divisor + 3, std::size_t{12000}}) {
+    const auto tracesOf = [&](std::size_t count) {
+        std::vector<std::pair<std::string, std::vector<float>>> traces;
         std::vector<float> values(count);
         for (float& value : values) {
             const float draw = random();
             value = draw < 0.05f ? kNaN : draw < 0.07f ? kInfinity : 2.0f * random() - 1.0f;
         }
-        traces.emplace_back("random " + std::to_string(count), values);
+        traces.emplace_back("random", values);
         std::vector<float> rising(count);
         std::vector<float> falling(count);
         std::vector<float> runs(count);
+        // The largest level not finite, at the front of each window as it leaves.
+        std::vector<float> leaving(count, 0.5f);
         for (std::size_t point = 0; point < count; ++point) {
             rising[point] = static_cast<float>(point);
             falling[point] = -static_cast<float>(count - point);
             runs[point] = static_cast<float>((point / 7) % 3);
+            if (point % 5 == 0) {
+                leaving[point] = point % 2 == 0 ? kInfinity : kNaN;
+            }
         }
-        traces.emplace_back("rising " + std::to_string(count), rising);
-        traces.emplace_back("falling " + std::to_string(count), falling);
-        traces.emplace_back("runs " + std::to_string(count), runs);
-        traces.emplace_back("all NaN " + std::to_string(count), std::vector<float>(count, kNaN));
-    }
-    // The largest level not finite, at the front of each window as it leaves.
-    std::vector<float> leaving(3 * divisor, 0.5f);
-    for (std::size_t point = 0; point < leaving.size(); point += 5) {
-        leaving[point] = point % 2 == 0 ? kInfinity : kNaN;
-    }
-    traces.emplace_back("not finite leaving", leaving);
-    for (const auto& [name, values] : traces) {
-        SCOPED_TRACE(name);
-        FrameView raw;
-        raw.mode = protocol::FrameMode::kRaw;
-        raw.pointCount = static_cast<std::uint32_t>(values.size());
-        raw.pointsPerSample = 4;
-        const std::vector<double> expected = levelsByLoop(raw, values);
-        const std::vector<double> got = cancellationLevels(raw, values);
+        traces.emplace_back("rising", rising);
+        traces.emplace_back("falling", falling);
+        traces.emplace_back("runs", runs);
+        traces.emplace_back("all NaN", std::vector<float>(count, kNaN));
+        traces.emplace_back("not finite leaving", leaving);
+        return traces;
+    };
+    const auto expectSame = [](const std::vector<double>& got,
+                               const std::vector<double>& expected) {
         ASSERT_EQ(got.size(), expected.size());
         for (std::size_t point = 0; point < got.size(); ++point) {
             if (std::isnan(expected[point])) {
@@ -413,18 +410,42 @@ TEST(TraceGeometry, TakesCancellationLevelsInOnePassAsTheLoopDoes)
                 EXPECT_EQ(got[point], expected[point]) << point;
             }
         }
-        if (values.size() % 2 == 0) { // The same values as min/max pairs.
-            FrameView columns;
-            columns.mode = protocol::FrameMode::kMinMax;
-            columns.pointCount = static_cast<std::uint32_t>(values.size() / 2);
-            const std::vector<double> pairs = levelsByLoop(columns, values);
-            const std::vector<double> gotPairs = cancellationLevels(columns, values);
-            ASSERT_EQ(gotPairs.size(), pairs.size());
-            for (std::size_t point = 0; point < pairs.size(); ++point) {
-                if (std::isnan(pairs[point])) {
-                    EXPECT_TRUE(std::isnan(gotPairs[point])) << point;
-                } else {
-                    EXPECT_EQ(gotPairs[point], pairs[point]) << point;
+    };
+    struct Case
+    {
+        std::size_t count;
+        std::vector<std::size_t> reaches;
+    };
+    for (const Case& sizes :
+         {Case{.count = 1, .reaches = {0, 1, 6}}, Case{.count = 2, .reaches = {0, 1, 7}},
+          Case{.count = 7, .reaches = {0, 1, 3, 12}},
+          Case{.count = 64, .reaches = {0, 1, 3, 32, 69}},
+          Case{.count = 300, .reaches = {0, 1, 3, 150, 305}},
+          Case{.count = 12000, .reaches = {3, 200}}}) {
+        for (const std::size_t reach : sizes.reaches) {
+            for (const auto& [name, values] : tracesOf(sizes.count)) {
+                SCOPED_TRACE(name + ", " + std::to_string(sizes.count) + " values, a reach of " +
+                             std::to_string(reach));
+                // A time scale that gives the reach: the sample rate of a raw frame, the samples a
+                // min/max column holds.
+                FrameView raw;
+                raw.mode = protocol::FrameMode::kRaw;
+                raw.pointCount = static_cast<std::uint32_t>(values.size());
+                raw.pointsPerSample = kPointsPerSample;
+                raw.sampleRate = static_cast<float>((static_cast<double>(reach) + 0.5) /
+                                                    (kHalf * kPointsPerSample));
+                EXPECT_EQ(reachOf(raw), std::min(sizes.count, reach));
+                expectSame(cancellationLevels(raw, values), levelsByLoop(raw, values));
+                if (values.size() % 2 == 0) { // The same values as min/max pairs.
+                    FrameView columns;
+                    columns.mode = protocol::FrameMode::kMinMax;
+                    columns.pointCount = static_cast<std::uint32_t>(values.size() / 2);
+                    columns.sampleRate = 48000.0f;
+                    columns.visibleSamples =
+                        static_cast<float>(static_cast<double>(columns.pointCount) * kHalf *
+                                           48000.0 / (static_cast<double>(reach) + 0.5));
+                    EXPECT_EQ(reachOf(columns), std::min<std::size_t>(columns.pointCount, reach));
+                    expectSame(cancellationLevels(columns, values), levelsByLoop(columns, values));
                 }
             }
         }

@@ -28,6 +28,8 @@ struct FrameView
     double viewStart = 0.0;
     double viewEnd = 1.0;
     float visibleSamples = 0.0f;
+    // The rate of the audio the frame shows, which turns its points into time.
+    float sampleRate = 0.0f;
     // Points per sample of a raw frame: above 1, the wave between the samples is reconstructed.
     std::uint32_t pointsPerSample = 1;
     // Views present, in ChannelView order, each with its ChannelView index; empty in lane frames.
@@ -38,9 +40,7 @@ struct FrameView
     };
     std::vector<View> views;
     std::vector<std::span<const float>> lanes;
-    // Compare frames: per track (lanes but the last), whether it matches this track clearly; and
-    // what the last lane is, the tracks' sum or their difference.
-    std::vector<bool> related;
+    // Compare frames: what the last lane is, the tracks' sum or their difference.
     protocol::CompareLane compareLane = protocol::CompareLane::kSum;
 
     [[nodiscard]] bool has(protocol::FrameFlag flag) const

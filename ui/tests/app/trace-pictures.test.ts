@@ -479,15 +479,19 @@ const scenes: Scene[] = [
   // Waiting dims the shading with the traces, as everything drawn from the stale frame. In Beats,
   // the previous cycle right of the playhead dims them too, and not the screen under them. Beats
   // never waits for a trigger, so the two never meet. Overlaid, the sum and its shading have the
-  // lower half to themselves, under the tracks overlaid (FR-15.1).
+  // lower half to themselves, under the tracks overlaid (FR-15.1). The shading does not ask whether
+  // the tracks are related (FR-15.6): the same frame with no track related to this one is shaded
+  // alike.
   ...[
-    { sweep: false, dim: false, layout: "stacked" },
-    { sweep: false, dim: true, layout: "stacked" },
-    { sweep: true, dim: false, layout: "stacked" },
-    { sweep: false, dim: false, layout: "overlaid" },
-  ].map(({ sweep, dim, layout }): Scene => ({
-    // Two tracks cancelling in the middle third, a quieter third beside them, and the sum.
-    name: `Compare shading where the tracks cancel${dim ? ", while Waiting" : ""}${sweep ? ", a Beats playhead mid-screen" : ""}${layout === "overlaid" ? ", overlaid" : ""}`,
+    { sweep: false, dim: false, layout: "stacked", related: true },
+    { sweep: false, dim: true, layout: "stacked", related: true },
+    { sweep: true, dim: false, layout: "stacked", related: true },
+    { sweep: false, dim: false, layout: "overlaid", related: true },
+    { sweep: false, dim: false, layout: "stacked", related: false },
+  ].map(({ sweep, dim, layout, related }): Scene => ({
+    // Two tracks cancelling in the middle third, a quieter third beside them, and the sum. A
+    // column holds a millisecond, so the middle third outlasts the window many times over.
+    name: `Compare shading where ${related ? "the" : "unrelated"} tracks cancel${dim ? ", while Waiting" : ""}${sweep ? ", a Beats playhead mid-screen" : ""}${layout === "overlaid" ? ", overlaid" : ""}`,
     width: 300,
     height: 200,
     ratio: 1,
@@ -513,14 +517,15 @@ const scenes: Scene[] = [
             }
           : {}),
         pointCount: count,
+        visibleSamples: (count * baseFrame.sampleRate) / 1000,
         laneSet: 5,
         lanes: [first, second, columns(count, 2, 0.4), sum],
         comparison: {
           sumGain: 1,
           fixedGain: 1,
           matches: [
-            { correlation: 1, related: true, offset: 0, inverted: false },
-            { correlation: -1, related: true, offset: 0, inverted: true },
+            { correlation: 1, related, offset: 0, inverted: false },
+            { correlation: -1, related, offset: 0, inverted: related },
             { correlation: 0, related: false, offset: 0, inverted: false },
           ],
         },

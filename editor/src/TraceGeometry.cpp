@@ -110,32 +110,37 @@ double screenX(double position, ViewWindow view)
     return -1.0 + 2.0 * (position - view.start) / (view.end - view.start);
 }
 
-// Each point's peak, NaN where a value is not finite; raw points over a short window.
-std::vector<double> cancellationLevels(const FrameView& frame, std::span<const float> values)
+namespace {
+
+// Half the window in whole points of the frame, a window longer than the frame being the frame: a
+// second holds the frame's rate of samples, each a column's share of a min/max frame (which shows
+// more samples than it has columns) or pointsPerSample raw points. In doubles and in the page's
+// order (ui/src/render/trace-geometry.ts, cancellationReach), so that both round alike.
+std::size_t cancellationReach(const FrameView& frame)
 {
-    const std::size_t count = frame.pointCount;
-    const bool minMax = frame.mode == protocol::FrameMode::kMinMax;
+    const auto count = static_cast<double>(frame.pointCount);
+    const auto rate = static_cast<double>(frame.sampleRate);
+    const double pointsPerSecond = frame.mode == protocol::FrameMode::kMinMax
+                                       ? rate * count / static_cast<double>(frame.visibleSamples)
+                                       : rate * static_cast<double>(frame.pointsPerSample);
+    const double reach = std::floor(protocol::kCancellationWindowSeconds / 2.0 * pointsPerSecond);
+    return reach < count ? static_cast<std::size_t>(reach) : frame.pointCount;
+}
+
+// At each point, the value within `reach` points either side that `first` puts before every other
+// (the largest, or the smallest), in one pass: indices whose values fall back from the front in
+// that order, so the front is the window's.
+template <typename First>
+std::vector<double> windowed(const std::vector<double>& values, std::size_t reach, First first)
+{
+    const std::size_t count = values.size();
     std::vector<double> out(count);
-    for (std::size_t point = 0; point < count; ++point) {
-        out[point] = minMax ? std::max(std::abs(static_cast<double>(values[point * 2])),
-                                       std::abs(static_cast<double>(values[point * 2 + 1])))
-                            : std::abs(static_cast<double>(values[point]));
-    }
-    const std::size_t reach =
-        minMax ? 0 : std::max<std::size_t>(1, count / protocol::kCancellationReachDivisor);
-    // The largest finite level within `reach` points each side, in one pass: indices whose
-    // levels fall from the front, so the front is the window's largest (a point not finite counts
-    // as silence, which no level is below).
-    std::vector<double> smoothed(count);
     std::deque<std::size_t> window;
-    const auto level = [&](std::size_t point) {
-        return std::isfinite(out[point]) ? out[point] : 0.0;
-    };
     std::size_t next = 0; // The next point to enter the window.
     for (std::size_t point = 0; point < count; ++point) {
         const std::size_t to = std::min(count - 1, point + reach);
         for (; next <= to; ++next) {
-            while (!window.empty() && level(window.back()) <= level(next)) {
+            while (!window.empty() && first(values[next], values[window.back()])) {
                 window.pop_back();
             }
             window.push_back(next);
@@ -143,10 +148,36 @@ std::vector<double> cancellationLevels(const FrameView& frame, std::span<const f
         while (window.front() + reach < point) {
             window.pop_front();
         }
-        smoothed[point] = std::isfinite(out[point]) ? level(window.front())
-                                                    : std::numeric_limits<double>::quiet_NaN();
+        out[point] = values[window.front()];
     }
-    return smoothed;
+    return out;
+}
+
+} // namespace
+
+// Each point's peak, then the peak the trace reaches in every window that holds the point: a peak
+// not finite counts as silence in the first pass, and its point has no level in the end.
+std::vector<double> cancellationLevels(const FrameView& frame, std::span<const float> values)
+{
+    const std::size_t count = frame.pointCount;
+    const bool minMax = frame.mode == protocol::FrameMode::kMinMax;
+    std::vector<double> peaks(count);
+    std::vector<double> finite(count);
+    for (std::size_t point = 0; point < count; ++point) {
+        peaks[point] = minMax ? std::max(std::abs(static_cast<double>(values[point * 2])),
+                                         std::abs(static_cast<double>(values[point * 2 + 1])))
+                              : std::abs(static_cast<double>(values[point]));
+        finite[point] = std::isfinite(peaks[point]) ? peaks[point] : 0.0;
+    }
+    const std::size_t reach = cancellationReach(frame);
+    std::vector<double> levels =
+        windowed(windowed(finite, reach, std::greater_equal<>{}), reach, std::less_equal<>{});
+    for (std::size_t point = 0; point < count; ++point) {
+        if (!std::isfinite(peaks[point])) {
+            levels[point] = std::numeric_limits<double>::quiet_NaN();
+        }
+    }
+    return levels;
 }
 
 std::vector<float> differenceAreas(const FrameView& frame, std::size_t own)
@@ -254,15 +285,10 @@ std::vector<Band> cancellationBands(const FrameView& frame, protocol::ViewLayout
         frame.lanes.size() < 3 || frame.pointCount == 0) {
         return {};
     }
-    std::vector<std::span<const float>> tracks;
-    bool related = false;
-    for (std::size_t index = 0; index + 1 < frame.lanes.size(); ++index) {
-        tracks.push_back(frame.lanes[index]);
-        related = related || (index < frame.related.size() && frame.related[index]);
-    }
-    if (tracks.size() < 2 || !related) {
-        return {};
-    }
+    // Whether the tracks are related is not asked: that says whether one shift or flip would fix
+    // them, which Preview fix needs; whether their sum falls is a matter of the audio there.
+    const std::span<const std::span<const float>> tracks =
+        std::span(frame.lanes).first(frame.lanes.size() - 1);
     const std::vector<double> levelSum = cancellationLevels(frame, frame.lanes.back());
     std::vector<double> louder(frame.pointCount, 0.0);
     for (const auto& track : tracks) {

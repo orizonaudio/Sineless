@@ -38,7 +38,7 @@ import {
   gridMediumLineGap,
   cancellationBridgedPoints,
   cancellationQuietShare,
-  cancellationReachDivisor,
+  cancellationWindowSeconds,
 } from "../../protocol/src/limits.ts";
 import { CompareLane } from "../../protocol/src/enums.ts";
 import {
@@ -279,24 +279,35 @@ function gridCases() {
 // Where the sum of a Compare frame's tracks cancels:
 // - "third": over the middle third;
 // - "gaps": over the middle half, broken by a gap as long as the page bridges and one a point
-//   longer, which splits it (raw points' levels are smoothed over their neighbours, which widens a
-//   gap by as much each side, so their gaps are that much shorter);
+//   longer, which splits it (unless the sum beside it is low for a point, which a window of some
+//   points takes with the stretch);
 // - "quiet": over a stretch where the tracks are quieter than cancellationQuietShare of the
 //   loudest, which is not shaded, and over the last sixth, which is;
 // - "tail": from the middle to two points before the frame's end, a gap the page does not bridge,
-//   as nothing cancels after it.
-type CancellationShape = "third" | "gaps" | "quiet" | "tail";
+//   as nothing cancels after it;
+// - "alone": over the middle third, the tracks silent everywhere else: the shading neither starts
+//   before the sound nor outlasts it;
+// - "all": everywhere, and "most": over the first five sixths.
+type CancellationShape =
+  "third" | "gaps" | "quiet" | "tail" | "alone" | "all" | "most";
 
-// A Compare frame of `points` columns or raw points: two related tracks and their sum, cancelling
-// as `shape` says. `visibleSamples`: a raw window's own sample count, which a fractional zoom
-// leaves different from its points; `missing`: a few of the first track's points not finite, as
-// samples a host sent invalid are.
+// A Compare frame of `points` columns or raw points: two tracks and their sum, cancelling as
+// `shape` says; no track related to this one, which the shading does not ask.
+// `reach`: how many points half the window reaches, by the frame's time scale: the samples a
+// min/max column holds (none unless given: columns as long as the window, each judged alone), or a
+// raw frame's sample rate (unless given, 48 kHz, whose window is longer than these frames, so that
+// each is judged as a whole). `visibleSamples`: a raw window's own sample count, which a
+// fractional zoom leaves different from its points; `missing`: a few of the first track's points
+// not finite, as samples a host sent invalid are.
 interface CompareOptions {
+  readonly reach?: number;
   readonly visibleSamples?: number;
   readonly missing?: boolean;
   // A deep view's points between samples: gaps bridged are that many times longer in points.
   readonly pointsPerSample?: number;
 }
+
+const hostRate = 48000;
 
 function compareFrame(
   points: number,
@@ -305,22 +316,34 @@ function compareFrame(
   options: CompareOptions = {},
 ): Frame {
   const perPoint = mode === FrameMode.minMax ? 2 : 1;
-  const reach =
+  const pointsPerSample = options.pointsPerSample ?? 1;
+  const half = cancellationWindowSeconds / 2;
+  // The time scale that gives the reach: half a point clear of where it would round otherwise.
+  const sampleRate =
+    mode === FrameMode.raw && options.reach !== undefined
+      ? Math.fround((options.reach + 0.5) / (half * pointsPerSample))
+      : hostRate;
+  const visibleSamples =
     mode === FrameMode.minMax
-      ? 0
-      : Math.max(1, Math.floor(points / cancellationReachDivisor));
+      ? Math.fround((points * half * hostRate) / ((options.reach ?? 0) + 0.5))
+      : (options.visibleSamples ?? points);
   const quiet = (point: number) =>
     shape === "quiet" && point > points / 4 && point < points / 2;
+  const silent = (point: number) =>
+    shape === "alone" && !(point > points / 3 && point < (2 * points) / 3);
   const track = (sign: number) =>
     Float32Array.from({ length: points * perPoint }, (_, index) => {
       const point = Math.floor(index / perPoint);
       const loud = 0.5 + 0.3 * Math.sin(point / 9);
       // Well under the quiet share of the loudest (0.8).
-      const level = quiet(point) ? 0.4 * cancellationQuietShare : loud;
+      const level = silent(point)
+        ? 0
+        : quiet(point)
+          ? 0.4 * cancellationQuietShare
+          : loud;
       return perPoint === 2 ? (index % 2 === 0 ? -level : level) : sign * level;
     });
-  const bridged =
-    cancellationBridgedPoints * (options.pointsPerSample ?? 1) - 2 * reach;
+  const bridged = cancellationBridgedPoints * pointsPerSample;
   const gaps = [
     { from: Math.floor(points * 0.35), length: bridged },
     { from: Math.floor(points * 0.6), length: bridged + 1 },
@@ -328,6 +351,7 @@ function compareFrame(
   const cancelling = (point: number): boolean => {
     switch (shape) {
       case "third":
+      case "alone":
         return point > points / 3 && point < (2 * points) / 3;
       case "gaps":
         return (
@@ -341,6 +365,10 @@ function compareFrame(
         return quiet(point) || point > (5 * points) / 6;
       case "tail":
         return point > points / 2 && point < points - 2;
+      case "all":
+        return true;
+      case "most":
+        return point < (5 * points) / 6;
     }
   };
   const first = track(1);
@@ -358,13 +386,19 @@ function compareFrame(
     startFraction: 0.25,
     viewStart: 0.1,
     viewEnd: 0.9,
-    visibleSamples: options.visibleSamples ?? points,
-    pointsPerSample: options.pointsPerSample ?? 1,
+    sampleRate,
+    visibleSamples,
+    pointsPerSample,
     lanes: [first, second, sum],
     comparison: {
       matches: [
         { correlation: 1, related: false, offset: Number.NaN, inverted: false },
-        { correlation: 0.9, related: true, offset: 12, inverted: false },
+        {
+          correlation: 0.1,
+          related: false,
+          offset: Number.NaN,
+          inverted: false,
+        },
       ],
     },
   } as unknown as Frame;
@@ -374,21 +408,58 @@ function cancellationCases() {
   const cases = [];
   for (const mode of [FrameMode.minMax, FrameMode.raw]) {
     // Short frames, a long one (its gaps hundreds of points in, as real frames' are), a raw
-    // window whose samples differ from its points, and a track with missing points.
+    // window whose samples differ from its points, and a track with missing points; then frames
+    // whose time scale gives the window a reach of some points: a stretch longer than the window
+    // and one shorter, gaps inside a stretch, a quiet stretch, a stretch alone in silence; and
+    // raw frames at a host's rate, where half the window is a whole number of points: shorter than
+    // the window (all cancelling, and not) and longer.
     for (const [layout, shape, points, options] of [
+      ["overlaid", "third", 48, { reach: 0 }],
+      ["stacked", "third", 48, { reach: 0 }],
+      ["stacked", "gaps", 48, { reach: 0 }],
+      ["overlaid", "quiet", 48, { reach: 0 }],
+      ["stacked", "gaps", 300, { reach: 0 }],
+      ["overlaid", "third", 48, { reach: 0, visibleSamples: 38.6 }],
+      ["overlaid", "third", 48, { reach: 0, missing: true }],
+      [
+        "stacked",
+        "gaps",
+        400,
+        { reach: 0, pointsPerSample: 8, visibleSamples: 50 },
+      ],
+      ["stacked", "tail", 48, { reach: 0 }],
+      [
+        "stacked",
+        "tail",
+        400,
+        { reach: 0, pointsPerSample: 8, visibleSamples: 50 },
+      ],
+      ["stacked", "third", 48, { reach: 5 }],
+      ["stacked", "third", 24, { reach: 5 }],
+      ["overlaid", "gaps", 300, { reach: 5 }],
+      [
+        "stacked",
+        "gaps",
+        400,
+        { reach: 16, pointsPerSample: 8, visibleSamples: 50 },
+      ],
+      ["overlaid", "quiet", 96, { reach: 5 }],
+      ["stacked", "alone", 96, { reach: 5 }],
+      ["stacked", "tail", 96, { reach: 5 }],
+      ["overlaid", "third", 96, { reach: 5, missing: true }],
+      ["stacked", "third", 48, { reach: 60 }],
+      ["stacked", "all", 48, { reach: 60 }],
       ["overlaid", "third", 48, {}],
-      ["stacked", "third", 48, {}],
-      ["stacked", "gaps", 48, {}],
-      ["overlaid", "quiet", 48, {}],
-      ["stacked", "gaps", 300, {}],
-      ["overlaid", "third", 48, { visibleSamples: 38.6 }],
-      ["overlaid", "third", 48, { missing: true }],
-      ["stacked", "gaps", 400, { pointsPerSample: 8, visibleSamples: 50 }],
-      ["stacked", "tail", 48, {}],
-      ["stacked", "tail", 400, { pointsPerSample: 8, visibleSamples: 50 }],
+      ["overlaid", "all", 48, { pointsPerSample: 8, visibleSamples: 5.6 }],
+      ["stacked", "all", 48, { missing: true }],
+      ["stacked", "most", 1500, {}],
     ] as const) {
-      if (mode === FrameMode.minMax && "pointsPerSample" in options) {
-        continue; // Only raw frames carry points between samples.
+      const raw = mode === FrameMode.raw;
+      if (!raw && ("pointsPerSample" in options || !("reach" in options))) {
+        continue; // Only raw frames carry points between samples, or a rate of their own.
+      }
+      if (!raw && "visibleSamples" in options) {
+        continue; // A min/max frame's samples are its time scale.
       }
       const frame = compareFrame(points, mode, shape, options);
       const view = { start: 0.2, end: 0.8 };
@@ -399,10 +470,10 @@ function cancellationCases() {
         startFraction: frame.startFraction,
         frameViewStart: frame.viewStart,
         frameViewEnd: frame.viewEnd,
+        sampleRate: frame.sampleRate,
         visibleSamples: frame.visibleSamples,
         pointsPerSample: frame.pointsPerSample,
         lanes: frame.lanes.map((values) => Array.from(values)),
-        related: [false, true],
         viewStart: view.start,
         viewEnd: view.end,
         bands: Array.from(

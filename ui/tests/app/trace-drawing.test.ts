@@ -1445,7 +1445,8 @@ describe("lanes layer in order, whatever their channel and target", () => {
   });
 
   // Zoomed in, the shading lies under the columns that cancel as the zoom shows them: the first
-  // half of the span cancels, and seen alone it is shaded from edge to edge.
+  // half of the span cancels, and seen alone it is shaded from edge to edge. A column holds a
+  // millisecond, so the half outlasts the window the shading judges over.
   test("Compare's shading follows the zoom", () => {
     const own = { correlation: 0, related: false, offset: 0, inverted: false };
     const alike = {
@@ -1463,6 +1464,7 @@ describe("lanes layer in order, whatever their channel and target", () => {
     const frame = frameOf({
       mode: FrameMode.minMax,
       pointCount: count,
+      visibleSamples: count * 48,
       viewStart: 0,
       viewEnd: 1,
       lanes: [
@@ -1997,10 +1999,13 @@ describe("a trace stays within its lane", () => {
     ),
   );
   // Three lanes (with Compare: two tracks and the sum), the one at `loud` a full-scale sine 20 dB
-  // over the scale, the others silent.
+  // over the scale, the others silent; a loud track's sum is as loud, in its own lane and colour
+  // (a silent sum of a loud track would be shaded as cancelling, in the shading's red).
   function frameFor(mode: FrameMode, loud: number, compared: boolean): Frame {
     const count = 400;
     const wave = (point: number) => Math.sin(point / 7);
+    const sounds = (lane: number) =>
+      lane === loud || (compared && lane === 2 && loud !== 2);
     return frameOf({
       mode,
       pointCount: count,
@@ -2010,7 +2015,7 @@ describe("a trace stays within its lane", () => {
         Array.from(
           { length: mode === FrameMode.minMax ? count * 2 : count },
           (_, k) =>
-            lane !== loud
+            !sounds(lane)
               ? 0
               : mode === FrameMode.minMax
                 ? (k % 2 === 0 ? -1 : 1) * Math.abs(wave(Math.floor(k / 2)))
