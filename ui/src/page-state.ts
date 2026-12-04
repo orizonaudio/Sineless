@@ -3,6 +3,7 @@
 import type { TraceShape } from "../../protocol/src/enums.ts";
 import type { Frame } from "../../protocol/src/frame-decoder.ts";
 import type { SumCancellation } from "./render/trace-geometry.ts";
+import type { TrackEntry } from "../../protocol/src/messages.ts";
 import type { SettingsStore } from "./store/settings-store.ts";
 import type { MeterValues } from "./view/cursors.ts";
 import type { LaneSets } from "./view/lane-sets.ts";
@@ -23,6 +24,10 @@ export interface PageState {
   readonly shown: Shown;
   // Multi's lane sets, as they are named and coloured.
   readonly laneSets: LaneSets;
+  // Every Sineless instance in the host, as the tracks message lists them.
+  readonly tracks: readonly TrackEntry[];
+  // Compare is on show: switched on, in Multi. It keeps its state in Single.
+  readonly compareMode: boolean;
   // Whether the editor draws the traces itself (macOS), as its snapshot said.
   readonly nativeTraces: boolean;
   readonly sized: Sized | undefined;
