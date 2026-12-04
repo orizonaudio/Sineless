@@ -38,6 +38,7 @@ import {
 import type { PageState, Sized } from "./page-state.ts";
 import { DrawingState } from "./render/drawing-state.ts";
 import { laneNameNodes } from "./components/lane-name.ts";
+import { Axis } from "./screen/axis.ts";
 import { Cursors } from "./screen/cursors.ts";
 import { Hover } from "./screen/hover.ts";
 import { LaneLabels } from "./screen/lane-labels.ts";
@@ -46,10 +47,8 @@ import { TriggerMarker } from "./screen/trigger-marker.ts";
 import type { Rgba, TraceStyle, TraceView } from "./render/trace-renderer.ts";
 import { TraceViewTeller } from "./render/trace-view.ts";
 import type { SettingsStore } from "./store/settings-store.ts";
-import { amplitudeLabels, timeLabels } from "./view/axis-labels.ts";
 import { parseQuantity } from "./view/format.ts";
 import { choiceLabels } from "./view/choice-labels.ts";
-import { drawGrid, gridColumns } from "./view/grid.ts";
 import {
   drawsLabels,
   gridChoice,
@@ -59,24 +58,18 @@ import {
   type GridSettingKind,
   type TimeBaseName,
 } from "./view/grid-settings.ts";
-import { secondsFromSamples } from "./view/hover.ts";
 import { Inputs } from "./view/inputs.ts";
 import { LaneSets, viewColorTokens } from "./view/lane-sets.ts";
 import { cssColour, laneStyles } from "./view/lanes.ts";
 import { isMac, type HelpTopic, triggerModeHelp } from "./view/help.ts";
 import { brand } from "@brand/brand.ts";
-import {
-  beatSpanLabels,
-  musicalGrid,
-  parseBeatSpan,
-} from "./view/musical-grid.ts";
+import { beatSpanLabels, parseBeatSpan } from "./view/musical-grid.ts";
 import { triggerModeNames } from "./view/status.ts";
 import {
   fullView,
   isZoomed,
   minimumWidth,
   panBy,
-  toScreen,
   zoomAround,
   zoomTo,
   type ViewWindow,
@@ -188,14 +181,12 @@ export class OscilloscopeApp implements PageState {
   // What the frame on screen says (shown.ts): worked out again whenever the frame, the lane sets
   // or a setting changes, before anything reads it.
   shown: Shown;
-  // The span in seconds the time labels were last placed for.
-  private labelledSpan = 0;
-  // The trigger point the time labels were last placed for.
-  private labelledZero = Number.NaN;
   // The chips, whether the page waits, the Meter's sample, and the readout schedule.
   private readonly status: Status;
   // The hover readout and the highlighted trace.
   private readonly hover: Hover;
+  // The grid, the axis labels and the trigger line.
+  private readonly axis: Axis;
   private readonly laneLabels: LaneLabels;
   private readonly triggerMarker: TriggerMarker;
   private readonly cursors: Cursors;
@@ -233,8 +224,6 @@ export class OscilloscopeApp implements PageState {
   private viewList: CheckList | undefined;
   private beatSpanField: DragField | undefined;
   private beatSpanNames: string[] = [];
-  // The cycle of the sweep the grid and the bar labels were last drawn for.
-  private readonly cycleShown = new Inputs();
   view: ViewWindow = fullView;
   private readonly freezeShown = new Inputs();
   // Compare's switch in the Views popover (Off, or the lane it adds).
@@ -250,8 +239,6 @@ export class OscilloscopeApp implements PageState {
   // the Views popover's Channels list in Multi, and its count in the Views field.
   tracks: readonly TrackEntry[] = [];
   private trackList: CheckList | undefined;
-  // The lanes the grid was last drawn for.
-  private drawnLaneCount = 0;
   private readonly viewsSummaryShown = new Inputs();
   // The Views field's names for screen readers, Single's and Multi's: the button carries the
   // current mode's.
@@ -266,6 +253,7 @@ export class OscilloscopeApp implements PageState {
     this.debug = debug;
     this.shown = shownOf(undefined, this.laneSets, this.asked());
     this.status = new Status(this);
+    this.axis = new Axis(this);
     // Sizes the stylesheet shares with the engine: the minimum width, and the frame around the
     // screen, which the macOS editor draws its native traces inside.
     for (const [name, pixels] of [
@@ -334,7 +322,7 @@ export class OscilloscopeApp implements PageState {
       {
         draw: (frame, tickTime) => {
           this.drawing.draw(frame, tickTime);
-          this.showSweep(frame);
+          this.axis.sweep(frame);
         },
       },
       () => {
@@ -1040,7 +1028,7 @@ export class OscilloscopeApp implements PageState {
       this.updateGridControls();
     }
     if (screenSettings.includes(name) || isGridSetting(name)) {
-      this.drawScreen();
+      this.axis.draw();
     }
   }
 
@@ -1094,7 +1082,7 @@ export class OscilloscopeApp implements PageState {
       canvas.height = Math.round(height * ratio);
     }
     this.backend.setViewport(width, ratio);
-    this.drawScreen();
+    this.axis.draw();
     // What is placed in pixels follows the size; the cleared canvases are drawn again; and the
     // editor is told the line width, which is in device pixels: a move to a display of another
     // ratio changes it.
@@ -1174,10 +1162,6 @@ export class OscilloscopeApp implements PageState {
     return this.cancellation.value;
   }
 
-  private beatsMode(): boolean {
-    return this.store.get("timeBase") === "beats";
-  }
-
   private timeBaseName(): TimeBaseName {
     return this.store.get("timeBase") as TimeBaseName;
   }
@@ -1208,170 +1192,6 @@ export class OscilloscopeApp implements PageState {
       row?.show(value);
       row?.enable(enabled);
     }
-  }
-
-  // The musical grid of the last synced frame, when in Beats mode.
-  private musicalLayout(): ReturnType<typeof musicalGrid> | undefined {
-    const frame = this.shown.frame;
-    if (!this.beatsMode() || frame?.synced !== true || frame.noTempo) {
-      return undefined;
-    }
-    const grid = this.gridChoice();
-    const covered = frame.viewEnd - frame.viewStart;
-    const spanSeconds = covered > 0 ? secondsFromSamples(frame) : 0;
-    return musicalGrid(
-      frame.cycleStart,
-      frame.spanQuarterNotes,
-      frame.barQuarterNotes,
-      this.view,
-      frame.spanQuarterNotes > 0 && spanSeconds > 0
-        ? {
-            cycleSeconds: frame.cycleSeconds,
-            secondsPerQuarter: spanSeconds / frame.spanQuarterNotes,
-          }
-        : undefined,
-      {
-        time: grid.time,
-        division: grid.division,
-        widthCss: this.screen.clientWidth,
-      },
-    );
-  }
-
-  // The grid and the axis labels, drawn again whenever this is called: at the settings that move
-  // them, a frame with another tempo state or count of lanes, a new cycle of the sweep, the
-  // engine's lists and snapshot, a new view and a new size. Unlike the parts refresh() runs, they
-  // do not yet follow what they read by themselves.
-  private drawScreen(): void {
-    // In native mode the editor draws the grid with the traces.
-    if (!this.nativeTraces) {
-      const grid = this.gridChoice();
-      drawGrid(
-        this.gridCanvas,
-        this.shown.screenLanes.length,
-        { grid: token("--sl-grid"), axis: token("--sl-grid-strong") },
-        {
-          type: grid.type,
-          level: grid.level,
-          columns: gridColumns[grid.time],
-          verticalLines: this.musicalLayout()?.lines,
-        },
-      );
-    }
-    this.drawnLaneCount = this.shown.screenLanes.length;
-    this.placeLabels();
-  }
-
-  // Redraws grid and labels when a tempo-synced sweep starts a new cycle. The playhead itself is
-  // drawn with the traces.
-  private showSweep(frame: Frame): void {
-    if (!frame.synced || frame.cursor === undefined) {
-      return;
-    }
-    if (
-      this.cycleShown.changed(
-        frame.cycleStart,
-        frame.spanQuarterNotes,
-        frame.barQuarterNotes,
-        // To the millisecond: the clock's own rounding must not start a cycle.
-        frame.cycleSeconds.toFixed(3),
-      )
-    ) {
-      this.drawScreen();
-    }
-  }
-
-  // Whether the trigger point moved since the labels were placed: by more than float rounding,
-  // which would otherwise place them again on every frame.
-  private triggerPointMoved(): boolean {
-    const zero = this.shown.triggerPoint;
-    return (
-      Number.isNaN(zero) !== Number.isNaN(this.labelledZero) ||
-      Math.abs(zero - this.labelledZero) > 1e-6
-    );
-  }
-
-  // Leaves out the level labels that reach into the band the time labels take at the bottom, the
-  // screen's full width, so that the first time label can sit at its line on the left edge. With no
-  // time labels there is no band. All boxes are read before any label is removed: one layout.
-  private dropLevelsInTimeBand(
-    levels: readonly HTMLElement[],
-    times: readonly HTMLElement[],
-  ): void {
-    if (times.length === 0) {
-      return;
-    }
-    const bandTop = Math.min(
-      ...times.map((node) => node.getBoundingClientRect().top),
-    );
-    const inBand = levels.filter(
-      (node) => node.getBoundingClientRect().bottom > bandTop,
-    );
-    for (const node of inBand) {
-      node.remove();
-    }
-  }
-
-  private placeLabels(): void {
-    const container = element("labels");
-    const height = this.screen.clientHeight;
-    const width = this.screen.clientWidth;
-    const span = this.shown.spanSeconds;
-    const zero = this.shown.triggerPoint;
-    this.labelledSpan = span;
-    this.labelledZero = zero;
-    const free = this.shown.freeRunning;
-    const grid = this.gridChoice();
-    // None places no label; the trigger line below stays in every type.
-    const labelled = drawsLabels(grid.type);
-    const levels: HTMLElement[] = [];
-    for (const label of labelled
-      ? amplitudeLabels(
-          this.store.number("verticalScale"),
-          this.shown.screenLanes.length,
-          height,
-          grid.level,
-        )
-      : []) {
-      const node = document.createElement("div");
-      node.className = "axis-label";
-      node.textContent = label.text;
-      // Clear of the trigger level marker, which sits on the left edge.
-      node.style.left = "13px";
-      node.style.top = `${String(Math.min(height - 14, Math.max(2, label.position * height - 6)))}px`;
-      levels.push(node);
-    }
-    // Beats without the host's tempo: no positions to label.
-    const untimed = this.beatsMode() && this.shown.noTempo;
-    const times: HTMLElement[] = [];
-    for (const label of labelled
-      ? (this.musicalLayout()?.labels ??
-        (untimed ? [] : timeLabels(span, free, this.view, zero)))
-      : []) {
-      const node = document.createElement("div");
-      node.className = "axis-label";
-      node.textContent = label.text;
-      if (label.detail !== undefined) {
-        const detail = document.createElement("span");
-        detail.className = "axis-detail";
-        detail.textContent = label.detail;
-        node.append(detail);
-      }
-      node.style.left = `${String(label.position * width + 4)}px`;
-      node.style.bottom = "3px";
-      times.push(node);
-    }
-    container.replaceChildren(...levels, ...times);
-    this.dropLevelsInTimeBand(levels, times);
-    const triggerLine = element("trigger-line");
-    const triggerX = toScreen(this.view, zero);
-    triggerLine.style.left = `${String(triggerX * 100)}%`;
-    triggerLine.hidden =
-      free ||
-      this.beatsMode() ||
-      !Number.isFinite(triggerX) ||
-      triggerX < 0 ||
-      triggerX > 1;
   }
 
   // The Source row lights the view the trigger reads and offers only views drawn: on a mono
@@ -1510,9 +1330,9 @@ export class OscilloscopeApp implements PageState {
     // The engine renders the visible part at full resolution; until that frame arrives, the
     // last one is stretched into place.
     this.backend.setView(view.start, view.end);
-    this.drawScreen();
+    this.axis.draw();
     if (this.shown.frame !== undefined) {
-      this.showSweep(this.shown.frame);
+      this.axis.sweep(this.shown.frame);
     }
     this.refresh();
   }
@@ -1539,23 +1359,7 @@ export class OscilloscopeApp implements PageState {
         }
       }
       this.loop.submit(frame);
-      // The grid and the axis labels, where the frame moves them. The host's tempo arriving, or
-      // not yet; a track joined or left, or the views drawn changed (a track turned mono): the
-      // lanes, the grid and the labels change with it.
-      const span = this.shown.spanSeconds;
-      if (
-        frame.noTempo === hadTempo ||
-        this.shown.screenLanes.length !== this.drawnLaneCount
-      ) {
-        this.drawScreen();
-      } else if (
-        // A limited span labels the axis anew; a change below what the labels show does not.
-        frame.freeRunning !== wasFree ||
-        Math.abs(span - this.labelledSpan) > 1e-3 * this.labelledSpan ||
-        this.triggerPointMoved()
-      ) {
-        this.placeLabels();
-      }
+      this.axis.followFrame(frame, wasFree, hadTempo);
       this.refresh(this.status.due());
     });
     this.backend.on("error", (message) => {
@@ -1567,13 +1371,13 @@ export class OscilloscopeApp implements PageState {
       this.reshow();
       this.updateTrackList();
       this.updateGroupSummary();
-      this.drawScreen();
+      this.axis.draw();
       this.refresh();
     });
     this.backend.on("lanes", (message) => {
       this.laneSets.describe(message.laneSet, message.lanes);
       this.reshow();
-      this.drawScreen();
+      this.axis.draw();
       this.refresh();
     });
     this.backend.on("snapshot", (message) => {
@@ -1597,7 +1401,7 @@ export class OscilloscopeApp implements PageState {
       // offer, and are no setting: they come here.
       this.inputChannels = message.inputChannels;
       this.updateViewList();
-      this.drawScreen();
+      this.axis.draw();
       if (this.drawing.chooseRenderer(this.nativeTraces)) {
         this.loop.invalidate();
       }
@@ -1626,7 +1430,7 @@ export class OscilloscopeApp implements PageState {
   // (`scheduled`), or at once when the view, the lanes or the display changed; the hover also
   // with the pointer, and the corner readout with the cursors, the Meter's switch and A4.
   //
-  // The grid and the axis labels are not among them: drawScreen draws those where it is called.
+  // The grid and the axis labels are not among them: they are drawn where the axis is asked to.
   private refresh(scheduled = false): void {
     const atOnce = this.passFrom.changed(
       this.view,
