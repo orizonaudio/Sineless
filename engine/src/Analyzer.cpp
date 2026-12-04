@@ -727,7 +727,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     rememberInputs(settings, command, laneSetId);
     if (freezeAfterRender) {
         freeze.capture(sampleRate);
-        lastFrozen = freeze.frozen(); // The frame just sent already shows the held window.
+        lastInputs->frozen = freeze.frozen(); // The frame just sent already shows the held window.
     }
     return true;
 }
@@ -1125,30 +1125,32 @@ bool Analyzer::Impl::formatsChanged(bool multi)
 }
 
 // Whether anything that decides a frame, other than new audio, differs from the last frame's, and
-// recording them once a frame is made: one list for every mode and time base, read and written in
-// one place, so that a new input is never missed in one of them.
+// recording them once a frame is made: one value for every mode and time base (FrameInputs), so
+// that a new input is never missed in one of them.
+analysis::FrameInputs Analyzer::Impl::inputsOf(const Settings& settings, const Commands& command,
+                                               std::uint32_t laneSetId) const
+{
+    return {.settings = settings,
+            .columns = command.columns,
+            .panSeconds = command.panSeconds,
+            .frozen = freeze.frozen(),
+            .viewStart = command.viewStart,
+            .viewEnd = command.viewEnd,
+            .laneSet = laneSetId,
+            .previewFix = command.previewFix,
+            .redraws = command.redraws};
+}
+
 void Analyzer::Impl::rememberInputs(const Settings& settings, const Commands& command,
                                     std::uint32_t laneSetId)
 {
-    lastSettings = settings;
-    lastColumns = command.columns;
-    lastPan = command.panSeconds;
-    lastViewStart = command.viewStart;
-    lastViewEnd = command.viewEnd;
-    lastFrozen = freeze.frozen();
-    lastLaneSet = laneSetId;
-    lastPreviewFix = command.previewFix;
-    lastRedraws = command.redraws;
+    lastInputs = inputsOf(settings, command, laneSetId);
 }
 
 bool Analyzer::Impl::inputsChanged(const Settings& settings, const Commands& command,
                                    std::uint32_t laneSetId) const
 {
-    return settings != lastSettings || command.columns != lastColumns ||
-           command.panSeconds != lastPan || freeze.frozen() != lastFrozen ||
-           command.viewStart != lastViewStart || command.viewEnd != lastViewEnd ||
-           laneSetId != lastLaneSet || command.previewFix != lastPreviewFix ||
-           command.redraws != lastRedraws;
+    return lastInputs != inputsOf(settings, command, laneSetId);
 }
 
 bool Analyzer::Impl::placeLanes(const Settings& settings, protocol::BeatSpan span)
@@ -1165,7 +1167,7 @@ bool Analyzer::Impl::placeLanes(const Settings& settings, protocol::BeatSpan spa
         const CaptureRing& ring = lane.engine->captureRing();
         const std::uint64_t end =
             serial == ownLane ? pacing.sweepEdge(span) : laneSweepEdge(lane, *lanes.at(ownLane));
-        if (end != lane.end || !lane.window || settings != lastSettings) {
+        if (end != lane.end || !lane.window || !lastInputs || settings != lastInputs->settings) {
             const double rate = lane.engine->sampleRate();
             const auto placeIn = [&](const SweepWindow& placed) {
                 return lane.image.update(ring, placed, false, lane.engine->inputChannels(),
