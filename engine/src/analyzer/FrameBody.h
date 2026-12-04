@@ -1,16 +1,51 @@
 #pragma once
 
 #include "analyzer/Crop.h"
+#include "engine/Analyzer.h"
+#include "engine/BlockStats.h"
 #include "engine/FrameEncoder.h"
 #include "engine/Reconstruction.h"
 #include "engine/Reducer.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <span>
 #include <vector>
 
 namespace orizon::engine::analysis {
+
+constexpr std::uint8_t flag(protocol::FrameFlag value)
+{
+    return static_cast<std::uint8_t>(value);
+}
+
+// Lane `index`'s bit in a frame's `invalidLanes`: the lanes, then the sum after them.
+static_assert(kMaxLanes < 32, "every lane and the sum have a bit");
+inline std::uint32_t laneBit(std::size_t index)
+{
+    return std::uint32_t{1} << index;
+}
+
+// Whether any of `samples` is not finite (NaN or infinite, from a broken signal upstream).
+inline bool holdsInvalid(std::span<const float> samples)
+{
+    return !std::ranges::all_of(samples, [](float sample) { return std::isfinite(sample); });
+}
+
+// Whether the blocks of `stats` holding samples [first, end) have any that is not finite.
+inline bool holdsInvalid(const BlockStats& stats, std::size_t first, std::size_t end)
+{
+    const std::size_t block = stats.blockSamples();
+    const std::span<const BlockStats::Block> blocks = stats.blocks();
+    const std::size_t firstBlock = std::min(first / block, blocks.size());
+    const std::size_t endBlock = std::min((end + block - 1) / block, blocks.size());
+    return std::any_of(blocks.begin() + static_cast<std::ptrdiff_t>(firstBlock),
+                       blocks.begin() + static_cast<std::ptrdiff_t>(endBlock),
+                       [](const BlockStats::Block& level) { return level.invalid > 0; });
+}
 
 // A frame's points while it is built: the views' or lanes' blocks one after another (and, after
 // them, a Compare frame's matches), with the scratch that reduces a window afresh and draws the

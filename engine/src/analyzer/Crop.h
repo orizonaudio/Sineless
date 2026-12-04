@@ -239,4 +239,20 @@ inline void addJoins(const SweepImage& image, const Crop& crop, std::vector<std:
     }
 }
 
+// Merges `ranges` that overlap or touch, in place, in position order: the positions where several
+// tracks' sweeps changed (all of them alike, as tracks play together) are then summed once.
+inline void mergeRanges(std::vector<SweepImage::Range>& ranges)
+{
+    std::ranges::sort(ranges, {}, &SweepImage::Range::first);
+    std::size_t kept = 0;
+    for (std::size_t index = 0; index < ranges.size(); ++index) {
+        if (kept > 0 && ranges[index].first <= ranges[kept - 1].end) {
+            ranges[kept - 1].end = std::max(ranges[kept - 1].end, ranges[index].end);
+        } else {
+            ranges[kept++] = ranges[index];
+        }
+    }
+    ranges.resize(kept);
+}
+
 } // namespace orizon::engine::analysis

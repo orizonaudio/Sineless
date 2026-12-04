@@ -81,6 +81,13 @@ struct Lane
     Lined lined;
 };
 
+// The channel count a lane's image is read with: one view of the captured channels (another
+// track's lane channel), or this track's captured channels.
+inline int imageChannels(const SweepImage& image, int inputChannels)
+{
+    return image.channels() == 1 ? 1 : inputChannels;
+}
+
 // The tracks of the multi-track view: which are shown and in what order, each one's lane (its
 // sweep, its held audio, its columns and levels), the labels the editor reads, and the lanes'
 // sweeps: placed live at this track's playhead, held at a freeze and caught up to it.

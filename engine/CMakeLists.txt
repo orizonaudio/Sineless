@@ -4,6 +4,7 @@ add_library(engine STATIC
     src/AnalysisWorker.cpp
     src/Analyzer.cpp
     src/analyzer/CommandInbox.cpp
+    src/analyzer/Compare.cpp
     src/analyzer/FrameBody.cpp
     src/analyzer/Freeze.cpp
     src/analyzer/Lanes.cpp

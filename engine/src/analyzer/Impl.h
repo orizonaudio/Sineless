@@ -1,6 +1,7 @@
 #pragma once
 
 #include "analyzer/CommandInbox.h"
+#include "analyzer/Compare.h"
 #include "analyzer/Crop.h"
 #include "analyzer/FrameBody.h"
 #include "analyzer/FrameInputs.h"
@@ -65,69 +66,11 @@ private:
     using SumRefresh = analysis::SumRefresh;
     using Kept = analysis::Kept;
     using Lane = analysis::Lane;
-
-    // The last window shown while live, which a freeze holds on to.
-    struct Window
-    {
-        double start = 0.0;
-        double span = 0.0;
-        // Trigger: the sample time zero counts from (the trigger point, or where an untriggered
-        // window puts it), and the start before any pan, which the frame's trigger position is
-        // measured from. NaN in Free and Beats.
-        double zero = std::numeric_limits<double>::quiet_NaN();
-        double placedStart = 0.0;
-        bool triggered = false;
-        // Free-running: the window ends at the newest audio (the Free time base).
-        bool freeRunning = false;
-        // Free-running and live: the right edge of the whole span, which a freeze anchors on.
-        double edge = 0.0;
-        // Free-running: the window is the visible part alone. In columns, zoomed or not, on a
-        // grid of its own (the grid of the part reduced and its first column), not cropped; in
-        // raw samples, with a sample beyond each edge, cropped to the view.
-        bool visiblePart = false;
-        bool onGrid = false;
-        ColumnGrid grid{};
-        std::uint64_t firstColumn = 0;
-        // Tempo-synced sweep, read from the sweep image; cursor in 0 to 1.
-        bool synced = false;
-        bool limited = false;
-        double cursor = -1.0;
-        double cycleStart = 0.0;
-        double spanQuarterNotes = 0.0;
-        double barQuarterNotes = 0.0;
-        double cycleSeconds = 0.0;
-        bool partial = false; // The sweep's first pass is still filling in.
-        // The part of the source holding the span shown: less than all of it while frozen on a
-        // shorter span cropped from a longer sweep.
-        double subStart = 0.0;
-        double subEnd = 1.0;
-        // View zoom: the part of the window reduced into the frame (`crop`, fractions of the
-        // window) and the part the frame reports covering (`view`, fractions of the span).
-        double cropStart = 0.0;
-        double cropEnd = 1.0;
-        double viewStart = 0.0;
-        double viewEnd = 1.0;
-        // Frozen in Trigger or Free: how far back the view can be panned (seconds), to the start of
-        // the held audio.
-        double panReach = 0.0;
-    };
-
-    struct SumPart;
-    // Screen or window positions [first, end).
-    struct Positions
-    {
-        std::size_t first = 0;
-        std::size_t end = 0;
-    };
-    // How far a change of a track's audio reaches in what is drawn from it shifted: positions
-    // before it and after it.
-    struct Reach
-    {
-        std::size_t before = 0;
-        std::size_t after = 0;
-    };
-    // What a change of `parts`' audio reaches (Reach).
-    static Reach reachOf(const std::vector<SumPart>& parts);
+    using Window = analysis::Window;
+    using SumPart = analysis::SumPart;
+    using Positions = analysis::Positions;
+    using Reach = analysis::Reach;
+    using LaneSource = analysis::LaneSource;
 
     std::uint64_t selectLanes(const Settings& settings);
     // Live: places each lane's new audio into its sweep. True if any lane changed.
@@ -142,7 +85,6 @@ private:
     // frames that name it decide it.
     [[nodiscard]] protocol::ChannelView triggerViewFor(const Settings& settings, bool multi) const;
     void catchUpImageToHold();
-    [[nodiscard]] std::uint32_t sumLaneBit(std::uint32_t laneBits) const;
     // What produce draws, before it leaves out a frame that would repeat the last sent.
     bool produceFrame(std::vector<std::byte>& frame);
     // The frame was drawn only for analysis results (a search or gains that ended, with no new
@@ -154,55 +96,6 @@ private:
     // `sampleRate` is the rate of the audio shown: frozen, the one it was held at.
     bool renderLanes(const SampleSource& ownSource, const Window& window, std::uint64_t sampleCount,
                      double sampleRate, const Commands& command, std::vector<std::byte>& frame);
-    // Trigger or Free: the Compare frame of `window` (`sampleCount` samples from `start` of this
-    // track, shown over `crop`, at `factor` points per sample, `rolling` on fixed column
-    // boundaries), from the lanes' sources in `laneSources`, whose audio is at `sampleRate`.
-    void renderCompare(FrameHeaderValues header, const Window& window, std::uint64_t start,
-                       std::uint64_t sampleCount, const Crop& crop, std::size_t factor,
-                       bool rolling, double sampleRate, const Commands& command,
-                       std::vector<std::byte>& frame);
-    // The sum lane, drawn over `crop`, and the matches and gains, measured over its visible part.
-    // `playhead` is the sweep's playhead as a screen position, where the newest audio is; the
-    // lanes' audio is at `sampleRate`.
-    void appendComparison(FrameHeaderValues& header, const Crop& crop, std::uint64_t count,
-                          std::size_t columns, bool previewFix, std::size_t playhead,
-                          double sampleRate);
-    // The compared track whose match to search this frame, as a lane index, if any.
-    std::optional<std::size_t> matchToSearch(std::uint32_t laneSet, std::size_t first,
-                                             std::size_t end, std::size_t length, std::uint64_t now,
-                                             std::uint64_t shownFrom, double viewStart,
-                                             double viewEnd);
-    // Tempo-synced Compare frames, over screen positions of the sweep of `length` samples: lane
-    // `index`'s lane channel from `from` (silent while the lane is not on that length), and the sum
-    // of `parts` from `position`.
-    void readLaneImage(std::size_t index, std::size_t length, std::uint64_t from,
-                       std::span<float> into);
-    void readSum(const std::vector<SumPart>& parts, std::size_t length, std::size_t position,
-                 std::span<float> into);
-    // The same for a block drawn with its neighbours, from `position`, which may lie before the
-    // sweep's first position or reach past its last: those are read round the wrap from each
-    // part's image, as the sweep's next or previous pass; NaN where a part is lined up (its shift
-    // reads off the sweep there, FR-15.9) or its lane is not on that length.
-    void readSumBlock(const std::vector<SumPart>& parts, std::size_t length, std::int64_t position,
-                      std::span<float> into);
-    // Keeps `stats`, the levels of the sum of `parts` per block, in step: where compared tracks
-    // changed this frame, widened by `reach` (positions before and after), and when they do not
-    // hold `key` as of the frame before (`kept`: other parts, or a frame that left them out), all
-    // of them again over the next frames, as one of `shares` recomputations under way (see
-    // kSumRefreshSamples); all at once for a new length. True if levels were measured again beyond
-    // this frame's changes.
-    bool updateSumStats(BlockStats& stats, SumRefresh& refresh,
-                        const std::vector<std::int64_t>& key, Kept& kept,
-                        const std::vector<SumPart>& parts, Reach reach, std::size_t length,
-                        std::size_t block, std::size_t shares);
-    // The energies a summing gain over screen positions `ranges` needs: into `tracks`, each of
-    // `parts` (shifted as it is), and into `sums` their sum, whose levels per block `sumStats`
-    // keeps; per block inside each range and per piece of a block at its edges, so that the gain
-    // covers exactly those positions.
-    void collectEnergies(std::span<const Positions> ranges, std::size_t length, std::size_t block,
-                         const std::vector<SumPart>& parts, const BlockStats& sumStats,
-                         std::vector<std::vector<double>>& tracks,
-                         std::vector<std::span<const double>>& spans, std::vector<double>& sums);
     bool render(const SampleSource& source, const Settings& settings, double sampleRate,
                 const Window& window, std::uint64_t sampleCount, std::size_t columns,
                 std::vector<std::byte>& frame);
@@ -217,6 +110,7 @@ private:
     // The beat span the sweeps (Single mode's, or the lanes') were last drawn with, live.
     protocol::BeatSpan placedSpan = protocol::BeatSpan::kOneBar;
     analysis::Lanes lanes;
+    analysis::Compare compare;
     SweepImage image;
     std::optional<SweepWindow> imageWindow; // The window `image` was built for.
     TriggerState trigger;
@@ -243,277 +137,6 @@ private:
     bool lanesPlaced = false;
     // The captured audio, summed over the tracks placed, when advance last placed the sweeps.
     std::uint64_t advancedCaptured = 0;
-    // Compare view: whether this frame compares tracks; in Trigger or Free, each lane's source and
-    // where this frame's window starts in it, the sum lane's columns as the window rolls, and
-    // the compared lanes' visible samples, as recorded and as fixed, for the gains.
-    bool comparing = false;
-    // Where a lane's part of the window is: its source, where the part starts there, and how many
-    // channels to read it with (one for audio held as the lane channel alone).
-    struct LaneSource
-    {
-        const SampleSource* source = nullptr;
-        std::uint64_t start = 0;
-        int channels = 1;
-        // Frozen, held at another rate or in another channel: it has none of this window's audio,
-        // at any position.
-        bool none = false;
-    };
-    std::vector<LaneSource> laneSources;
-    RollColumns sumRoll;
-    std::vector<float> sumSamples;
-    std::vector<std::vector<float>> laneSamples;
-    std::vector<std::vector<float>> fixedLanes;
-    std::vector<std::span<const float>> rawTracks;
-    std::vector<std::span<const float>> fixedTracks;
-    // Each compared track's last match by serial, with the capture end when it was searched, and
-    // the lanes and visible part it was searched over.
-    struct MatchState
-    {
-        PairAnalysis analysis;
-        // Searched to align the tracks (the difference's kind, over Align's reach), not for a
-        // fix: which of the analysis's fields it filled.
-        bool aligned = false;
-        std::uint64_t analysedAt = 0;
-        std::uint64_t wait = 0; // Audio to pass after analysedAt before the next search.
-        int failedReads = 0;    // Tries since its audio was last read, in this view.
-    };
-    std::map<std::uint64_t, MatchState> matchStates;
-    // The search in progress, spread over frames (kMatchSearchWork): the track it measures, and the
-    // capture end when it started, which its match is dated by.
-    PairSearch matchSearch;
-    bool searchAligning = false; // The kind of the search in progress.
-    bool matchAligning = false;  // The kind the matches on show were made due for.
-    std::optional<std::uint64_t> searchingSerial;
-    std::uint64_t searchStartedAt = 0;
-    // Trigger or Free, Compare: the summing gains being measured over frames (kGainReadWork), of
-    // the window where it was when they began (each lane's start then), with the parts then; the
-    // parts read so far, and then the gains measured so far (the sum as recorded, then fixed).
-    struct GainJob
-    {
-        bool active = false;
-        std::uint64_t at = 0; // The capture end when it began.
-        std::size_t first = 0;
-        std::size_t visibleCount = 0;
-        std::size_t fixedFirst = 0;
-        std::size_t fixedEnd = 0;
-        std::vector<std::uint64_t> laneStarts;
-        // Per lane, the oldest sample its parts read that its source held when they began.
-        std::vector<std::uint64_t> needFrom;
-        std::vector<std::uint64_t> tracks; // The tracks compared, in lane order.
-        std::vector<SumPart> raw;
-        std::vector<SumPart> fixed;
-        // The positions of the visible part where every aligned part read so far had its audio:
-        // the difference is measured there alone.
-        Positions held;
-        // The last lane is the difference: `raw` holds its parts, whose sum is measured against
-        // part `reference` (this track) for the null depth, and nothing is measured as fixed.
-        bool difference = false;
-        std::size_t reference = 0;
-        std::size_t next = 0;
-        int measured = 0;       // Gains measured: as recorded, then as fixed.
-        bool measuring = false; // The next gain's measurement has begun.
-        GainMeasure measure;
-        float sumGain = 0.0f;
-        std::uint64_t count = 0; // The window's length when they began, and its levels' block.
-        std::size_t block = 0;
-        // A match ended while it ran: the parts it read are not the newest, so the gains are
-        // measured again once it ends.
-        bool stale = false;
-    };
-    GainJob gainJob;
-    // Steps the search in progress; true when it ended this frame and its match is stored.
-    bool continueMatchSearch(double liveRate);
-    void adoptAlignment(std::uint64_t serial, const PairAnalysis& match);
-    // The compared tracks as parts of the sum, in rawParts and fixedParts: as recorded, and
-    // shifted and flipped as matched; and as parts of the difference. Both time bases build them
-    // here, so they agree.
-    void buildParts();
-    // Whether the frame being produced shows the difference in Compare's last lane.
-    [[nodiscard]] bool differenceShown() const;
-    // The last lane's parts: the difference's, or the sum's as recorded or as the fix previews.
-    [[nodiscard]] const std::vector<SumPart>& shownParts(bool previewFix) const;
-    // Which of `parts` is this track.
-    [[nodiscard]] std::size_t ownPart(const std::vector<SumPart>& parts) const;
-    // Starts the gains afresh when the last lane is not the one they were measured for.
-    void followLane();
-    // The matches' values, one set per lane, into comparisonCache.matches.
-    void packMatches();
-    // The earliest (at most 0) and latest (at least 0) sample `parts` read, from the position
-    // each is shown at: their shifts, and around an aligned part's the reach of its filter.
-    static std::pair<std::ptrdiff_t, std::ptrdiff_t> fixedReach(const std::vector<SumPart>& parts);
-    // The first and last sample `part` reads, from the position it is shown at.
-    static std::pair<std::ptrdiff_t, std::ptrdiff_t> readsOf(const SumPart& part);
-    // Steps the gains in progress by a frame's budget; true when they were published.
-    bool stepGainJob();
-    // The gains are due again for the live audio that arrived since they were measured.
-    [[nodiscard]] bool gainsDueByTime(std::uint64_t now, std::uint64_t interval) const;
-    // A track's capture has moved past audio the gains in progress need.
-    [[nodiscard]] bool gainAudioReplaced() const;
-    // Between frames that show something new: steps the search and gains in progress without
-    // drawing. True when one ended, so that a frame shows it.
-    bool stepSpreadWork(double liveRate);
-    bool spreadStepped = false; // This produce stepped them already.
-    bool searchEnded = false;   // ...and a search ended, which the frame drawn shows.
-    // Adds `part` to `into` over positions from `position` of a window of `count` samples: each
-    // shows the part's sample at position + offset, flipped if it is, and silence beyond the
-    // window, read by `read`. False if the part's capture does not hold its samples yet.
-    template <typename Read>
-    bool addPartFrom(const Read& read, const SumPart& part, std::size_t position,
-                     std::uint64_t count, std::span<float> into);
-    std::uint64_t lastMatchSearch = 0; // Capture end of the last search.
-    bool matchesPending = false;       // Matches remain to search: frames go on meanwhile.
-    // Tempo-synced Compare frames: screen positions where compared tracks changed this frame, the
-    // sum lane's columns with what they sum (each compared lane, shifted and signed as previewed),
-    // and the latest matches and summing gains.
-    struct SumPart
-    {
-        std::size_t lane = 0;
-        std::ptrdiff_t offset = 0;
-        // What the track is multiplied by: 1 as recorded, -1 flipped by a fix or by Align, and
-        // -1 for the other tracks of a difference, which is the sum of this track and the
-        // others negated (so 1 again for one Align flips).
-        float gain = 1.0f;
-        // Lined up by Align: shifted a fraction of a sample further than `offset` (0 for none),
-        // through the filter `taps` (none for a whole shift), and read beyond the window shown
-        // as far as its audio is held, since an effect's latency can exceed a short window.
-        float fraction = 0.0f;
-        std::shared_ptr<const std::vector<float>> taps = nullptr;
-        bool aligned = false;
-    };
-    // How Align lines a compared track up with this one: the shift in whole samples and the
-    // fraction beyond, the filter that reads the wave there, and whether it is flipped. Its
-    // level is left as it is: a change of level is part of what an effect did, and belongs in
-    // the difference.
-    struct Alignment
-    {
-        std::ptrdiff_t offset = 0;
-        float fraction = 0.0f;
-        bool flipped = false;
-        std::shared_ptr<const std::vector<float>> taps = nullptr;
-    };
-    // The alignment in use of each compared track, by serial: the last one a search found, kept
-    // until one finds another (a steady routing redoes nothing), and dropped with the matches.
-    std::map<std::uint64_t, Alignment> alignments;
-    // The part a compared track is in the difference, or in its own lane when Align lines it up:
-    // as recorded, or as its alignment has it while Align is on.
-    [[nodiscard]] SumPart alignedPart(std::size_t lane, float sign) const;
-    // Samples either side of a position that an aligned part's filter reads.
-    static constexpr std::size_t kAlignReach = kReconstructionReach;
-    Reconstruction alignFilter{kAlignReach};
-    // What lane `lane`'s own columns are drawn from in the frame being produced: its audio as
-    // recorded, or, compared in the difference with Align on, as its alignment has it.
-    [[nodiscard]] SumPart laneFeed(std::size_t lane) const;
-    // A feed as a key (Lane::reducedFeed): empty for audio as recorded.
-    static void feedKey(const SumPart& feed, std::vector<std::int64_t>& key);
-    std::vector<std::int64_t> feedScratch;
-    // Tempo-synced: empties `into`, read from `position` of a sweep of `length`, where the
-    // aligned `part` has no audio of the moments shown there: where it would read past the
-    // sweep's edges, or across the playhead, beyond which the sweep holds the previous pass.
-    void blankUnheld(const SumPart& part, std::size_t length, std::size_t position,
-                     std::span<float> into) const;
-    // The sweep's playhead as a screen position, in the Beats frame being produced.
-    std::size_t sweepPlayhead = 0;
-    // Where this track's sweep changed in that frame, and where a lane's columns are drawn
-    // again for it.
-    std::vector<SweepImage::Range> ownChanges;
-    std::vector<SweepImage::Range> feedChanges;
-    // Trigger or Free: adds the aligned `part` to `into` over window positions from `position`
-    // (which may lie before the window, as a column's neighbours do), read from `lane`, whose
-    // part of the window starts at `laneStart`, as far beyond the window as it holds audio.
-    // Returns the positions of `into` where it holds every sample read; nothing is added
-    // elsewhere.
-    Positions addAlignedPart(const LaneSource& lane, std::uint64_t laneStart, const SumPart& part,
-                             std::int64_t position, std::span<float> into);
-    std::vector<float> alignScratch;
-    // Fills lane `lane`'s Lined for this frame: where its sweep or this track's changed, widened
-    // by `reach` (what such a change reaches in anything lined up) and `slack` (the whole blocks
-    // and columns around it that are read with it). None for a stretch longer than kLinedSamples
-    // (a frame after a long pause, or a sweep that wrapped), which is then filtered as it is read.
-    void lineUpChanges(std::size_t lane, std::size_t length, Reach reach, std::size_t slack);
-    static constexpr std::size_t kLinedSamples = std::size_t{1} << 17U;
-    // Recomputations of aligned lanes under way in the Beats frame being produced, and of the
-    // sums in the one before: they share a frame's kSumRefreshSamples.
-    std::size_t feedShares = 0;
-    std::size_t sumShares = 0;
-    struct ComparisonCache
-    {
-        std::vector<float> matches;
-        float sumGain = 0.0f;
-        float fixedGain = 0.0f;
-        // The difference's null depth, and which the last lane was when all three were measured:
-        // the sum has the gains and no depth, the difference the depth and no gains.
-        float nullDepth = std::numeric_limits<float>::quiet_NaN();
-        protocol::CompareLane lane = protocol::CompareLane::kSum;
-        bool aligned = false;              // Whether Align lined the difference's tracks up then.
-        std::vector<std::uint64_t> tracks; // The tracks the gains were measured for.
-        std::uint64_t at = 0;
-        bool valid = false;
-    };
-    std::vector<SweepImage::Range> frameChanges;
-    ColumnReduction sumReduction;
-    std::vector<SumPart> rawParts;   // The compared tracks as recorded...
-    std::vector<SumPart> fixedParts; // ...and shifted and flipped as matched.
-    // The difference: this track, and the other compared tracks negated.
-    std::vector<SumPart> differenceParts;
-    std::vector<std::int64_t> sumKey;
-    Kept sumKept;
-    // Lanes frames drawn in Beats, from 1: what the kept sums follow (Kept).
-    std::uint64_t lanesFrame = 0;
-    // Tempo-synced: the sum lane's span, visible part and columns, and its pending recomputation.
-    std::vector<std::int64_t> sumGeometry;
-    std::vector<std::int64_t> lastSumGeometry;
-    SumRefresh sumRefresh;
-    std::vector<float> sumScratch;
-    // A compared lane's or a sum part's neighbours past a window's ends, and their read.
-    std::vector<float> marginSamples;
-    std::vector<float> marginScratch;
-    // The sums' levels per block, and the parts they were measured for.
-    BlockStats rawSumStats;
-    BlockStats fixedSumStats;
-    std::vector<std::int64_t> rawSumKey;
-    Kept rawSumKept;
-    std::vector<std::int64_t> fixedSumKey;
-    Kept fixedSumKept;
-    SumRefresh rawSumRefresh;
-    SumRefresh fixedSumRefresh;
-    // The difference's levels per block, kept only while it is the lane on show (as the sums'
-    // are only while the sum is), for its null depth.
-    BlockStats differenceStats;
-    std::vector<std::int64_t> differenceKey;
-    Kept differenceKept;
-    SumRefresh differenceRefresh;
-    // Whether a sum is still being recomputed: frames go on meanwhile, also while frozen.
-    // A track's shifted levels (Lane::fixedRefresh) need no term of their own: a shift that changes
-    // them changes the fixed sum's parts too, and the sum, of at least two parts, is redone at
-    // most half as fast, so it is still refreshing until they are done.
-    // The same for a lane drawn from another alignment than the one now in use: a search that
-    // ended in a frame, after its lanes were drawn, is shown by the next.
-    [[nodiscard]] bool sumsRefreshing() const;
-    // The match search's copies of the visible part, and the gains' energies.
-    std::vector<float> matchOwn;
-    std::vector<float> matchTrack;
-    std::vector<float> pieceScratch;
-    std::vector<float> pieceSumScratch;
-    std::vector<std::vector<double>> trackEnergies;
-    std::vector<std::span<const double>> energySpans;
-    std::vector<std::vector<double>> fixedTrackEnergies;
-    std::vector<std::span<const double>> fixedEnergySpans;
-    std::vector<SumPart> onePart; // One part of a sum, read alone.
-    std::vector<double> sumEnergies;
-    std::vector<double> fixedSumEnergies;
-    ComparisonCache comparisonCache;
-    std::uint32_t matchLaneSet = 0;
-    std::size_t matchFirst = 0;
-    std::size_t matchEnd = 0;
-    std::size_t matchCount = 0;
-    std::uint64_t matchShownFrom =
-        0;                       // Frozen in Trigger or Free: where the window starts, as panned.
-    double matchViewStart = 0.0; // The view zoomed or panned, as the page asked.
-    double matchViewEnd = 1.0;
-    bool panning = false;     // Frozen and panned this frame: its searches and gains wait a frame.
-    bool matchFrozen = false; // Frozen or live: the audio the matches were searched over.
-    protocol::ChannelView matchLaneChannel = protocol::ChannelView::kMid; // The channel matched.
-    bool searchAtOnce = false; // Matches made due with no audio to space their searches by.
     // Single mode: each view's columns (tempo-synced sweep, or roll), and what they reduce.
     std::array<ColumnReduction, protocol::kChannelViewCount> viewReductions;
     std::array<RollColumns, protocol::kChannelViewCount> viewRolls;
@@ -531,6 +154,10 @@ private:
     protocol::ChannelView sweepStatsView = protocol::ChannelView::kMid;
     MeterBlocks sweepMeter;
     // Reading a lane's image of two channels as its lane channel, which may be Mid or Side.
+    // The lanes' frame: one part read alone, a feed as a key, and where a lane is drawn again.
+    std::vector<SumPart> onePart;
+    std::vector<std::int64_t> feedScratch;
+    std::vector<SweepImage::Range> feedChanges;
     std::vector<float> laneScratch;
     Settings frameSettings; // The settings of the frame being produced.
     std::vector<float> readScratch;
@@ -542,7 +169,6 @@ private:
     std::vector<std::size_t> viewSeams;
     std::vector<std::size_t> laneSeams;
     std::vector<std::vector<std::size_t>> lanesSeams; // Each Multi lane's, in lane order.
-    std::vector<std::size_t> sumSeams;
 };
 
 } // namespace orizon::engine
