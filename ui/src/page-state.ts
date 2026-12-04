@@ -27,6 +27,8 @@ export interface PageState {
   readonly view: ViewWindow;
   // Whether the page waits for a trigger, which dims the traces.
   readonly waiting: boolean;
+  // How far back a frozen Seconds view is panned, in seconds.
+  readonly panSeconds: number;
   // The overlaid trace highlighted, by its lane label's id.
   readonly highlight: number | undefined;
   // The style the traces are drawn in, as the setting says.
