@@ -5,6 +5,8 @@ import type { TriggerMode } from "../../../protocol/src/enums.ts";
 import {
   alignReachSeconds,
   analysisGateDbfs,
+  cancellationDb,
+  cancellationWindowSeconds,
   gridColumnsCoarse,
   gridColumnsFine,
   gridColumnsMedium,
@@ -35,6 +37,8 @@ const reach = formatSeconds(matchReachSeconds);
 const alignReach = formatSeconds(alignReachSeconds);
 const matchWindow = formatSeconds(matchWindowSeconds);
 const margin = String(summingMarginDb);
+const shadedUnder = String(-cancellationDb);
+const shadedFor = formatSeconds(cancellationWindowSeconds);
 const dcMinimum = formatSeconds(dcOffsetMinimumSeconds);
 const loudnessBlock = formatSeconds(loudnessBlockSeconds);
 const gate = String(analysisGateDbfs).replace("-", "−");
@@ -192,10 +196,7 @@ export function helpTextsFor(mac: boolean) {
       choices: [
         { name: `Within ±${margin} dB`, text: "harmless" },
         { name: "Above", text: "they reinforce" },
-        {
-          name: "Below",
-          text: "they cancel; strongly, the sum's lane is shaded yellow if another track is related to yours",
-        },
+        { name: "Below", text: "they cancel" },
         {
           name: "—",
           text: "they never sound together, or nothing is measured yet",
@@ -203,6 +204,7 @@ export function helpTextsFor(mac: boolean) {
       ],
       notes: [
         `Measured over the visible part, only where two or more sound together above ${gate} dBFS.`,
+        `Shaded yellow where the sum stays over ${shadedUnder} dB under the louder track for ${shadedFor} or more, whatever this reads.`,
       ],
     },
     align: {

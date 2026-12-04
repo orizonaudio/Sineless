@@ -229,20 +229,26 @@ export const gridFineLineGap = 6;
 export const gridFineBeatLineGap = 8;
 
 // Compare's cancellation shading, which the page and the macOS editor both draw. Where the sum's
-// peak falls more than cancellationDb below the louder compared track's, they cancel strongly.
+// level falls more than cancellationDb below the louder track's, they cancel strongly: whether or
+// not the tracks are related, which says only whether a shift or flip would fix them.
 // This is not the summing gain readout's rule (energy against unrelated tracks, ±1 dB), and cannot
-// be: a column holds only peaks, and the peak of two unrelated signals' sum wanders well below what
-// their powers add to (on 10 to 30% of columns of noise), which would shade unrelated tracks.
-// Against the louder track alone, with 3 dB, unrelated tracks are left unshaded. Stretches quieter
-// than cancellationQuietShare of the loudest moment (about -26 dB) cancel nothing audible; gaps of
-// up to cancellationBridgedPoints (columns, or samples of a raw frame, whatever the points drawn
-// between them) inside a cancelling stretch belong to it; raw points, which
-// cross zero every cycle, are compared over a window of a cancellationReachDivisor-th of the frame
-// either side.
+// be: a point of the picture holds only peaks. A lane's level at a point is the peak it reaches in
+// every window of cancellationWindowSeconds that holds the point (the largest peak in the window,
+// at its smallest over the windows), counted in whole points: a dip counts only if it lasts a
+// window, so that levels are compared and not instants. A single point compares instants once it
+// holds a small part of a cycle or a few samples: tracks out of step are then shaded at each zero
+// crossing of their sum, and unrelated ones by chance. The window is a whole cycle at 40 Hz (a
+// bass's low E is 41 Hz), so any wave down to there shows its peak in it, and half a cycle, enough
+// for a sine, at 20 Hz; shorter would bring those stripes back in the bass register, longer would
+// leave a kick's body unmarked. It is also the shortest cancelling marked. Tracks that beat are
+// shaded in the dips of their sum. Stretches quieter than cancellationQuietShare of the loudest
+// moment (about -26 dB) cancel nothing audible; gaps of up to cancellationBridgedPoints (columns,
+// or samples of a raw frame, whatever the points drawn between them) inside a cancelling stretch
+// belong to it.
 export const cancellationDb = -3;
 export const cancellationQuietShare = 0.05;
 export const cancellationBridgedPoints = 3;
-export const cancellationReachDivisor = 128;
+export const cancellationWindowSeconds = 0.025;
 
 // What the page and the macOS editor draw fainter than the live picture: while Normal mode waits
 // for a trigger, the last traces and the shading in a colour moved waitingAlpha of the way from the
@@ -457,8 +463,8 @@ export const limits: readonly {
     kind: "count",
   },
   {
-    name: "cancellationReachDivisor",
-    value: cancellationReachDivisor,
-    kind: "count",
+    name: "cancellationWindowSeconds",
+    value: cancellationWindowSeconds,
+    kind: "double",
   },
 ];

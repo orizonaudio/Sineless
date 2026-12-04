@@ -64,15 +64,17 @@ struct Band
     double bottom = -1.0;
     double top = 1.0;
 };
-// The level cancellationBands compares at each point of a trace: a min/max column's peak, or a raw
-// point's largest level within a cancellationReachDivisor-th of the frame either side, since raw
-// points cross zero every cycle; NaN where the point's value is not finite. In one pass, so its
-// cost follows the points, however many a raw frame carries.
+// The level cancellationBands compares at each point of a trace: the peak the trace reaches in
+// every window (protocol/src/limits.ts, cancellationWindowSeconds) that holds the point, counted in
+// whole points: the largest finite peak within half the window either side, then the smallest of
+// those within half the window either side, so that a dip counts only if it lasts a window; NaN
+// where the point's value is not finite. In two passes whose cost follows the points, however many
+// a raw frame carries and however long the window.
 [[nodiscard]] std::vector<double> cancellationLevels(const FrameView& frame,
                                                      std::span<const float> values);
 
 // Compare's cancellation shading over the sum's lane (protocol/src/limits.ts, cancellationDb):
-// every lane before the sum's is a track summed.
+// every lane before the sum's is a track summed, whether or not it is related to this one.
 [[nodiscard]] std::vector<Band> cancellationBands(const FrameView& frame,
                                                   protocol::ViewLayout layout, ViewWindow view);
 

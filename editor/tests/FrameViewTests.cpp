@@ -44,6 +44,7 @@ TEST(FrameView, ReadsTheGoldenFramesAsThePageDoes)
         EXPECT_EQ(read->viewStart, header.at("viewStart").get<double>());
         EXPECT_EQ(read->viewEnd, header.at("viewEnd").get<double>());
         EXPECT_EQ(read->visibleSamples, header.at("visibleSamples").get<float>());
+        EXPECT_EQ(read->sampleRate, header.at("sampleRate").get<float>());
         EXPECT_EQ(read->cursor, header.at("cursor").get<double>());
         ASSERT_EQ(read->views.size(), 2U);
         EXPECT_EQ(read->views[0].channelView, static_cast<int>(protocol::ChannelView::kLeft));
@@ -64,14 +65,10 @@ TEST(FrameView, ReadsTheGoldenFramesAsThePageDoes)
         EXPECT_EQ(read->cycleStart, header.at("cycleStart").get<double>());
         EXPECT_EQ(read->spanQuarterNotes, header.at("spanQuarterNotes").get<float>());
         EXPECT_EQ(read->barQuarterNotes, header.at("barQuarterNotes").get<float>());
+        EXPECT_EQ(read->sampleRate, header.at("sampleRate").get<float>());
         ASSERT_EQ(read->lanes.size(), 3U);
         EXPECT_EQ(std::vector<float>(read->lanes[2].begin(), read->lanes[2].end()),
                   frame.at("lanes").at(2).get<std::vector<float>>());
-        std::vector<bool> related;
-        for (const nlohmann::json& match : frame.at("matches")) {
-            related.push_back(match.at("related").get<bool>());
-        }
-        EXPECT_EQ(read->related, related);
     }
 }
 

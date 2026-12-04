@@ -12,7 +12,7 @@ import {
   cancellationBridgedPoints,
   cancellationDb,
   cancellationQuietShare,
-  cancellationReachDivisor,
+  cancellationWindowSeconds,
 } from "../../../protocol/src/limits.ts";
 import { fullView, type ViewWindow } from "../view/zoom.ts";
 
@@ -247,7 +247,7 @@ function pushQuad(
   out.push(x0, y0, x1, y1, x2, y2, x2, y2, x1, y1, x3, y3);
 }
 
-// Compare frames hold the tracks shown and then their sum. Where the sum's peak falls
+// Compare frames hold the tracks shown and then their sum. Where the sum's level falls
 // cancellationDb below the louder track's, they cancel strongly: these spans of the sum's lane, as
 // quads. Every lane before the sum's is a track summed. The rule and
 // its numbers are in protocol/src/limits.ts; the macOS editor draws the same shading.
@@ -255,45 +255,36 @@ const cancellationRatio = 10 ** (cancellationDb / 20);
 const quietRatio = cancellationQuietShare;
 const bridgedGap = cancellationBridgedPoints;
 
-// Each point's peak, NaN where a value is not finite (from a broken signal upstream).
-// The level cancellationBands compares at each point of a trace (editor/src/TraceGeometry.cpp,
-// cancellationLevels): in one pass, so its cost follows the points.
-export function cancellationLevels(
-  frame: Frame,
-  values: Float32Array,
-): Float32Array {
-  const out = new Float32Array(frame.pointCount);
-  for (let point = 0; point < frame.pointCount; point++) {
-    out[point] =
-      frame.mode === FrameMode.minMax
-        ? Math.max(
-            Math.abs(values[point * 2] ?? 0),
-            Math.abs(values[point * 2 + 1] ?? 0),
-          )
-        : Math.abs(values[point] ?? 0);
-  }
-  // Min/max columns already hold their peaks; raw points cross zero every cycle, so their levels
-  // are compared over a short window.
-  const reach =
+// Half the window in whole points of the frame, a window longer than the frame being the frame: a
+// second holds the frame's rate of samples, each a column's share of a min/max frame (which shows
+// more samples than it has columns) or pointsPerSample raw points.
+function cancellationReach(frame: Frame): number {
+  const pointsPerSecond =
     frame.mode === FrameMode.minMax
-      ? 0
-      : Math.max(1, Math.floor(frame.pointCount / cancellationReachDivisor));
-  // The largest finite level within `reach` points each side, in one pass: a queue of indices
-  // whose levels fall from its front, so the front is the window's largest (a level that is not
-  // finite counts as silence, which no level is below).
-  const smoothed = new Float32Array(out.length);
-  const level = (point: number): number => {
-    const value = out[point] ?? 0;
-    return Number.isFinite(value) ? value : 0;
-  };
-  const window = new Int32Array(out.length);
+      ? (frame.sampleRate * frame.pointCount) / frame.visibleSamples
+      : frame.sampleRate * frame.pointsPerSample;
+  const reach = Math.floor((cancellationWindowSeconds / 2) * pointsPerSecond);
+  return reach < frame.pointCount ? reach : frame.pointCount;
+}
+
+// At each point, the value within `reach` points either side that `first` puts before every other
+// (the largest, or the smallest), in one pass: a queue of indices whose values fall back from its
+// front in that order, so the front is the window's.
+function windowed(
+  values: Float32Array,
+  reach: number,
+  first: (value: number, other: number) => boolean,
+): Float32Array {
+  const out = new Float32Array(values.length);
+  const window = new Int32Array(values.length);
+  const at = (index: number) => values[index] ?? 0;
   let front = 0;
   let back = 0; // The queue is window[front, back).
   let next = 0; // The next point to enter the window.
-  for (let point = 0; point < out.length; point++) {
-    const to = Math.min(out.length - 1, point + reach);
+  for (let point = 0; point < values.length; point++) {
+    const to = Math.min(values.length - 1, point + reach);
     for (; next <= to; next++) {
-      while (back > front && level(window[back - 1] ?? 0) <= level(next)) {
+      while (back > front && first(at(next), at(window[back - 1] ?? 0))) {
         back--;
       }
       window[back++] = next;
@@ -301,11 +292,44 @@ export function cancellationLevels(
     while ((window[front] ?? 0) + reach < point) {
       front++;
     }
-    smoothed[point] = Number.isFinite(out[point])
-      ? level(window[front] ?? 0)
-      : Number.NaN;
+    out[point] = at(window[front] ?? 0);
   }
-  return smoothed;
+  return out;
+}
+
+// The level cancellationBands compares at each point of a trace (editor/src/TraceGeometry.cpp,
+// cancellationLevels): the peak the trace reaches in every window that holds the point. The
+// largest finite peak within the reach either side (a peak that is not finite, from a broken signal
+// upstream, counts as silence there), then the smallest of those within the reach either side: a
+// dip counts only if it lasts a window, a peak however short it is, and nothing reaches past
+// where the trace's audio starts or stops. NaN where the point's own peak is not finite. Each pass
+// costs what the points cost, whatever the reach.
+export function cancellationLevels(
+  frame: Frame,
+  values: Float32Array,
+): Float32Array {
+  const peaks = new Float32Array(frame.pointCount);
+  const finite = new Float32Array(frame.pointCount);
+  for (let point = 0; point < frame.pointCount; point++) {
+    const peak =
+      frame.mode === FrameMode.minMax
+        ? Math.max(
+            Math.abs(values[point * 2] ?? 0),
+            Math.abs(values[point * 2 + 1] ?? 0),
+          )
+        : Math.abs(values[point] ?? 0);
+    peaks[point] = peak;
+    finite[point] = Number.isFinite(peak) ? peak : 0;
+  }
+  const reach = cancellationReach(frame);
+  const largest = windowed(finite, reach, (value, other) => value >= other);
+  const levels = windowed(largest, reach, (value, other) => value <= other);
+  for (let point = 0; point < frame.pointCount; point++) {
+    if (!Number.isFinite(peaks[point])) {
+      levels[point] = Number.NaN;
+    }
+  }
+  return levels;
 }
 
 export function cancellationBands(
@@ -314,18 +338,16 @@ export function cancellationBands(
 ): Float32Array {
   const sum = frame.lanes.at(-1);
   const tracks = frame.lanes.slice(0, -1);
-  // Tracks that match this one nowhere clearly have no cancellation to fix: their sum only dips
-  // and swells as they beat against each other. This track's own match is never related.
-  const related =
-    frame.comparison?.matches.some((match) => match.related) === true;
+  // Whether the tracks are related is not asked: that says whether one shift or flip would fix
+  // them, which Preview fix needs; whether their sum falls is a matter of the audio in that
+  // stretch (a kick against a bass matches nowhere clearly, and cancels all the same).
   // The difference is not a sum: where it falls below a track, the tracks agree, which is the
   // point of it, not a problem to mark.
   if (
     frame.comparison === undefined ||
     frame.comparison.lane === CompareLane.difference ||
     !sum ||
-    tracks.length < 2 ||
-    !related
+    tracks.length < 2
   ) {
     return new Float32Array();
   }
