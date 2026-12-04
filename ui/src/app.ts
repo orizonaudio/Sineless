@@ -34,17 +34,15 @@ import { StackedSummary } from "./components/stacked-summary.ts";
 import { streamGap, wheelUnit } from "./components/wheel-steps.ts";
 import { RenderLoop } from "./render/render-loop.ts";
 import {
-  fullScale,
   traceLayering,
-  screenLaneAt,
   screenLaneOf,
   screenLanes,
   sumCancellation,
-  traceInScreenLane,
   type SumCancellation,
 } from "./render/trace-geometry.ts";
 import type { PageState, Sized } from "./page-state.ts";
 import { DrawingState } from "./render/drawing-state.ts";
+import { Cursors } from "./screen/cursors.ts";
 import { readoutInterval, Status } from "./screen/status.ts";
 import { TriggerMarker } from "./screen/trigger-marker.ts";
 import type { Rgba, TraceStyle, TraceView } from "./render/trace-renderer.ts";
@@ -58,17 +56,6 @@ import {
   parseQuantity,
   toDb,
 } from "./view/format.ts";
-import {
-  cursorReadout,
-  initialCursors,
-  initialLevels,
-  levelReadout,
-  meterReadout,
-  type ReadoutRow,
-  measure,
-  type CursorPair,
-  type LevelPair,
-} from "./view/cursors.ts";
 import { choiceLabels } from "./view/choice-labels.ts";
 import { drawGrid, gridColumns } from "./view/grid.ts";
 import {
@@ -83,12 +70,11 @@ import {
 import {
   hoverReadout,
   secondsFromSamples,
-  timeAt,
   type HoverContext,
   type HoverTrace,
 } from "./view/hover.ts";
 import { Inputs } from "./view/inputs.ts";
-import { laneCentre, laneHalf, laneY } from "./view/lane-pixels.ts";
+import { laneY } from "./view/lane-pixels.ts";
 import {
   LaneSets,
   sumLaneId,
@@ -100,12 +86,6 @@ import { cssColour, laneName, laneStyles } from "./view/lanes.ts";
 import { isMac, type HelpTopic, triggerModeHelp } from "./view/help.ts";
 import { brand } from "@brand/brand.ts";
 import {
-  extremePositions,
-  levelTargets,
-  snap,
-  zeroCrossings,
-} from "./view/snap.ts";
-import {
   beatSpanLabels,
   musicalGrid,
   parseBeatSpan,
@@ -116,7 +96,6 @@ import {
   isZoomed,
   minimumWidth,
   panBy,
-  toFrame,
   toScreen,
   zoomAround,
   zoomTo,
@@ -152,8 +131,6 @@ const wheelZoomRate = 0.01;
 // The most one wheel event zooms by, in wheel delta units: about 1.3×, which is also what a lone
 // mouse-wheel notch zooms by on every system. A trackpad's events are a few units each.
 const maxWheelZoomDelta = 25;
-// Cursors snap to a target within this distance (CSS px) unless Option is held.
-const snapRadius = 10;
 // A drag shorter than this (CSS px) is a click, not a zoom selection.
 const minimumSelectionPixels = 4;
 
@@ -277,6 +254,7 @@ export class OscilloscopeApp implements PageState {
   // The chips, whether the page waits, the Meter's sample, and the readout schedule.
   private readonly status: Status;
   private readonly triggerMarker: TriggerMarker;
+  private readonly cursors: Cursors;
   private lastZoomWheel = -Infinity; // When the last zooming wheel event came (ms).
   // How far back a frozen Seconds view is panned.
   panSeconds = 0;
@@ -302,16 +280,12 @@ export class OscilloscopeApp implements PageState {
   private gridSummary: StackedSummary | undefined;
   // The trigger's source: lit as the frame's trigger reads, not as the setting asks.
   private sourceChoices: Segmented | undefined;
-  // What the time cursors' lines and the level cursors' lines were last placed from.
-  private readonly timeLinesShown = new Inputs();
-  private readonly levelLinesShown = new Inputs();
-  // What the readouts were last read for at once, off their schedule; what the hover and the
-  // corner readout last followed at once; and what the traces were last drawn again from
-  // (refresh).
+  // What the readouts were last read for at once, off their schedule; what the hover last
+  // followed at once; what the highlight was worked out from; and what the traces were last
+  // drawn again from (refresh).
   private readonly passFrom = new Inputs();
   private readonly hoverFrom = new Inputs();
   private readonly highlightFrom = new Inputs();
-  private readonly cornerFrom = new Inputs();
   private readonly tracesFrom = new Inputs();
   // What the Source row last showed: the view lit and the views enabled.
   private readonly sourceRowShown = new Inputs();
@@ -321,8 +295,6 @@ export class OscilloscopeApp implements PageState {
   // The cycle of the sweep the grid and the bar labels were last drawn for.
   private readonly cycleShown = new Inputs();
   view: ViewWindow = fullView;
-  // Time and level cursors, while shown; temporary like the view.
-  private timeCursors: CursorPair | undefined;
   private readonly freezeShown = new Inputs();
   // The pointer over the traces, as fractions of the screen, for the hover readout.
   private hover: { x: number; y: number } | undefined;
@@ -331,7 +303,6 @@ export class OscilloscopeApp implements PageState {
   private labelUnderPointer: number | undefined;
   private readoutTrace: number | undefined;
   highlight: number | undefined;
-  private levelCursors: LevelPair | undefined;
   // The Compare view: the fix preview, and the lane labels' readouts of each compared track (by
   // lane index) and of the sum, updated in place.
   private previewFix = false;
@@ -452,6 +423,9 @@ export class OscilloscopeApp implements PageState {
     this.triggerMarker = new TriggerMarker(this, (name, value) => {
       this.request(name, value);
     });
+    this.cursors = new Cursors(this, () => {
+      this.refresh();
+    });
     this.listenToScreen();
     this.listenToBackend();
     store.subscribe((name, value) => {
@@ -511,6 +485,10 @@ export class OscilloscopeApp implements PageState {
 
   get waiting(): boolean {
     return this.status.waiting;
+  }
+
+  get meter(): Status["meter"] {
+    return this.status.meter;
   }
 
   get traceShape(): TraceShape {
@@ -837,26 +815,6 @@ export class OscilloscopeApp implements PageState {
       const on = element("help").getAttribute("aria-pressed") !== "true";
       element("help").setAttribute("aria-pressed", String(on));
       help.setEnabled(on, element("help"));
-    });
-    element("time-cursors").addEventListener("click", () => {
-      this.timeCursors =
-        this.timeCursors === undefined ? initialCursors(this.view) : undefined;
-      element("time-cursors").setAttribute(
-        "aria-pressed",
-        String(this.timeCursors !== undefined),
-      );
-      this.refresh();
-    });
-    element("level-cursors").addEventListener("click", () => {
-      this.levelCursors =
-        this.levelCursors === undefined
-          ? initialLevels(fullScale(this.store.number("verticalScale")))
-          : undefined;
-      element("level-cursors").setAttribute(
-        "aria-pressed",
-        String(this.levelCursors !== undefined),
-      );
-      this.refresh();
     });
     element("hover-toggle").addEventListener("click", () => {
       this.request(
@@ -1705,103 +1663,6 @@ export class OscilloscopeApp implements PageState {
     }
   }
 
-  // The cursors' lines, where their frame positions and levels are on screen.
-  private placeCursorLines(): void {
-    if (this.timeLinesShown.changed(this.timeCursors, this.view)) {
-      for (const [id, position] of [
-        ["cursor-a", this.timeCursors?.a],
-        ["cursor-b", this.timeCursors?.b],
-      ] as const) {
-        const line = element(id);
-        const x = position === undefined ? -1 : toScreen(this.view, position);
-        line.hidden = x < 0 || x > 1;
-        line.style.left = `${String(x * 100)}%`;
-      }
-    }
-    this.placeLevelCursors();
-  }
-
-  // Level cursors are drawn in every lane. Their elements are only rebuilt when the number of
-  // lanes changes, so that a drag in progress keeps its element.
-  private placeLevelCursors(): void {
-    const container = element("level-cursor-lines");
-    const laneList = this.shown.screenLanes;
-    const height = this.screenHeight;
-    if (
-      !this.levelLinesShown.changed(
-        this.levelCursors,
-        laneList,
-        this.store.number("verticalScale"),
-        height,
-      )
-    ) {
-      return;
-    }
-    const wanted = this.levelCursors === undefined ? 0 : laneList.length * 2;
-    if (container.children.length !== wanted) {
-      const lines: HTMLElement[] = [];
-      // None while the cursors are off: lines built then would never be placed.
-      (wanted === 0 ? [] : laneList).forEach((_, lane) => {
-        for (const key of ["first", "second"] as const) {
-          const line = document.createElement("div");
-          line.className = "level-cursor";
-          line.dataset["lane"] = String(lane);
-          line.dataset["key"] = key;
-          line.dataset["help"] = "levelCursor" satisfies HelpTopic;
-          const label = document.createElement("span");
-          label.textContent = key === "first" ? "1" : "2";
-          line.append(label);
-          lines.push(line);
-        }
-      });
-      container.replaceChildren(...lines);
-    }
-    const levels = this.levelCursors;
-    if (levels === undefined) {
-      return;
-    }
-    const scale = fullScale(this.store.number("verticalScale"));
-    for (const line of container.children as HTMLCollectionOf<HTMLElement>) {
-      const lane = laneList[Number(line.dataset["lane"])] ?? laneList[0];
-      const relative =
-        levels[line.dataset["key"] === "first" ? "first" : "second"] / scale;
-      line.hidden = lane === undefined || Math.abs(relative) > 1;
-      if (lane !== undefined) {
-        line.style.top = `${String(laneY(lane, relative, height))}px`;
-      }
-    }
-  }
-
-  // The trace cursors snap to in the screen lane `lane` (screenLanes): the lane's own trace, or in
-  // a lane traces share (overlaid), the readout channel when shown, or the first view shown.
-  private snapValues(lane?: number): Float32Array | undefined {
-    const frame = this.shown.frame;
-    if (frame === undefined) {
-      return undefined;
-    }
-    if (frame.lanes.length > 0) {
-      const own = this.shown.ownLane;
-      // The lane's own trace, or in the lane the tracks share, this track's (traceInScreenLane).
-      return frame.lanes[
-        lane === undefined
-          ? own
-          : traceInScreenLane(
-              frame.lanes.length,
-              this.layout(),
-              frame.comparison !== undefined,
-              lane,
-              own,
-            )
-      ];
-    }
-    const views = [...frame.views.values()];
-    if (lane !== undefined && this.layout() === ViewLayout.stacked) {
-      return views[lane];
-    }
-    // Overlaid, the channel the readouts measure, which the engine draws.
-    return frame.views.get(readoutView(frame));
-  }
-
   // The traces as the hover readout sees them, in lane order, named.
   private hoverContext(frame: Frame): HoverContext {
     let traces: HoverTrace[];
@@ -1967,76 +1828,6 @@ export class OscilloscopeApp implements PageState {
     node.style.top = `${String(Math.round(Math.max(0, top)))}px`;
   }
 
-  private updateCursorReadout(): void {
-    const readout = element("cursor-readout");
-    const frame = this.shown.frame;
-    const spanSamples = this.shown.samplesSpan;
-    // A titled section for the Meter, on top as its button comes first, then one per kind of
-    // cursor, its rows a label and a value, as a popover's.
-    const sections: { title: string; rows: ReadoutRow[] }[] = [];
-    if (this.store.get("meter") === "on") {
-      sections.push({
-        title: "Meter",
-        rows: meterReadout(this.status.meter.values, this.status.meter.source),
-      });
-    }
-    if (
-      this.timeCursors !== undefined &&
-      frame !== undefined &&
-      spanSamples > 0
-    ) {
-      const { a, b } = this.timeCursors;
-      sections.push({
-        title: "Time cursors",
-        rows: cursorReadout(
-          measure(
-            this.timeCursors,
-            spanSamples / frame.sampleRate,
-            frame.synced ? frame.spanQuarterNotes : undefined,
-            frame.synced ? frame.barQuarterNotes : undefined,
-          ),
-          frame.sampleRate,
-          this.store.number("concertPitch"),
-          {
-            a: timeAt(frame, a),
-            b: timeAt(frame, b),
-          },
-        ),
-      });
-    }
-    if (this.levelCursors !== undefined) {
-      sections.push({
-        title: "Level cursors",
-        rows: levelReadout(this.levelCursors),
-      });
-    }
-    readout.hidden = sections.length === 0;
-    readout.replaceChildren(
-      ...sections.flatMap(({ title, rows }, index) => {
-        const heading = document.createElement("div");
-        heading.className = "cursor-title";
-        heading.textContent = title;
-        const lines = rows.map(({ label, value }) => {
-          const line = document.createElement("div");
-          line.className = "cursor-row";
-          const name = document.createElement("span");
-          name.textContent = label;
-          const shown = document.createElement("b");
-          shown.textContent = value;
-          line.append(name, shown);
-          return line;
-        });
-        const parts = [heading, ...lines];
-        if (index > 0) {
-          const rule = document.createElement("hr");
-          rule.className = "cursor-rule";
-          parts.unshift(rule);
-        }
-        return parts;
-      }),
-    );
-  }
-
   private listenToScreen(): void {
     // The hover readout follows the pointer over the traces while no button is held.
     // A lane label under it highlights its trace (FR-16.4); the pointer is on a label or on the
@@ -2076,97 +1867,6 @@ export class OscilloscopeApp implements PageState {
         }
       });
     }
-    for (const [id, key] of [
-      ["cursor-a", "a"],
-      ["cursor-b", "b"],
-    ] as const) {
-      const line = element(id);
-      line.addEventListener("pointerdown", (event) => {
-        event.stopPropagation();
-        followDrag(line, event, (moveEvent) => {
-          const frame = this.shown.frame;
-          if (this.timeCursors === undefined) {
-            return;
-          }
-          const point = screenPoint(moveEvent);
-          // The cursor snaps to the trace in the screen lane under the pointer: stacked, that
-          // lane's; overlaid, the readout channel, or in Compare's own lane, Compare's.
-          const values = this.snapValues(
-            screenLaneAt(
-              this.shown.traceCount,
-              this.layout(),
-              this.shown.compared,
-              point.y,
-            ),
-          );
-          const x = Math.min(1, Math.max(0, point.x));
-          let position = toFrame(this.view, x);
-          if (
-            !moveEvent.altKey &&
-            frame !== undefined &&
-            values !== undefined
-          ) {
-            const radius =
-              (snapRadius / point.width) * (this.view.end - this.view.start);
-            position = snap(
-              position,
-              [
-                ...zeroCrossings(frame, values),
-                ...extremePositions(frame, values),
-              ],
-              radius,
-            );
-          }
-          this.timeCursors = { ...this.timeCursors, [key]: position };
-          this.refresh();
-        });
-      });
-      // A double-click on a cursor must not reset the zoom.
-      line.addEventListener("dblclick", (event) => {
-        event.stopPropagation();
-      });
-    }
-    const levelLines = element("level-cursor-lines");
-    levelLines.addEventListener("pointerdown", (event) => {
-      const line = (event.target as Element).closest<HTMLElement>(
-        ".level-cursor",
-      );
-      if (line === null) {
-        return;
-      }
-      event.stopPropagation();
-      const laneIndex = Number(line.dataset["lane"]);
-      const key = line.dataset["key"] === "first" ? "first" : "second";
-      followDrag(line, event, (moveEvent) => {
-        const lane = this.shown.screenLanes[laneIndex];
-        if (this.levelCursors === undefined || lane === undefined) {
-          return;
-        }
-        // In px at clientHeight scale, as the line is drawn.
-        const height = this.screenHeight;
-        const center = laneCentre(lane, height);
-        const halfHeight = laneHalf(lane, height);
-        const scale = fullScale(this.store.number("verticalScale"));
-        const relative = Math.max(
-          -1,
-          Math.min(1, (center - screenPoint(moveEvent).top) / halfHeight),
-        );
-        let level = relative * scale;
-        const values = this.snapValues(laneIndex);
-        if (!moveEvent.altKey && values !== undefined) {
-          level = snap(
-            level,
-            levelTargets(values),
-            (snapRadius / halfHeight) * scale,
-          );
-        }
-        this.levelCursors = { ...this.levelCursors, [key]: level };
-        this.refresh();
-      });
-    });
-    levelLines.addEventListener("dblclick", (event) => {
-      event.stopPropagation();
-    });
     // View zoom: ⌘ + scroll or pinch zooms around the pointer, a horizontal
     // swipe pans, dragging zooms to the selection, double-click resets.
     const screenPosition = (clientX: number) => {
@@ -2437,16 +2137,8 @@ export class OscilloscopeApp implements PageState {
     }
     this.updateHighlight();
     this.triggerMarker.show();
-    this.placeCursorLines();
-    const measured = this.cornerFrom.changed(
-      this.timeCursors,
-      this.levelCursors,
-      this.store.get("meter"),
-      this.store.number("concertPitch"),
-    );
-    if (pass || measured) {
-      this.updateCursorReadout();
-    }
+    this.cursors.showLines();
+    this.cursors.showReadout(pass);
     this.showTraces();
     this.traceViewTeller.show();
   }
