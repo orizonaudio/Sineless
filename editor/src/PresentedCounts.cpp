@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace orizon::editor {
 
@@ -24,6 +25,7 @@ void PresentedCounts::add(double presentedTime, double periodSeconds)
     }
     if (refreshes > 0) {
         intervals[std::min<std::uint64_t>(refreshes, kIntervalCounts) - 1].fetch_add(1);
+        period.store(periodSeconds);
     }
 }
 
@@ -32,11 +34,55 @@ PresentedCounts::Totals PresentedCounts::totals() const
     Totals totals{.presented = presented.load(),
                   .dropped = dropped.load(),
                   .refreshesWithoutNewFrame = withoutNewFrame.load(),
-                  .intervals = {}};
+                  .intervals = {},
+                  .periodSeconds = period.load()};
     for (std::size_t index = 0; index < kIntervalCounts; ++index) {
         totals.intervals[index] = intervals[index].load();
     }
     return totals;
+}
+
+PresentedIntervals
+presentedIntervals(const std::array<std::uint64_t, PresentedCounts::kIntervalCounts>& intervals,
+                   int ticksPerFrame, double periodSeconds)
+{
+    PresentedIntervals out;
+    std::uint64_t late = 0;
+    std::size_t longest = 0;
+    for (std::size_t index = 0; index < intervals.size(); ++index) {
+        out.count += intervals[index];
+        if (intervals[index] > 0) {
+            longest = index;
+            if (std::cmp_greater(index + 1, ticksPerFrame)) {
+                late += intervals[index];
+            }
+        }
+    }
+    if (out.count == 0 || !(periodSeconds > 0.0)) {
+        return out;
+    }
+    // The refreshes of the interval at a position among all of them in rising order.
+    const auto refreshesAt = [&](double fraction) {
+        const auto position =
+            static_cast<std::uint64_t>(std::llround(fraction * static_cast<double>(out.count - 1)));
+        std::uint64_t before = 0;
+        for (std::size_t index = 0; index < intervals.size(); ++index) {
+            before += intervals[index];
+            if (position < before) {
+                return index + 1;
+            }
+        }
+        return longest + 1;
+    };
+    const auto milliseconds = [&](std::size_t refreshes) {
+        return static_cast<double>(refreshes) * periodSeconds * 1000.0;
+    };
+    out.medianMs = milliseconds(refreshesAt(0.5));
+    out.p95Ms = milliseconds(refreshesAt(0.95));
+    out.p99Ms = milliseconds(refreshesAt(0.99));
+    out.maxMs = milliseconds(longest + 1);
+    out.lateShare = static_cast<double>(late) / static_cast<double>(out.count);
+    return out;
 }
 
 void PresentedDelay::add(double seconds)

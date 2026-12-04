@@ -1,8 +1,10 @@
 // Performance benchmark: the real editor page in a real WKWebView, showing tracks that play in
 // real time, as in a host. Reports the CPU of this process (by thread) and of the WebKit
 // processes it starts, resident memory, the frames the page receives and draws, and the page's
-// time per frame. Where the editor draws the traces natively (macOS, AD-30), frames/s counts
-// the frames its layer presents, and the page's lines count the copies it receives.
+// time per frame. Where the editor draws the traces natively (macOS, AD-30), frames/s, the time
+// between new frames, the share that came late and the CPU per frame all count the frames its
+// layer presents (PresentedCounts, from Metal's presented times), and the page's lines count the
+// copies it receives, which are fewer.
 //
 //   perf_bench [--lanes=7] [--mode=multi|single] [--compare] [--timebase=beats|free|trigger]
 //              [--beatspan=fourBars] [--span=4] [--rate=48000] [--tempo=120]
@@ -19,11 +21,12 @@
 //
 // --scenario plays one of the benchmarks' named scenarios (engine/bench/include/bench/
 // Scenarios.h) in place of the options it sets; --json writes the measurements under its name
-// (or "custom") in Bencher Metric Format. The page records when new frames were drawn and when
-// the display ticked (ui/src/frame-times.ts): the time between new frames at percentiles and the
+// (or "custom") in Bencher Metric Format. The time between new frames at percentiles and the
 // share that came late is what a user sees as smooth or not, and the CPU each process spent per
-// frame drawn is the cost, which frames/s alone hides once it reaches the page's rate (every n-th
-// display tick, ui/src/render/render-loop.ts).
+// frame drawn is the cost, which frames/s alone hides once it reaches the display's pace (every
+// n-th tick, AD-12). Where the page draws, it records when new frames were drawn and when the
+// display ticked (ui/src/frame-times.ts); natively the layer's counts of the refreshes between
+// presented frames give the same figures by the same definitions (presentedIntervals).
 //
 // Soak: with --soak-interval, the run is measured in intervals, one line each, and judged on the
 // rate memory grows at (a least-squares slope over the intervals after the first, so a slow leak
@@ -37,6 +40,7 @@
 #include "bench/Scenarios.h"
 #include "bench/Signals.h"
 #include "editor/Editor.h"
+#include "editor/PresentedCounts.h"
 #include "engine/Engine.h"
 #include "engine/FreeRunning.h"
 #include "engine/InstanceRegistry.h"
@@ -454,6 +458,10 @@ struct Snapshot
     double dropped = 0.0;
     double withoutNewFrame = 0.0;
     double ticksPerFrame = 1.0;
+    // Natively: the presented frames by the refreshes since the frame before, and the display's
+    // period they were counted in (PresentedCounts).
+    std::array<std::uint64_t, orizon::editor::PresentedCounts::kIntervalCounts> intervals{};
+    double periodSeconds = 0.0;
     // Natively: from the callback that drew a picture to the screen, in seconds (the layer's
     // median over its last pictures); NaN when none was presented.
     double callbackToScreen = std::numeric_limits<double>::quiet_NaN();
@@ -697,6 +705,8 @@ int run(const Options& options)
                 snapshot.withoutNewFrame =
                     static_cast<double>(stats.shown.refreshesWithoutNewFrame);
                 snapshot.ticksPerFrame = static_cast<double>(stats.ticksPerFrame);
+                snapshot.intervals = stats.shown.intervals;
+                snapshot.periodSeconds = stats.shown.periodSeconds;
                 snapshot.callbackToScreen = stats.callbackToScreenSeconds;
                 snapshot.returns = static_cast<double>(stats.returns);
                 snapshot.returnWait = stats.returnWaitSeconds;
@@ -1031,9 +1041,13 @@ int run(const Options& options)
             std::printf("page: receive %.2f ms/frame, draw %.2f ms/frame (max %.1f ms overall)\n",
                         received > 0 ? delta("receiveMs") / received : 0.0,
                         drawn > 0 ? delta("drawMs") / drawn : 0.0, to.page.value("maxDrawMs", 0.0));
-            // CPU per frame drawn, in ms: the cost of a frame, whatever the frame rate.
+            // CPU per frame drawn, in ms: the cost of a frame, whatever the frame rate. Natively
+            // the frames are the layer's: the page takes a copy of some, and draws none.
+            const double costFrames =
+                interval.native ? interval.framesPerSecond * interval.seconds : drawn;
             const auto perFrame = [&](double coreShare) {
-                return drawn > 0 ? coreShare * interval.seconds * 1000.0 / drawn : std::nan("");
+                return costFrames > 0 ? coreShare * interval.seconds * 1000.0 / costFrames
+                                      : std::nan("");
             };
             const auto threadShare = [&](const std::string& name) {
                 const auto end = to.threads.find(name);
@@ -1053,18 +1067,48 @@ int run(const Options& options)
                                                                    : std::nan("");
             };
             const nlohmann::json none = nlohmann::json::object();
-            const nlohmann::json& frames = times.is_object() ? times.value("frames", none) : none;
             const nlohmann::json& ticks = times.is_object() ? times.value("ticks", none) : none;
+            // The time between new frames: natively the layer's presented frames over the run,
+            // else the page's draws.
+            nlohmann::json frames = times.is_object() ? times.value("frames", none) : none;
+            if (interval.native) {
+                std::array<std::uint64_t, orizon::editor::PresentedCounts::kIntervalCounts> run{};
+                for (std::size_t index = 0; index < run.size(); ++index) {
+                    run[index] = to.intervals[index] - from.intervals[index];
+                }
+                const orizon::editor::PresentedIntervals shown = orizon::editor::presentedIntervals(
+                    run, static_cast<int>(to.ticksPerFrame), to.periodSeconds);
+                // A figure not measured (NaN) is left out, as the page leaves it; the worst
+                // second is the page's alone.
+                frames = nlohmann::json::object();
+                const auto put = [&](const char* key, double value) {
+                    if (std::isfinite(value)) {
+                        frames[key] = value;
+                    }
+                };
+                put("median", shown.medianMs);
+                put("p95", shown.p95Ms);
+                put("p99", shown.p99Ms);
+                put("max", shown.maxMs);
+                put("lateShare", shown.lateShare);
+            }
             std::printf("view: scale %.0f, %.0f columns\n", number(view, "scale"),
                         number(view, "columns"));
             std::printf("cpu per frame: analysis %.2f ms, main thread %.2f ms, webkit %.2f ms, "
                         "total %.2f ms\n",
                         analysisMs, mainMs, webKitMs, totalMs);
-            std::printf("frames: %.1f ms median, %.1f p95, %.1f p99, %.1f max between new frames; "
-                        "%.1f%% late (worst second %.0f)\n",
-                        number(frames, "median"), number(frames, "p95"), number(frames, "p99"),
-                        number(frames, "max"), 100.0 * number(frames, "lateShare"),
-                        number(frames, "worstSecondLate"));
+            if (interval.native) {
+                std::printf("frames: %.1f ms median, %.1f p95, %.1f p99, %.1f max between new "
+                            "frames on screen; %.1f%% late\n",
+                            number(frames, "median"), number(frames, "p95"), number(frames, "p99"),
+                            number(frames, "max"), 100.0 * number(frames, "lateShare"));
+            } else {
+                std::printf("frames: %.1f ms median, %.1f p95, %.1f p99, %.1f max between new "
+                            "frames; %.1f%% late (worst second %.0f)\n",
+                            number(frames, "median"), number(frames, "p95"), number(frames, "p99"),
+                            number(frames, "max"), 100.0 * number(frames, "lateShare"),
+                            number(frames, "worstSecondLate"));
+            }
             std::printf("ticks: %.1f ms median, %.1f p99, %.1f max; %.1f%% late\n",
                         number(ticks, "median"), number(ticks, "p99"), number(ticks, "max"),
                         100.0 * number(ticks, "lateShare"));
