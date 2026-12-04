@@ -3,10 +3,15 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
 import { DisplayMode, enums } from "../../protocol/src/enums.ts";
-import { maxShownTracks } from "../../protocol/src/limits.ts";
+import {
+  cancellationDb,
+  cancellationWindowSeconds,
+  maxShownTracks,
+} from "../../protocol/src/limits.ts";
 import { levelLines } from "../src/view/axis-labels.ts";
 import { settings } from "../../protocol/src/settings.ts";
 import { choiceLabels } from "../src/view/choice-labels.ts";
+import { formatSeconds } from "../src/view/format.ts";
 import {
   choiceHelp,
   helpTexts,
@@ -245,6 +250,20 @@ describe("help texts", () => {
         );
       }
     });
+  });
+});
+
+describe("the summing gain's help", () => {
+  // The sum's lane is shaded where its level stays a number of dB under the louder track's for
+  // a time: the help gives both as the rule applies them, the level as the gap it is.
+  test("names how far under the louder track, and for how long, the sum is shaded", () => {
+    const text = helpWords(helpTexts.sumGain);
+    expect(text).toContain(
+      `stays over ${String(Math.abs(cancellationDb))} dB under the louder track`,
+    );
+    expect(text).toContain(
+      `for ${formatSeconds(cancellationWindowSeconds)} or more`,
+    );
   });
 });
 
