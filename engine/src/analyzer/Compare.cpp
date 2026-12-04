@@ -498,6 +498,49 @@ Positions Compare::addAlignedPart(const LaneSource& lane, std::uint64_t laneStar
     return {.first = static_cast<std::size_t>(begin), .end = static_cast<std::size_t>(stop)};
 }
 
+// Starts the search for lane `lane`'s match, over the audio read into matchOwn and matchTrack:
+// within `reach` samples either way, aligning (the difference's kind) or for a fix. Dated `now`,
+// the capture end.
+void Compare::beginSearch(std::size_t lane, std::size_t reach, std::size_t block, bool aligning,
+                          std::uint64_t now)
+{
+    ++counted.work.matchSearches;
+    matchSearch.start(matchOwn, matchTrack, reach, block, aligning);
+    searchAligning = aligning;
+    searchingSerial = lanes.order()[lane];
+    searchStartedAt = now;
+}
+
+// The search's step of this frame: taken once, here or already between frames (stepSpreadWork).
+// True when it ended.
+bool Compare::searchStepped(double liveRate)
+{
+    return spreadStepped ? std::exchange(searchEnded, false) : continueMatchSearch(liveRate);
+}
+
+// Adds each of `parts` to a sum's key: its track, shift, gain and fraction.
+void Compare::appendPartsKey(const std::vector<SumPart>& parts,
+                             std::vector<std::int64_t>& key) const
+{
+    for (const SumPart& part : parts) {
+        key.insert(key.end(), {static_cast<std::int64_t>(lanes.order()[part.lane]), part.offset,
+                               gainKey(part.gain), gainKey(part.fraction)});
+    }
+}
+
+// What a Compare frame carries after its lanes: each track's match, and in the header the gains,
+// the null depth and which lane they are of.
+void Compare::appendTrailer(FrameHeaderValues& header)
+{
+    body.data.insert(body.data.end(), comparisonCache.matches.begin(),
+                     comparisonCache.matches.end());
+    header.flags = static_cast<std::uint8_t>(header.flags | flag(FrameFlag::kCompared));
+    header.sumGain = comparisonCache.sumGain;
+    header.fixedGain = comparisonCache.fixedGain;
+    header.compareLane = comparisonCache.lane;
+    header.nullDepth = comparisonCache.nullDepth;
+}
+
 bool Compare::continueMatchSearch(double liveRate)
 {
     if (!searchingSerial) {
@@ -874,15 +917,9 @@ void Compare::appendComparison(FrameHeaderValues& header, const Crop& crop, std:
         matchTrack.resize(searchCount);
         readSearch(ownIndex, matchOwn);
         readSearch(*lane, matchTrack);
-        ++counted.work.matchSearches;
-        matchSearch.start(matchOwn, matchTrack, difference ? alignOffset : maxOffset, block,
-                          difference);
-        searchAligning = difference;
-        searchingSerial = lanes.order()[*lane];
-        searchStartedAt = now;
+        beginSearch(*lane, difference ? alignOffset : maxOffset, block, difference, now);
     }
-    const bool searched =
-        spreadStepped ? std::exchange(searchEnded, false) : continueMatchSearch(liveRate);
+    const bool searched = searchStepped(liveRate);
 
     buildParts();
     followLane();
@@ -938,10 +975,7 @@ void Compare::appendComparison(FrameHeaderValues& header, const Crop& crop, std:
     sumGeometry.assign({static_cast<std::int64_t>(length), static_cast<std::int64_t>(drawFirst),
                         static_cast<std::int64_t>(drawEnd), static_cast<std::int64_t>(columns)});
     sumKey.clear();
-    for (const SumPart& part : parts) {
-        sumKey.insert(sumKey.end(), {static_cast<std::int64_t>(lanes.order()[part.lane]),
-                                     part.offset, gainKey(part.gain), gainKey(part.fraction)});
-    }
+    appendPartsKey(parts, sumKey);
     const std::size_t visibleCount = drawEnd - drawFirst;
     const bool sumRebuilt = sumGeometry != lastSumGeometry ||
                             !sumReduction.fits(visibleCount, columns, crop.lead, crop.trail);
@@ -1092,14 +1126,8 @@ void Compare::appendComparison(FrameHeaderValues& header, const Crop& crop, std:
                         });
     }
     body.data.insert(body.data.end(), sumReduction.values().begin(), sumReduction.values().end());
-    body.data.insert(body.data.end(), comparisonCache.matches.begin(),
-                     comparisonCache.matches.end());
     header.laneCount = static_cast<std::uint8_t>(lanes.order().size() + 1);
-    header.flags = static_cast<std::uint8_t>(header.flags | flag(FrameFlag::kCompared));
-    header.sumGain = comparisonCache.sumGain;
-    header.fixedGain = comparisonCache.fixedGain;
-    header.compareLane = comparisonCache.lane;
-    header.nullDepth = comparisonCache.nullDepth;
+    appendTrailer(header);
 }
 
 template <typename Read>
@@ -1367,11 +1395,7 @@ void Compare::renderCompare(FrameHeaderValues header, const Window& window, std:
         };
         if (searchTo > searchFrom && readSearch(ownIndex, matchOwn) &&
             readSearch(*lane, matchTrack)) {
-            ++counted.work.matchSearches;
-            matchSearch.start(matchOwn, matchTrack, maxOffset, block, difference);
-            searchAligning = difference;
-            searchingSerial = lanes.order()[*lane];
-            searchStartedAt = now;
+            beginSearch(*lane, maxOffset, block, difference, now);
         } else {
             MatchState& state = matchStates.try_emplace(lanes.order()[*lane]).first->second;
             state.wait = static_cast<std::uint64_t>(std::lround(kMatchRetrySeconds * liveRate));
@@ -1385,8 +1409,7 @@ void Compare::renderCompare(FrameHeaderValues header, const Window& window, std:
             }
         }
     }
-    const bool searched =
-        spreadStepped ? std::exchange(searchEnded, false) : continueMatchSearch(liveRate);
+    const bool searched = searchStepped(liveRate);
 
     buildParts();
     followLane();
@@ -1546,10 +1569,7 @@ void Compare::renderCompare(FrameHeaderValues header, const Window& window, std:
     // that adds the parts, for as long as the parts stay the same.
     const std::vector<SumPart>& parts = shownParts(previewFix);
     sumKey.assign({static_cast<std::int64_t>(count), static_cast<std::int64_t>(columns)});
-    for (const SumPart& part : parts) {
-        sumKey.insert(sumKey.end(), {static_cast<std::int64_t>(lanes.order()[part.lane]),
-                                     part.offset, gainKey(part.gain), gainKey(part.fraction)});
-    }
+    appendPartsKey(parts, sumKey);
     // Rolled columns are kept by the audio's own positions, which nothing rewrites: only other
     // parts make them stale, not a frame that left them out.
     if (sumKey != sumKept.key) {
@@ -1668,13 +1688,7 @@ void Compare::renderCompare(FrameHeaderValues header, const Window& window, std:
     header.pointCount = static_cast<std::uint32_t>(pointCount);
     body.reconstruct(header, header.laneCount, crop, factor,
                      [](std::size_t) { return std::span<const std::size_t>(); });
-    body.data.insert(body.data.end(), comparisonCache.matches.begin(),
-                     comparisonCache.matches.end());
-    header.flags = static_cast<std::uint8_t>(header.flags | flag(FrameFlag::kCompared));
-    header.sumGain = comparisonCache.sumGain;
-    header.fixedGain = comparisonCache.fixedGain;
-    header.compareLane = comparisonCache.lane;
-    header.nullDepth = comparisonCache.nullDepth;
+    appendTrailer(header);
 
     // Readouts measure this track's lane channel over the visible part, at most every 100 ms of
     // audio and whenever the zoom changes.
