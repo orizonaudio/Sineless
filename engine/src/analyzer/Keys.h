@@ -1,5 +1,8 @@
 #pragma once
 
+#include "engine/Analyzer.h"
+
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -39,5 +42,32 @@ struct Kept
         return held;
     }
 };
+
+// Goes on with a sum's pending recomputation (an Analyzer::Impl::SumRefresh): up to `step`
+// positions of a span of `length`, from where it stopped, wrapping at the end.
+template <typename Refresh, typename Update>
+void continueRefresh(Refresh& refresh, std::size_t length, std::size_t step, const Update& update)
+{
+    if (length == 0) {
+        refresh = {};
+        return;
+    }
+    std::size_t budget = std::min(std::max<std::size_t>(step, 1), refresh.remaining);
+    refresh.remaining -= budget;
+    while (budget > 0) {
+        refresh.cursor %= length;
+        const std::size_t run = std::min(budget, length - refresh.cursor);
+        update(refresh.cursor, refresh.cursor + run);
+        refresh.cursor += run;
+        budget -= run;
+    }
+}
+
+// How many positions of a sum of `parts` tracks to recompute per frame, as one of `shares`
+// recomputations under way together, which share the frame's kSumRefreshSamples.
+inline std::size_t refreshStep(std::size_t parts, std::size_t shares)
+{
+    return kSumRefreshSamples / std::max<std::size_t>(shares, 1) / std::max<std::size_t>(parts, 1);
+}
 
 } // namespace orizon::engine::analysis
