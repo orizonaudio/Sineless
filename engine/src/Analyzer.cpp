@@ -1,5 +1,6 @@
 #include "engine/Analyzer.h"
 
+#include "analyzer/Impl.h"
 #include "engine/ChannelViews.h"
 #include "engine/FrameEncoder.h"
 #include "engine/FreeRunning.h"
@@ -329,8 +330,8 @@ constexpr double kMeterSettleSeconds =
 // (CaptureRing::capacityFor); the blocks go by whole blocks, so they keep up to one more.
 constexpr double kMeterKeepSeconds = HoldBuffer::kHoldSeconds;
 
-// Goes on with a sum's pending recomputation (an Analyzer::SumRefresh): up to `step` positions of
-// a span of `length`, from where it stopped, wrapping at the end.
+// Goes on with a sum's pending recomputation (an Analyzer::Impl::SumRefresh): up to `step`
+// positions of a span of `length`, from where it stopped, wrapping at the end.
 template <typename Refresh, typename Update>
 void continueRefresh(Refresh& refresh, std::size_t length, std::size_t step, const Update& update)
 {
@@ -511,23 +512,23 @@ bool showHeldPart(SweepImage& image, const SampleSource& held, const MusicalStam
 
 } // namespace
 
-Analyzer::Analyzer(Engine& engine, const InstanceRegistry& registry)
+Analyzer::Impl::Impl(Engine& engine, const InstanceRegistry& registry)
     : engine(engine), registry(registry), hold(engine.captureRing().capacity())
 {}
 
-LaneSet Analyzer::laneSet() const
+LaneSet Analyzer::Impl::laneSet() const
 {
     const std::scoped_lock lock(laneMutex);
     return published;
 }
 
-TrackList Analyzer::trackList() const
+TrackList Analyzer::Impl::trackList() const
 {
     const std::scoped_lock lock(laneMutex);
     return publishedTracks;
 }
 
-void Analyzer::publishLanes(std::vector<LaneLabel> labels, std::vector<TrackEntry> tracks)
+void Analyzer::Impl::publishLanes(std::vector<LaneLabel> labels, std::vector<TrackEntry> tracks)
 {
     const std::scoped_lock lock(laneMutex);
     if (published.id == 0 || published.lanes != labels) {
@@ -538,13 +539,13 @@ void Analyzer::publishLanes(std::vector<LaneLabel> labels, std::vector<TrackEntr
     }
 }
 
-void Analyzer::setColumns(std::size_t columns)
+void Analyzer::Impl::setColumns(std::size_t columns)
 {
     const std::scoped_lock lock(commandMutex);
     commands.columns = columns;
 }
 
-void Analyzer::setFrozen(bool frozen)
+void Analyzer::Impl::setFrozen(bool frozen)
 {
     const std::scoped_lock lock(commandMutex);
     commands.frozen = frozen;
@@ -553,13 +554,13 @@ void Analyzer::setFrozen(bool frozen)
     }
 }
 
-void Analyzer::setPan(double seconds)
+void Analyzer::Impl::setPan(double seconds)
 {
     const std::scoped_lock lock(commandMutex);
     commands.panSeconds = std::max(seconds, 0.0);
 }
 
-void Analyzer::setView(double start, double end)
+void Analyzer::Impl::setView(double start, double end)
 {
     if (!std::isfinite(start) || !std::isfinite(end) || start < 0.0 || end > 1.0 ||
         end - start < kMinimumViewWidth) {
@@ -573,7 +574,7 @@ void Analyzer::setView(double start, double end)
 // The selection is kept with the instance, so that it outlives this analyzer (the editor closed
 // and opened again); it is not saved. This track is always shown, whether or not it is asked
 // for: selectLanes shows it first and counts the others only.
-void Analyzer::setShown(const std::vector<std::uint64_t>& ids)
+void Analyzer::Impl::setShown(const std::vector<std::uint64_t>& ids)
 {
     std::vector<std::uint64_t> next;
     for (const std::uint64_t id : ids) {
@@ -584,19 +585,19 @@ void Analyzer::setShown(const std::vector<std::uint64_t>& ids)
     engine.setShown(std::move(next));
 }
 
-void Analyzer::setPreviewFix(bool on)
+void Analyzer::Impl::setPreviewFix(bool on)
 {
     const std::scoped_lock lock(commandMutex);
     commands.previewFix = on;
 }
 
-void Analyzer::redraw()
+void Analyzer::Impl::redraw()
 {
     const std::scoped_lock lock(commandMutex);
     ++commands.redraws;
 }
 
-void Analyzer::arm()
+void Analyzer::Impl::arm()
 {
     const std::scoped_lock lock(commandMutex);
     commands.armRequested = true;
@@ -606,7 +607,8 @@ void Analyzer::arm()
 // 100 ms of audio, unless the settings, the view to measure (`view`, which a track turned mono
 // changes) or the zoom (`shown`) changed. Frozen frames come only when something changed (such as a
 // pan), so they always measure. `end` is this track's capture end.
-bool Analyzer::readoutsDue(std::uint64_t end, ChannelView view, const ReadoutView& shown) const
+bool Analyzer::Impl::readoutsDue(std::uint64_t end, ChannelView view,
+                                 const ReadoutView& shown) const
 {
     const auto interval =
         static_cast<std::uint64_t>(protocol::kReadoutIntervalSeconds * engine.sampleRate());
@@ -616,8 +618,8 @@ bool Analyzer::readoutsDue(std::uint64_t end, ChannelView view, const ReadoutVie
            end - readoutCache.end >= interval;
 }
 
-void Analyzer::storeReadouts(const std::optional<Readouts>& values, std::uint64_t end,
-                             ChannelView view, const ReadoutView& shown)
+void Analyzer::Impl::storeReadouts(const std::optional<Readouts>& values, std::uint64_t end,
+                                   ChannelView view, const ReadoutView& shown)
 {
     if (!values) {
         return;
@@ -629,7 +631,7 @@ void Analyzer::storeReadouts(const std::optional<Readouts>& values, std::uint64_
     readoutCache.valid = true;
 }
 
-void Analyzer::applyReadouts(FrameHeaderValues& header)
+void Analyzer::Impl::applyReadouts(FrameHeaderValues& header)
 {
     if (!readoutCache.valid) {
         return;
@@ -646,7 +648,7 @@ void Analyzer::applyReadouts(FrameHeaderValues& header)
     header.correlation = readoutCache.values.correlation;
 }
 
-Analyzer::Commands Analyzer::takeCommands()
+Analyzer::Impl::Commands Analyzer::Impl::takeCommands()
 {
     const std::scoped_lock lock(commandMutex);
     Commands taken = commands;
@@ -654,7 +656,7 @@ Analyzer::Commands Analyzer::takeCommands()
     return taken;
 }
 
-void Analyzer::followTransport(const Settings& settings, Commands& command)
+void Analyzer::Impl::followTransport(const Settings& settings, Commands& command)
 {
     const bool playing = engine.timeline().latest().playing;
     const bool enabled =
@@ -685,7 +687,7 @@ void Analyzer::followTransport(const Settings& settings, Commands& command)
     resume(settings, command);
 }
 
-void Analyzer::unfreezeAfterStop(Commands& command)
+void Analyzer::Impl::unfreezeAfterStop(Commands& command)
 {
     setFrozen(false);
     command.frozen = false;
@@ -694,7 +696,7 @@ void Analyzer::unfreezeAfterStop(Commands& command)
     resumeAt.reset();
 }
 
-void Analyzer::resume(const Settings& settings, Commands& command)
+void Analyzer::Impl::resume(const Settings& settings, Commands& command)
 {
     if (!resumeAt) {
         return;
@@ -709,8 +711,8 @@ void Analyzer::resume(const Settings& settings, Commands& command)
     }
 }
 
-bool Analyzer::freeze(double sampleRate, std::uint64_t minimumSamples,
-                      std::optional<std::uint64_t> holdEnd)
+bool Analyzer::Impl::freeze(double sampleRate, std::uint64_t minimumSamples,
+                            std::optional<std::uint64_t> holdEnd)
 {
     hold.resize(engine.captureRing().capacity()); // The rate may have changed since it opened.
     frozenStamp = engine.timeline().latest();
@@ -727,7 +729,7 @@ bool Analyzer::freeze(double sampleRate, std::uint64_t minimumSamples,
     return true;
 }
 
-bool Analyzer::produce(std::vector<std::byte>& frame)
+bool Analyzer::Impl::produce(std::vector<std::byte>& frame)
 {
     if (!produceFrame(frame)) {
         return false;
@@ -744,7 +746,7 @@ bool Analyzer::produce(std::vector<std::byte>& frame)
     return true;
 }
 
-bool Analyzer::produceFrame(std::vector<std::byte>& frame)
+bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
 {
     spreadStepped = false;
     searchEnded = false;
@@ -1168,9 +1170,9 @@ bool Analyzer::produceFrame(std::vector<std::byte>& frame)
     return true;
 }
 
-void Analyzer::reconstruct(FrameHeaderValues& header, std::size_t blocks, const Crop& crop,
-                           std::size_t factor,
-                           const std::function<std::span<const std::size_t>(std::size_t)>& seams)
+void Analyzer::Impl::reconstruct(
+    FrameHeaderValues& header, std::size_t blocks, const Crop& crop, std::size_t factor,
+    const std::function<std::span<const std::size_t>(std::size_t)>& seams)
 {
     const std::size_t points = header.pointCount;
     if (header.mode != protocol::FrameMode::kRaw || points == 0 ||
@@ -1194,9 +1196,9 @@ void Analyzer::reconstruct(FrameHeaderValues& header, std::size_t blocks, const 
     header.pointsPerSample = static_cast<std::uint32_t>(std::max<std::size_t>(factor, 1));
 }
 
-bool Analyzer::render(const SampleSource& source, const Settings& settings, double sampleRate,
-                      const Window& window, std::uint64_t sampleCount, std::size_t columns,
-                      std::vector<std::byte>& frame)
+bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings, double sampleRate,
+                            const Window& window, std::uint64_t sampleCount, std::size_t columns,
+                            std::vector<std::byte>& frame)
 {
     const int inputChannels = engine.inputChannels();
     const double first = std::floor(window.start);
@@ -1414,8 +1416,8 @@ bool Analyzer::render(const SampleSource& source, const Settings& settings, doub
     return true;
 }
 
-bool Analyzer::updateStats(BlockStats& stats, const SweepImage& sweep, ChannelView view,
-                           int channels, bool fresh, std::size_t block)
+bool Analyzer::Impl::updateStats(BlockStats& stats, const SweepImage& sweep, ChannelView view,
+                                 int channels, bool fresh, std::size_t block)
 {
     const BlockStats::Reader read = statsReader(sweep, channels, view);
     const auto length = static_cast<std::size_t>(sweep.length());
@@ -1432,7 +1434,8 @@ bool Analyzer::updateStats(BlockStats& stats, const SweepImage& sweep, ChannelVi
     return measured;
 }
 
-BlockStats::Reader Analyzer::statsReader(const SampleSource& source, int channels, ChannelView view)
+BlockStats::Reader Analyzer::Impl::statsReader(const SampleSource& source, int channels,
+                                               ChannelView view)
 {
     return [this, &source, channels, view](std::size_t first, std::span<float> destination) {
         readScratch.resize(std::max(readScratch.size(), destination.size()));
@@ -1443,8 +1446,8 @@ BlockStats::Reader Analyzer::statsReader(const SampleSource& source, int channel
 // The Peak, RMS and invalid count of samples [first, end) of a span, from its levels per block and
 // the samples of the blocks at the edges: what the engine measures of the Meter while it is off.
 // No value for an empty part; nothing if a read fails.
-std::optional<Readouts> Analyzer::levelsOf(BlockStats& stats, std::size_t first, std::size_t end,
-                                           const BlockStats::Reader& read)
+std::optional<Readouts> Analyzer::Impl::levelsOf(BlockStats& stats, std::size_t first,
+                                                 std::size_t end, const BlockStats::Reader& read)
 {
     Readouts readouts;
     if (first >= end) {
@@ -1467,13 +1470,13 @@ std::optional<Readouts> Analyzer::levelsOf(BlockStats& stats, std::size_t first,
 // Whether the Meter shows: the engine then measures its true peak, DC offset, loudness and
 // correlation, which nothing else reads; else its levels alone, for the Invalid samples chip and
 // for the Meter as it is switched on (FR-7).
-bool Analyzer::metered() const
+bool Analyzer::Impl::metered() const
 {
     return frameSettings.enumValue<protocol::Toggle>(SettingId::kMeter) == protocol::Toggle::kOn;
 }
 
-bool Analyzer::updateMeter(MeterBlocks& meter, const SweepImage& sweep, ChannelView view,
-                           int channels, bool fresh, std::size_t block, double sampleRate)
+bool Analyzer::Impl::updateMeter(MeterBlocks& meter, const SweepImage& sweep, ChannelView view,
+                                 int channels, bool fresh, std::size_t block, double sampleRate)
 {
     const MeterBlocks::Reader read = meterReader(sweep, channels, view, 0);
     const auto length = static_cast<std::size_t>(sweep.length());
@@ -1493,8 +1496,8 @@ bool Analyzer::updateMeter(MeterBlocks& meter, const SweepImage& sweep, ChannelV
     return measured;
 }
 
-MeterBlocks::Reader Analyzer::meterReader(const SampleSource& source, int channels,
-                                          ChannelView view, std::int64_t origin)
+MeterBlocks::Reader Analyzer::Impl::meterReader(const SampleSource& source, int channels,
+                                                ChannelView view, std::int64_t origin)
 {
     return [this, &source, channels, view, origin](std::ptrdiff_t first, std::span<float> into,
                                                    std::span<float> left, std::span<float> right) {
@@ -1514,9 +1517,9 @@ MeterBlocks::Reader Analyzer::meterReader(const SampleSource& source, int channe
     };
 }
 
-std::optional<Readouts> Analyzer::measureWindow(const SampleSource& source, int channels,
-                                                ChannelView view, std::uint64_t first,
-                                                std::uint64_t end, double sampleRate)
+std::optional<Readouts> Analyzer::Impl::measureWindow(const SampleSource& source, int channels,
+                                                      ChannelView view, std::uint64_t first,
+                                                      std::uint64_t end, double sampleRate)
 {
     const std::uint64_t newest = source.endIndex();
     if (first >= end) {
@@ -1626,7 +1629,7 @@ std::optional<Readouts> Analyzer::measureWindow(const SampleSource& source, int 
 // labels and the list of every instance, keeps each lane's state across frames, and holds each
 // lane's audio while frozen.
 // Returns the own lane's serial.
-std::uint64_t Analyzer::selectLanes(const Settings& settings)
+std::uint64_t Analyzer::Impl::selectLanes(const Settings& settings)
 {
     const bool synced =
         settings.enumValue<protocol::TimeBase>(SettingId::kTimeBase) == protocol::TimeBase::kBeats;
@@ -1747,7 +1750,7 @@ std::uint64_t Analyzer::selectLanes(const Settings& settings)
     return ownSerial;
 }
 
-ChannelView Analyzer::triggerViewFor(const Settings& settings, bool multi) const
+ChannelView Analyzer::Impl::triggerViewFor(const Settings& settings, bool multi) const
 {
     // The multi-track view shows each track's lane channel, and triggers on this track's.
     if (multi) {
@@ -1759,17 +1762,17 @@ ChannelView Analyzer::triggerViewFor(const Settings& settings, bool multi) const
                        engine.inputChannels()));
 }
 
-ChannelView Analyzer::laneChannel(const Settings& settings) const
+ChannelView Analyzer::Impl::laneChannel(const Settings& settings) const
 {
     return settings.enumValue<ChannelView>(SettingId::kLaneChannel);
 }
 
-ChannelView Analyzer::ownLaneView(const Settings& settings) const
+ChannelView Analyzer::Impl::ownLaneView(const Settings& settings) const
 {
     return engine.inputChannels() < 2 ? ChannelView::kLeft : laneChannel(settings);
 }
 
-ChannelView Analyzer::laneView(const Lane& lane, ChannelView channel)
+ChannelView Analyzer::Impl::laneView(const Lane& lane, ChannelView channel)
 {
     return lane.engine->inputChannels() < 2 ? ChannelView::kLeft : channel;
 }
@@ -1777,7 +1780,7 @@ ChannelView Analyzer::laneView(const Lane& lane, ChannelView channel)
 // Live, the channel count and sample rate of this track and of each lane shown, against those
 // of the last frame drawn live: a track turning mono, or a new sample rate with the same capture
 // size, changes what a frame shows though no audio is new and no setting changed.
-bool Analyzer::formatsChanged(bool multi)
+bool Analyzer::Impl::formatsChanged(bool multi)
 {
     liveFormats.clear();
     const auto add = [&](const Engine& source) {
@@ -1796,8 +1799,8 @@ bool Analyzer::formatsChanged(bool multi)
 // Whether anything that decides a frame, other than new audio, differs from the last frame's, and
 // recording them once a frame is made: one list for every mode and time base, read and written in
 // one place, so that a new input is never missed in one of them.
-void Analyzer::rememberInputs(const Settings& settings, const Commands& command,
-                              std::uint32_t laneSetId)
+void Analyzer::Impl::rememberInputs(const Settings& settings, const Commands& command,
+                                    std::uint32_t laneSetId)
 {
     lastSettings = settings;
     lastColumns = command.columns;
@@ -1810,8 +1813,8 @@ void Analyzer::rememberInputs(const Settings& settings, const Commands& command,
     lastRedraws = command.redraws;
 }
 
-bool Analyzer::inputsChanged(const Settings& settings, const Commands& command,
-                             std::uint32_t laneSetId) const
+bool Analyzer::Impl::inputsChanged(const Settings& settings, const Commands& command,
+                                   std::uint32_t laneSetId) const
 {
     return settings != lastSettings || command.columns != lastColumns ||
            command.panSeconds != lastPan || isFrozen != lastFrozen ||
@@ -1820,7 +1823,7 @@ bool Analyzer::inputsChanged(const Settings& settings, const Commands& command,
            command.redraws != lastRedraws;
 }
 
-bool Analyzer::placeLanes(const Settings& settings, protocol::BeatSpan span)
+bool Analyzer::Impl::placeLanes(const Settings& settings, protocol::BeatSpan span)
 {
     placedSpan = span;
     bool fresh = false;
@@ -1868,7 +1871,7 @@ bool Analyzer::placeLanes(const Settings& settings, protocol::BeatSpan span)
 
 // Where this track's live sweep is placed to: its paced edge, which moves evenly between blocks a
 // delay behind the newest audio (the newest sample while pacing does not apply).
-std::uint64_t Analyzer::ownSweepEdge(protocol::BeatSpan span)
+std::uint64_t Analyzer::Impl::ownSweepEdge(protocol::BeatSpan span)
 {
     pacedEdge.observe(engine.blockStamp().latest(), engine.sampleRate());
     const std::uint64_t newest = engine.captureRing().endIndex();
@@ -1892,7 +1895,7 @@ std::uint64_t Analyzer::ownSweepEdge(protocol::BeatSpan span)
 // track's processing restarted). Any rates: this track's indices are scaled to the lane's. The
 // lane's newest sample while this track's blocks have stopped, or until both have played with a
 // position.
-std::uint64_t Analyzer::laneSweepEdge(Lane& lane, const Lane& own)
+std::uint64_t Analyzer::Impl::laneSweepEdge(Lane& lane, const Lane& own)
 {
     constexpr double kOffsetToleranceSeconds = 0.001;
     // Placements, each as audio arrives and for each frame: about 0.6 s with 512-sample blocks at
@@ -1948,7 +1951,7 @@ std::uint64_t Analyzer::laneSweepEdge(Lane& lane, const Lane& own)
 // reaches it, and never moves audio played before it (FR-9.2). Callers start no earlier than the
 // source's oldest sample: a fresh image would otherwise replay every record kept, for audio long
 // gone.
-MusicalStamp Analyzer::placeThroughChanges(
+MusicalStamp Analyzer::Impl::placeThroughChanges(
     const Timeline& timeline, std::uint64_t from, std::uint64_t to, const MusicalStamp& fallback,
     const std::function<void(const MusicalStamp&, std::uint64_t)>& placeBefore)
 {
@@ -1966,8 +1969,8 @@ MusicalStamp Analyzer::placeThroughChanges(
     return positions[current];
 }
 
-MusicalStamp Analyzer::clockAt(const Timeline& timeline, std::uint64_t end,
-                               const MusicalStamp& fallback)
+MusicalStamp Analyzer::Impl::clockAt(const Timeline& timeline, std::uint64_t end,
+                                     const MusicalStamp& fallback)
 {
     // The one in effect at `end` comes first, then each recorded after it. With none after, the
     // newest position places the hold as well (and as before, to the last rounding).
@@ -1979,7 +1982,7 @@ MusicalStamp Analyzer::clockAt(const Timeline& timeline, std::uint64_t end,
 // length through small changes (see sweepLengthsSimilar), so on their own the lengths would part
 // and stay apart. A lane's image takes the own image's length when its sweep is within that
 // tolerance of it, and the sweep's own length otherwise.
-std::uint64_t Analyzer::sharedLength(std::uint64_t serial, const SweepWindow& sweep) const
+std::uint64_t Analyzer::Impl::sharedLength(std::uint64_t serial, const SweepWindow& sweep) const
 {
     const auto found = lanes.find(ownLane);
     if (serial == ownLane || found == lanes.end()) {
@@ -1995,7 +1998,7 @@ std::uint64_t Analyzer::sharedLength(std::uint64_t serial, const SweepWindow& sw
                : sweep.sampleCount;
 }
 
-void Analyzer::advance()
+void Analyzer::Impl::advance()
 {
     // The block clock sees every block's stamp it can, also between frames.
     pacedEdge.observe(engine.blockStamp().latest(), engine.sampleRate());
@@ -2055,8 +2058,8 @@ void Analyzer::advance()
 // The multi-track view in Beats mode: one lane per track shown, each the track's lane
 // channel as a persistent sweep on its own musical clock, so that lanes line up on bar lines. While
 // frozen the lanes are not updated, so all of them hold the same moment.
-bool Analyzer::produceLanes(const Settings& settings, const Commands& command,
-                            std::vector<std::byte>& frame)
+bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& command,
+                                  std::vector<std::byte>& frame)
 {
     const std::uint64_t ownSerial = selectLanes(settings);
     const std::uint32_t laneSetId = laneSet().id;
@@ -2419,7 +2422,7 @@ bool Analyzer::produceLanes(const Settings& settings, const Commands& command,
 
 // Single mode's sweep, as the lanes' (see catchUpToHold): drawn up to where the freeze holds the
 // audio, on the span it was drawn with.
-void Analyzer::catchUpImageToHold()
+void Analyzer::Impl::catchUpImageToHold()
 {
     if (image.length() == 0 || !imageWindow) {
         return;
@@ -2448,7 +2451,7 @@ void Analyzer::catchUpImageToHold()
 // what the hold has since is placed too, so that a frozen sweep ends, and its playhead stands,
 // where the hold does. On the span the lanes were drawn with, also when another is chosen at the
 // same moment: it is then cropped or rebuilt from them as drawn.
-void Analyzer::catchUpToHold(Lane& lane)
+void Analyzer::Impl::catchUpToHold(Lane& lane)
 {
     const std::uint64_t length = lane.image.length();
     if (length == 0 || !lane.window) {
@@ -2480,7 +2483,7 @@ void Analyzer::catchUpToHold(Lane& lane)
 // Frozen, a span cropped from the lanes, over [start, end) of the own lane's image: each lane
 // still filling in shows that span rebuilt from its held audio (see showHeldPart); a whole lane
 // keeps the crop, with all it drew. True if any lane's part changed.
-bool Analyzer::showFrozenParts(protocol::BeatSpan span, double start, double end)
+bool Analyzer::Impl::showFrozenParts(protocol::BeatSpan span, double start, double end)
 {
     const auto count = static_cast<double>(lanes.at(ownLane)->image.length());
     const auto first = static_cast<std::uint64_t>(std::llround(start * count));
@@ -2502,7 +2505,7 @@ bool Analyzer::showFrozenParts(protocol::BeatSpan span, double start, double end
 
 // The sum lane's bit in a frame's `invalidLanes`: set when a compared lane's is, since the sum
 // of a sample that is not finite is not finite either.
-std::uint32_t Analyzer::sumLaneBit(std::uint32_t laneBits) const
+std::uint32_t Analyzer::Impl::sumLaneBit(std::uint32_t laneBits) const
 {
     const std::uint32_t tracks = laneBit(laneOrder.size()) - 1U;
     return comparing && (laneBits & tracks) != 0 ? laneBit(laneOrder.size()) : 0U;
@@ -2511,9 +2514,9 @@ std::uint32_t Analyzer::sumLaneBit(std::uint32_t laneBits) const
 // The multi-track view in Trigger or Free: every lane shows this track's window (its
 // trigger, free-running or frozen window), placed in each other track's capture through the musical
 // clock that all instances share with the host.
-bool Analyzer::renderLanes(const SampleSource& ownSource, const Window& window,
-                           std::uint64_t sampleCount, double sampleRate, const Commands& command,
-                           std::vector<std::byte>& frame)
+bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& window,
+                                 std::uint64_t sampleCount, double sampleRate,
+                                 const Commands& command, std::vector<std::byte>& frame)
 {
     const std::size_t columns = command.columns;
     const double first = std::floor(window.start);
@@ -2681,10 +2684,10 @@ bool Analyzer::renderLanes(const SampleSource& ownSource, const Window& window,
 // arrive to space those searches by: they come one after another instead, and the later
 // refreshes are spaced again; frozen, the audio is held, so there are none. None while a search
 // runs. Notes whether matches remain to search.
-std::optional<std::size_t> Analyzer::matchToSearch(std::uint32_t laneSet, std::size_t first,
-                                                   std::size_t end, std::size_t length,
-                                                   std::uint64_t now, std::uint64_t shownFrom,
-                                                   double viewStart, double viewEnd)
+std::optional<std::size_t> Analyzer::Impl::matchToSearch(std::uint32_t laneSet, std::size_t first,
+                                                         std::size_t end, std::size_t length,
+                                                         std::uint64_t now, std::uint64_t shownFrom,
+                                                         double viewStart, double viewEnd)
 {
     // A zoomed live free-running window draws only its visible part, so a pan of the same width
     // changes no crop or length: the view itself says where it is.
@@ -2792,7 +2795,7 @@ std::optional<std::size_t> Analyzer::matchToSearch(std::uint32_t laneSet, std::s
     return chosen;
 }
 
-void Analyzer::buildParts()
+void Analyzer::Impl::buildParts()
 {
     rawParts.clear();
     fixedParts.clear();
@@ -2815,26 +2818,26 @@ void Analyzer::buildParts()
     }
 }
 
-bool Analyzer::differenceShown() const
+bool Analyzer::Impl::differenceShown() const
 {
     return frameSettings.enumValue<protocol::CompareLane>(SettingId::kCompareLane) ==
            protocol::CompareLane::kDifference;
 }
 
-const std::vector<Analyzer::SumPart>& Analyzer::shownParts(bool previewFix) const
+const std::vector<Analyzer::Impl::SumPart>& Analyzer::Impl::shownParts(bool previewFix) const
 {
     // Preview fix is the sum's: the difference is drawn as it is.
     return differenceShown() ? differenceParts : previewFix ? fixedParts : rawParts;
 }
 
-std::size_t Analyzer::ownPart(const std::vector<SumPart>& parts) const
+std::size_t Analyzer::Impl::ownPart(const std::vector<SumPart>& parts) const
 {
     const auto own = std::ranges::find_if(
         parts, [&](const SumPart& part) { return laneOrder[part.lane] == ownLane; });
     return static_cast<std::size_t>(own - parts.begin());
 }
 
-void Analyzer::followLane()
+void Analyzer::Impl::followLane()
 {
     const protocol::CompareLane lane =
         differenceShown() ? protocol::CompareLane::kDifference : protocol::CompareLane::kSum;
@@ -2857,7 +2860,7 @@ void Analyzer::followLane()
     gainJob.active = false;
 }
 
-void Analyzer::packMatches()
+void Analyzer::Impl::packMatches()
 {
     std::vector<float>& matchValues = comparisonCache.matches;
     assignNoMatches(matchValues, laneOrder.size());
@@ -2881,14 +2884,15 @@ void Analyzer::packMatches()
     }
 }
 
-std::pair<std::ptrdiff_t, std::ptrdiff_t> Analyzer::readsOf(const SumPart& part)
+std::pair<std::ptrdiff_t, std::ptrdiff_t> Analyzer::Impl::readsOf(const SumPart& part)
 {
     // A filter's point is read from the samples 1 - reach to reach around it (weightsAt).
     const auto reach = static_cast<std::ptrdiff_t>(part.taps ? part.taps->size() / 2 : 0);
     return {part.offset + (reach > 0 ? 1 - reach : 0), part.offset + reach};
 }
 
-std::pair<std::ptrdiff_t, std::ptrdiff_t> Analyzer::fixedReach(const std::vector<SumPart>& parts)
+std::pair<std::ptrdiff_t, std::ptrdiff_t>
+Analyzer::Impl::fixedReach(const std::vector<SumPart>& parts)
 {
     std::ptrdiff_t earliest = 0;
     std::ptrdiff_t latest = 0;
@@ -2900,7 +2904,7 @@ std::pair<std::ptrdiff_t, std::ptrdiff_t> Analyzer::fixedReach(const std::vector
     return {earliest, latest};
 }
 
-Analyzer::Reach Analyzer::reachOf(const std::vector<SumPart>& parts)
+Analyzer::Impl::Reach Analyzer::Impl::reachOf(const std::vector<SumPart>& parts)
 {
     // A sample that changed at position c is read by the positions c - latest to c - earliest;
     // and where a part has no audio around the playhead moves with it, as far.
@@ -2909,7 +2913,7 @@ Analyzer::Reach Analyzer::reachOf(const std::vector<SumPart>& parts)
             .after = static_cast<std::size_t>(-earliest)};
 }
 
-Analyzer::SumPart Analyzer::laneFeed(std::size_t lane) const
+Analyzer::Impl::SumPart Analyzer::Impl::laneFeed(std::size_t lane) const
 {
     const std::uint64_t serial = laneOrder[lane];
     if (!comparing || serial == ownLane) {
@@ -2918,7 +2922,7 @@ Analyzer::SumPart Analyzer::laneFeed(std::size_t lane) const
     return alignedPart(lane, 1.0f);
 }
 
-void Analyzer::feedKey(const SumPart& feed, std::vector<std::int64_t>& key)
+void Analyzer::Impl::feedKey(const SumPart& feed, std::vector<std::int64_t>& key)
 {
     key.clear();
     if (feed.aligned) {
@@ -2926,7 +2930,7 @@ void Analyzer::feedKey(const SumPart& feed, std::vector<std::int64_t>& key)
     }
 }
 
-bool Analyzer::sumsRefreshing() const
+bool Analyzer::Impl::sumsRefreshing() const
 {
     if (sumRefresh.remaining > 0 || rawSumRefresh.remaining > 0 || fixedSumRefresh.remaining > 0 ||
         differenceRefresh.remaining > 0) {
@@ -2947,8 +2951,8 @@ bool Analyzer::sumsRefreshing() const
     return false;
 }
 
-void Analyzer::blankUnheld(const SumPart& part, std::size_t length, std::size_t position,
-                           std::span<float> into) const
+void Analyzer::Impl::blankUnheld(const SumPart& part, std::size_t length, std::size_t position,
+                                 std::span<float> into) const
 {
     const auto [first, last] = readsOf(part);
     const std::ptrdiff_t earliest = std::min<std::ptrdiff_t>(first, 0);
@@ -2972,8 +2976,8 @@ void Analyzer::blankUnheld(const SumPart& part, std::size_t length, std::size_t 
     }
 }
 
-void Analyzer::lineUpChanges(std::size_t laneIndex, std::size_t length, Reach reach,
-                             std::size_t slack)
+void Analyzer::Impl::lineUpChanges(std::size_t laneIndex, std::size_t length, Reach reach,
+                                   std::size_t slack)
 {
     Lane& lane = *lanes.at(laneOrder[laneIndex]);
     Lane::Lined& lined = lane.lined;
@@ -3023,9 +3027,10 @@ void Analyzer::lineUpChanges(std::size_t laneIndex, std::size_t length, Reach re
     lined.frame = lanesFrame;
 }
 
-Analyzer::Positions Analyzer::addAlignedPart(const LaneSource& lane, std::uint64_t laneStart,
-                                             const SumPart& part, std::int64_t position,
-                                             std::span<float> into)
+Analyzer::Impl::Positions Analyzer::Impl::addAlignedPart(const LaneSource& lane,
+                                                         std::uint64_t laneStart,
+                                                         const SumPart& part, std::int64_t position,
+                                                         std::span<float> into)
 {
     if (lane.none) {
         return {};
@@ -3062,7 +3067,7 @@ Analyzer::Positions Analyzer::addAlignedPart(const LaneSource& lane, std::uint64
     return {.first = static_cast<std::size_t>(begin), .end = static_cast<std::size_t>(stop)};
 }
 
-bool Analyzer::continueMatchSearch(double liveRate)
+bool Analyzer::Impl::continueMatchSearch(double liveRate)
 {
     if (!searchingSerial) {
         return false;
@@ -3090,7 +3095,7 @@ bool Analyzer::continueMatchSearch(double liveRate)
 // The alignment a search found for the track `serial`, taken into use unless it is the one in
 // use within rounding (a ten-thousandth of a sample, and the same polarity), so that nothing
 // drawn from it is redone while the routing holds. None for a track not related.
-void Analyzer::adoptAlignment(std::uint64_t serial, const PairAnalysis& match)
+void Analyzer::Impl::adoptAlignment(std::uint64_t serial, const PairAnalysis& match)
 {
     if (!match.related) {
         alignments.erase(serial);
@@ -3116,7 +3121,7 @@ void Analyzer::adoptAlignment(std::uint64_t serial, const PairAnalysis& match)
     alignments.insert_or_assign(serial, std::move(next));
 }
 
-Analyzer::SumPart Analyzer::alignedPart(std::size_t lane, float sign) const
+Analyzer::Impl::SumPart Analyzer::Impl::alignedPart(std::size_t lane, float sign) const
 {
     SumPart part{.lane = lane, .gain = sign};
     const bool on = differenceShown() && frameSettings.enumValue<protocol::Toggle>(
@@ -3134,24 +3139,24 @@ Analyzer::SumPart Analyzer::alignedPart(std::size_t lane, float sign) const
     return part;
 }
 
-bool Analyzer::readSamples(const SampleSource& source, int inputChannels, ChannelView view,
-                           std::uint64_t start, std::span<float> destination,
-                           std::span<float> working)
+bool Analyzer::Impl::readSamples(const SampleSource& source, int inputChannels, ChannelView view,
+                                 std::uint64_t start, std::span<float> destination,
+                                 std::span<float> working)
 {
     workDone.samplesRead += destination.size();
     return readView(source, inputChannels, view, start, destination, working);
 }
 
-bool Analyzer::readSamplesHeld(const SampleSource& source, int inputChannels, ChannelView view,
-                               std::uint64_t start, std::span<float> destination,
-                               std::span<float> working)
+bool Analyzer::Impl::readSamplesHeld(const SampleSource& source, int inputChannels,
+                                     ChannelView view, std::uint64_t start,
+                                     std::span<float> destination, std::span<float> working)
 {
     workDone.samplesRead += destination.size();
     return readViewHeld(source, inputChannels, view, start, destination, working);
 }
 
-void Analyzer::readLaneImage(std::size_t index, std::size_t length, std::uint64_t from,
-                             std::span<float> into)
+void Analyzer::Impl::readLaneImage(std::size_t index, std::size_t length, std::uint64_t from,
+                                   std::span<float> into)
 {
     const Lane& lane = *lanes.at(laneOrder[index]);
     // Another track's image holds the lane channel alone; this track's, its captured channels.
@@ -3163,8 +3168,8 @@ void Analyzer::readLaneImage(std::size_t index, std::size_t length, std::uint64_
     }
 }
 
-void Analyzer::readSum(const std::vector<SumPart>& parts, std::size_t length, std::size_t position,
-                       std::span<float> into)
+void Analyzer::Impl::readSum(const std::vector<SumPart>& parts, std::size_t length,
+                             std::size_t position, std::span<float> into)
 {
     std::ranges::fill(into, 0.0f);
     for (const SumPart& part : parts) {
@@ -3230,8 +3235,8 @@ void Analyzer::readSum(const std::vector<SumPart>& parts, std::size_t length, st
 // Lined up by Align in a window: through its alignment, as far as held (addAlignedPart, then
 // markUnheldMargins and addSumMargin's lined-up branch). Lined up or shifted in a sweep, or shifted
 // by Fix preview in a window: silent off the sweep or window, so none (here, and addSumMargin).
-void Analyzer::readSumBlock(const std::vector<SumPart>& parts, std::size_t length,
-                            std::int64_t position, std::span<float> into)
+void Analyzer::Impl::readSumBlock(const std::vector<SumPart>& parts, std::size_t length,
+                                  std::int64_t position, std::span<float> into)
 {
     const auto size = static_cast<std::int64_t>(into.size());
     const std::int64_t inFirst = std::clamp<std::int64_t>(-position, 0, size);
@@ -3276,10 +3281,10 @@ void Analyzer::readSumBlock(const std::vector<SumPart>& parts, std::size_t lengt
     pastEnds(position + inEnd, into.subspan(static_cast<std::size_t>(inEnd)));
 }
 
-bool Analyzer::updateSumStats(BlockStats& stats, SumRefresh& refresh,
-                              const std::vector<std::int64_t>& key, Kept& kept,
-                              const std::vector<SumPart>& parts, Reach reach, std::size_t length,
-                              std::size_t block, std::size_t shares)
+bool Analyzer::Impl::updateSumStats(BlockStats& stats, SumRefresh& refresh,
+                                    const std::vector<std::int64_t>& key, Kept& kept,
+                                    const std::vector<SumPart>& parts, Reach reach,
+                                    std::size_t length, std::size_t block, std::size_t shares)
 {
     const auto read = [&](std::size_t from, std::span<float> into) {
         readSum(parts, length, from, into);
@@ -3315,11 +3320,12 @@ bool Analyzer::updateSumStats(BlockStats& stats, SumRefresh& refresh,
     return refreshing;
 }
 
-void Analyzer::collectEnergies(std::span<const Positions> ranges, std::size_t length,
-                               std::size_t block, const std::vector<SumPart>& parts,
-                               const BlockStats& sumStats, std::vector<std::vector<double>>& tracks,
-                               std::vector<std::span<const double>>& spans,
-                               std::vector<double>& sums)
+void Analyzer::Impl::collectEnergies(std::span<const Positions> ranges, std::size_t length,
+                                     std::size_t block, const std::vector<SumPart>& parts,
+                                     const BlockStats& sumStats,
+                                     std::vector<std::vector<double>>& tracks,
+                                     std::vector<std::span<const double>>& spans,
+                                     std::vector<double>& sums)
 {
     tracks.resize(parts.size());
     for (std::vector<double>& energies : tracks) {
@@ -3402,9 +3408,9 @@ void Analyzer::collectEnergies(std::span<const Positions> ranges, std::size_t le
 // changes, spread over frames (see kSumRefreshSamples). The sums' levels per block are kept the
 // same way, so the summing gains, measured with the matches or at most every 100 ms of audio,
 // cost a pass over blocks. Matches are searched only when due (see kMatchRefreshSeconds).
-void Analyzer::appendComparison(FrameHeaderValues& header, const Crop& crop, std::uint64_t count,
-                                std::size_t columns, bool previewFix, std::size_t playhead,
-                                double sampleRate)
+void Analyzer::Impl::appendComparison(FrameHeaderValues& header, const Crop& crop,
+                                      std::uint64_t count, std::size_t columns, bool previewFix,
+                                      std::size_t playhead, double sampleRate)
 {
     // The visible part, in sweep positions, which the matches and gains measure; the sum lane is
     // drawn over the crop, its neighbours for reconstruction included, read round the sweep's wrap
@@ -3680,8 +3686,8 @@ void Analyzer::appendComparison(FrameHeaderValues& header, const Crop& crop, std
 }
 
 template <typename Read>
-bool Analyzer::addPartFrom(const Read& read, const SumPart& part, std::size_t position,
-                           std::uint64_t count, std::span<float> into)
+bool Analyzer::Impl::addPartFrom(const Read& read, const SumPart& part, std::size_t position,
+                                 std::uint64_t count, std::span<float> into)
 {
     const std::ptrdiff_t source = static_cast<std::ptrdiff_t>(position) + part.offset;
     const std::ptrdiff_t begin = std::max<std::ptrdiff_t>(0, -source);
@@ -3701,14 +3707,14 @@ bool Analyzer::addPartFrom(const Read& read, const SumPart& part, std::size_t po
     return held;
 }
 
-bool Analyzer::gainsDueByTime(std::uint64_t now, std::uint64_t interval) const
+bool Analyzer::Impl::gainsDueByTime(std::uint64_t now, std::uint64_t interval) const
 {
     // Frozen, the audio shown is held and does not change: gains measured there stay until the
     // view or the matches change.
     return !isFrozen && (now < comparisonCache.at || now - comparisonCache.at >= interval);
 }
 
-bool Analyzer::gainAudioReplaced() const
+bool Analyzer::Impl::gainAudioReplaced() const
 {
     // Resumed after the frames stopped for a while (a hidden page asks for none): a track's
     // capture may have moved past audio the gains need since they began.
@@ -3720,7 +3726,7 @@ bool Analyzer::gainAudioReplaced() const
     return false;
 }
 
-bool Analyzer::stepGainJob()
+bool Analyzer::Impl::stepGainJob()
 {
     if (gainAudioReplaced()) {
         gainJob.active = false; // Measured again once due, rather than from silence.
@@ -3827,7 +3833,7 @@ bool Analyzer::stepGainJob()
     return false;
 }
 
-bool Analyzer::stepSpreadWork(double liveRate)
+bool Analyzer::Impl::stepSpreadWork(double liveRate)
 {
     spreadStepped = true;
     bool ended = false;
@@ -3851,10 +3857,10 @@ bool Analyzer::stepSpreadWork(double liveRate)
 // [first, end) is reduced afresh. Matches are searched one at a time, over the newest part of the
 // visible part; the summing gains (over the visible part) and the readouts (over the whole
 // window) are measured at most every 100 ms of audio, the gains over frames.
-void Analyzer::renderCompare(FrameHeaderValues header, const Window& window, std::uint64_t start,
-                             std::uint64_t sampleCount, const Crop& crop, std::size_t factor,
-                             bool rolling, double sampleRate, const Commands& command,
-                             std::vector<std::byte>& frame)
+void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& window,
+                                   std::uint64_t start, std::uint64_t sampleCount, const Crop& crop,
+                                   std::size_t factor, bool rolling, double sampleRate,
+                                   const Commands& command, std::vector<std::byte>& frame)
 {
     // The visible part, in window positions, which the matches and gains measure; the lanes and
     // the sum are drawn over the crop, their neighbours for reconstruction included, which may lie
@@ -4270,6 +4276,82 @@ void Analyzer::renderCompare(FrameHeaderValues header, const Window& window, std
     applyReadouts(header);
 
     encodeFrame(header, frameData, frame);
+}
+
+Analyzer::Analyzer(Engine& engine, const InstanceRegistry& registry)
+    : impl(std::make_unique<Impl>(engine, registry))
+{}
+
+Analyzer::~Analyzer() = default;
+
+void Analyzer::setColumns(std::size_t columns)
+{
+    impl->setColumns(columns);
+}
+
+void Analyzer::setFrozen(bool frozen)
+{
+    impl->setFrozen(frozen);
+}
+
+void Analyzer::setPan(double seconds)
+{
+    impl->setPan(seconds);
+}
+
+void Analyzer::arm()
+{
+    impl->arm();
+}
+
+void Analyzer::setView(double start, double end)
+{
+    impl->setView(start, end);
+}
+
+void Analyzer::setShown(const std::vector<std::uint64_t>& ids)
+{
+    impl->setShown(ids);
+}
+
+void Analyzer::setPreviewFix(bool on)
+{
+    impl->setPreviewFix(on);
+}
+
+void Analyzer::redraw()
+{
+    impl->redraw();
+}
+
+void Analyzer::setClock(Clock clock)
+{
+    impl->setClock(std::move(clock));
+}
+
+bool Analyzer::produce(std::vector<std::byte>& frame)
+{
+    return impl->produce(frame);
+}
+
+void Analyzer::advance()
+{
+    impl->advance();
+}
+
+LaneSet Analyzer::laneSet() const
+{
+    return impl->laneSet();
+}
+
+TrackList Analyzer::trackList() const
+{
+    return impl->trackList();
+}
+
+const AnalysisWork& Analyzer::work() const
+{
+    return impl->work();
 }
 
 } // namespace orizon::engine
