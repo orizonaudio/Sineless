@@ -253,10 +253,6 @@ bool Lanes::place(const Settings& settings, protocol::BeatSpan span, bool settin
 // position.
 std::uint64_t Lanes::laneSweepEdge(Lane& lane, const Lane& own)
 {
-    constexpr double kOffsetToleranceSeconds = 0.001;
-    // Placements, each as audio arrives and for each frame: about 0.6 s with 512-sample blocks at
-    // 48 kHz, longer with longer blocks.
-    constexpr int kOffsetPersistence = 100;
     const std::uint64_t newest = lane.engine->captureRing().endIndex();
     const double rate = lane.engine->sampleRate();
     const MusicalStamp ownLatest = own.engine->timeline().latest();
@@ -267,8 +263,8 @@ std::uint64_t Lanes::laneSweepEdge(Lane& lane, const Lane& own)
     // with a host position: before that, each timeline runs on from where it started, so
     // positions do not say which audio was played together. After it, also while stopped, every
     // clock runs on from the same last position (AD-15).
-    if (pacing.stalled() || !ownLatest.anchored || !laneLatest.anchored) {
-        lane.indexOffset.reset();
+    if (pacing.stalled() || !LaneMapping::known(ownLatest, laneLatest)) {
+        lane.mapping.forget();
         return newest;
     }
     // At any rates (a track in an oversampled FX chain runs at a multiple of the others'): this
@@ -276,16 +272,8 @@ std::uint64_t Lanes::laneSweepEdge(Lane& lane, const Lane& own)
     // which is in the lane's samples, is added.
     const double ownRate = own.engine->sampleRate();
     const double scale = rate / ownRate;
-    const std::int64_t measured =
-        static_cast<std::int64_t>(laneLatest.sampleIndex) -
-        std::llround(Timeline::sampleIndexAt(ownLatest, laneLatest.quarterNotes, ownRate) * scale);
-    if (!lane.indexOffset ||
-        std::llabs(measured - *lane.indexOffset) <= std::llround(kOffsetToleranceSeconds * rate) ||
-        ++lane.offsetDisagreements > kOffsetPersistence) {
-        lane.indexOffset = measured;
-        lane.offsetDisagreements = 0;
-    }
-    const auto mapped = std::llround(static_cast<double>(own.end) * scale) + *lane.indexOffset;
+    const std::int64_t mapped =
+        lane.mapping.sweepIndex(ownLatest, laneLatest, ownRate, rate, own.end);
     // A lane whose audio has not arrived as far as this track's playhead (its blocks come later)
     // stops at its newest sample; the delay rises to cover it, and stays where the lane needs it,
     // so the lanes stay together. Not for a track whose blocks stopped (suspended or bypassed): it
