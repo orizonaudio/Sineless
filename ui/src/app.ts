@@ -52,8 +52,6 @@ import {
   screenLaneOf,
   screenLanes,
   traceInScreenLane,
-  traceLanes,
-  type Lane,
 } from "./render/trace-geometry.ts";
 import {
   TraceMemoryError,
@@ -145,6 +143,7 @@ import {
   zoomTo,
   type ViewWindow,
 } from "./view/zoom.ts";
+import { shownOf, type Asked, type Shown } from "./view/shown.ts";
 import {
   clampPan,
   markerLane,
@@ -339,7 +338,9 @@ export class OscilloscopeApp {
   private nativeGraphicsLost = false;
   private traceStyle: TraceStyle | undefined;
   private readonly loop: RenderLoop;
-  private lastFrame: Frame | undefined;
+  // What the frame on screen says (shown.ts): worked out again whenever the frame, the lane sets
+  // or a setting changes, before anything reads it.
+  private shown: Shown;
   // The span in seconds the time labels were last placed for.
   private labelledSpan = 0;
   // The trigger point the time labels were last placed for.
@@ -441,6 +442,7 @@ export class OscilloscopeApp {
     this.backend = backend;
     this.store = store;
     this.debug = debug;
+    this.shown = shownOf(undefined, this.laneSets, this.asked());
     // Sizes the stylesheet shares with the engine: the minimum width, and the frame around the
     // screen, which the macOS editor draws its native traces inside.
     for (const [name, pixels] of [
@@ -469,14 +471,8 @@ export class OscilloscopeApp {
     const style: TraceStyle = {
       colors: resolveColors,
       laneColors: () =>
-        this.laneSets
-          .lanesOf(this.lastFrame)
-          .map((lane) => rgba(cssColour(lane.colour))),
-      ownLane: () =>
-        Math.max(
-          0,
-          this.laneSets.lanesOf(this.lastFrame).findIndex((lane) => lane.own),
-        ),
+        this.shown.lanes.map((lane) => rgba(cssColour(lane.colour))),
+      ownLane: () => this.shown.ownLane,
       differenceColors: () => ({
         gained: rgba(token("--sl-gained")),
         lost: rgba(token("--sl-lost")),
@@ -553,6 +549,7 @@ export class OscilloscopeApp {
     this.listenToScreen();
     this.listenToBackend();
     store.subscribe((name, value) => {
+      this.reshow();
       this.showSetting(name, value);
       this.queueTraceView();
     });
@@ -609,13 +606,21 @@ export class OscilloscopeApp {
     return viewOrder.filter((name) => names.includes(name));
   }
 
-  // The views the engine draws: those in the latest frame (a mono track's L alone, whatever was
-  // asked for), or those asked for until a frame says.
-  private drawnViews(): ViewName[] {
-    const views = this.lastFrame?.views;
-    return views !== undefined && views.size > 0
-      ? viewOrder.filter((name) => views.has(ChannelView[name]))
-      : this.shownViews();
+  // The settings that stand in where a frame says nothing, and the layout (shown.ts).
+  private asked(): Asked {
+    return {
+      channelViews: this.shownViews(),
+      triggerSource: this.store.get("triggerSource") as ViewName,
+      timeBase: this.timeBaseName(),
+      triggerSpan: this.store.number("triggerSpan"),
+      freeSpan: this.store.number("freeSpan"),
+      triggerPosition: this.store.number("triggerPosition"),
+      viewLayout: this.layout(),
+    };
+  }
+
+  private reshow(frame = this.shown.frame): void {
+    this.shown = shownOf(frame, this.laneSets, this.asked(), this.shown);
   }
 
   private request(name: SettingName, value: SettingValue): void {
@@ -900,7 +905,7 @@ export class OscilloscopeApp {
     });
 
     element("freeze").addEventListener("click", () => {
-      const frozen = this.lastFrame?.frozen !== true;
+      const frozen = !this.shown.frozen;
       this.panSeconds = 0;
       this.backend.freeze(frozen);
     });
@@ -990,27 +995,16 @@ export class OscilloscopeApp {
     element(button).setAttribute("aria-expanded", "false");
   }
 
-  // The channel the Meter, snapping and the overlaid hover read (DESIGN.md 1.2.1), as the frame on
-  // screen names it, whatever the settings now say until the next frame comes: in Single only, once
-  // a Single frame has come. Multi reads this track's lane channel, chosen in the Views popover, and
-  // its frames carry a lane set, a frame with no tempo included.
-  private readChannel(): ViewName | undefined {
-    const frame = this.lastFrame;
-    return frame === undefined || frame.laneSet !== 0
-      ? undefined
-      : viewOrder[readoutView(frame)];
-  }
-
   // The Views popover's Measure row: lights the channel read and offers only the views drawn (L
   // alone on a mono track, as the Source row), nothing before a Single frame says what is read.
   private updateReadoutChoices(): void {
-    const read = this.readChannel();
+    const read = this.shown.readChannel;
     const offered: readonly ViewName[] =
       read === undefined
         ? []
         : this.inputChannels < 2
           ? ["left"]
-          : this.drawnViews();
+          : this.shown.views;
     // Touched only when what it shows changes: it is asked on every frame.
     const shown = `${read ?? ""} ${offered.join(" ")}`;
     if (shown !== this.readoutShown) {
@@ -1027,8 +1021,8 @@ export class OscilloscopeApp {
   // track's one, whatever was asked for), then the channel read, "—" until a Single frame says:
   // "2/4·L", at one width whatever it says. Its name for screen readers says the same in words.
   private updateViewSummary(): void {
-    const drawn = this.drawnViews();
-    const read = this.readChannel();
+    const drawn = this.shown.views;
+    const read = this.shown.readChannel;
     const text = `${String(drawn.length)} of ${String(viewOrder.length)} channels, measures ${
       read === undefined ? "—" : viewNames[ChannelView[read]]
     }`;
@@ -1319,40 +1313,6 @@ export class OscilloscopeApp {
     this.queueTraceView();
   }
 
-  // The traces the latest frame draws, which the lanes are laid out for: its lanes, its views, or,
-  // with neither, the lanes an empty frame takes.
-  private traceCount(): number {
-    const lanes = this.lastFrame?.lanes.length ?? 0;
-    const views = this.lastFrame?.views.size ?? 0;
-    return lanes > 0
-      ? lanes
-      : views > 0
-        ? Math.max(1, this.drawnViews().length)
-        : this.emptyFrameLanes();
-  }
-
-  // Whether the latest frame is a Compare frame, whose lane has a place of its own (FR-15.1).
-  private compared(): boolean {
-    return this.lastFrame?.comparison !== undefined;
-  }
-
-  // The lanes on the screen (screenLanes), which the grid, level labels and level cursors follow.
-  private screenLaneList(): Lane[] {
-    return screenLanes(this.traceCount(), this.layout(), this.compared());
-  }
-
-  private laneCount(): number {
-    return this.screenLaneList().length;
-  }
-
-  // The lanes for a frame that carries no views and no lanes (No tempo, before the first frame):
-  // one per view shown when stacked. The editor's native grid lays such a frame out the same way.
-  private emptyFrameLanes(): number {
-    return this.layout() === ViewLayout.stacked
-      ? Math.max(1, this.shownViews().length)
-      : 1;
-  }
-
   // Multi shows lanes of the tracks ticked, with or without Compare.
   private multiMode(): boolean {
     return this.store.get("displayMode") !== "single";
@@ -1428,8 +1388,8 @@ export class OscilloscopeApp {
   // level label. Labels Off hides them, except with Compare on, whose controls they hold.
   private placeLaneLabels(): void {
     const container = element("lane-labels");
-    const frame = this.lastFrame;
-    const styles = this.laneSets.labelsOf(frame);
+    const frame = this.shown.frame;
+    const styles = this.shown.labels;
     const height = this.screen.clientHeight;
     const comparing = frame?.comparison !== undefined;
     const shown = this.labelsShown();
@@ -1665,7 +1625,7 @@ export class OscilloscopeApp {
 
   // The musical grid of the last synced frame, when in Beats mode.
   private musicalLayout(): ReturnType<typeof musicalGrid> | undefined {
-    const frame = this.lastFrame;
+    const frame = this.shown.frame;
     if (!this.beatsMode() || frame?.synced !== true || frame.noTempo) {
       return undefined;
     }
@@ -1698,7 +1658,7 @@ export class OscilloscopeApp {
       const grid = this.gridChoice();
       drawGrid(
         this.gridCanvas,
-        this.laneCount(),
+        this.shown.screenLanes.length,
         { grid: token("--sl-grid"), axis: token("--sl-grid-strong") },
         {
           type: grid.type,
@@ -1708,7 +1668,7 @@ export class OscilloscopeApp {
         },
       );
     }
-    this.drawnLaneCount = this.laneCount();
+    this.drawnLaneCount = this.shown.screenLanes.length;
     this.placeLabels();
     this.placeLaneLabels();
     this.placeTriggerMarker(); // It sits in a lane: lanes may have changed.
@@ -1727,30 +1687,10 @@ export class OscilloscopeApp {
     }
   }
 
-  // The time the whole screen width shows in Trigger or Free, as the engine says: the span, or
-  // what is kept of it when limited. The time base's span setting until such a frame comes.
-  private secondsSpan(): number {
-    const frame = this.lastFrame;
-    return frame !== undefined && !frame.synced && frame.spanSeconds > 0
-      ? frame.spanSeconds
-      : this.store.number(
-          this.store.get("timeBase") === "free" ? "freeSpan" : "triggerSpan",
-        );
-  }
-
-  // Where time zero sits across the span, as the engine placed it: the trigger point. The
-  // Position setting until a frame comes; NaN while running free or in Beats.
-  private triggerPoint(): number {
-    const frame = this.lastFrame;
-    return frame === undefined
-      ? this.store.number("triggerPosition")
-      : (frame.triggerPosition ?? Number.NaN);
-  }
-
   // Whether the trigger point moved since the labels were placed: by more than float rounding,
   // which would otherwise place them again on every frame.
   private triggerPointMoved(): boolean {
-    const zero = this.triggerPoint();
+    const zero = this.shown.triggerPoint;
     return (
       Number.isNaN(zero) !== Number.isNaN(this.labelledZero) ||
       Math.abs(zero - this.labelledZero) > 1e-6
@@ -1782,11 +1722,11 @@ export class OscilloscopeApp {
     const container = element("labels");
     const height = this.screen.clientHeight;
     const width = this.screen.clientWidth;
-    const span = this.secondsSpan();
-    const zero = this.triggerPoint();
+    const span = this.shown.spanSeconds;
+    const zero = this.shown.triggerPoint;
     this.labelledSpan = span;
     this.labelledZero = zero;
-    const free = this.freeRunning();
+    const free = this.shown.freeRunning;
     const grid = this.gridChoice();
     // None places no label; the trigger line below stays in every type.
     const labelled = drawsLabels(grid.type);
@@ -1794,7 +1734,7 @@ export class OscilloscopeApp {
     for (const label of labelled
       ? amplitudeLabels(
           this.store.number("verticalScale"),
-          this.laneCount(),
+          this.shown.screenLanes.length,
           height,
           grid.level,
         )
@@ -1808,7 +1748,7 @@ export class OscilloscopeApp {
       levels.push(node);
     }
     // Beats without the host's tempo: no positions to label.
-    const untimed = this.beatsMode() && this.lastFrame?.noTempo === true;
+    const untimed = this.beatsMode() && this.shown.noTempo;
     const times: HTMLElement[] = [];
     for (const label of labelled
       ? (this.musicalLayout()?.labels ??
@@ -1845,22 +1785,14 @@ export class OscilloscopeApp {
   // In the multi-track view the own track triggers, so the marker sits in its lane.
   private markerGeometry(): { center: number; halfHeight: number } {
     // The lane of the view the trigger reads, which a Single frame always draws.
-    const shown = this.drawnViews();
-    const source = this.triggerView();
-    const ownLane = Math.max(
-      0,
-      this.laneSets.lanesOf(this.lastFrame).findIndex((style) => style.own),
-    );
     const index = markerLane(
       this.layout(),
-      (this.lastFrame?.lanes.length ?? 0) > 0,
-      ownLane,
-      shown,
-      source,
+      this.shown.laned,
+      this.shown.ownLane,
+      this.shown.views,
+      this.shown.triggerView,
     );
-    const lane = traceLanes(this.traceCount(), this.layout(), this.compared())[
-      index
-    ] ?? {
+    const lane = this.shown.traceLanes[index] ?? {
       center: 0,
       halfHeight: 1,
     };
@@ -1871,15 +1803,10 @@ export class OscilloscopeApp {
     };
   }
 
-  // Whether the trace runs free, as the engine decided for the latest frame.
-  private freeRunning(): boolean {
-    return this.lastFrame?.freeRunning === true;
-  }
-
   private placeTriggerMarker(): void {
     const marker = element("trigger-marker");
-    this.markerView = this.triggerView();
-    const hidden = this.freeRunning() || this.beatsMode();
+    this.markerView = this.shown.triggerView;
+    const hidden = this.shown.freeRunning || this.beatsMode();
     marker.hidden = hidden;
     if (hidden) {
       return;
@@ -1889,41 +1816,29 @@ export class OscilloscopeApp {
       this.store.number("triggerLevel") /
       fullScale(this.store.number("verticalScale"));
     marker.style.top = `${String(center - Math.max(-1, Math.min(1, level)) * halfHeight)}px`;
-    const ownStyle = this.laneSets
-      .lanesOf(this.lastFrame)
-      .find((style) => style.own);
+    const ownStyle = this.shown.ownStyle;
     marker.style.setProperty(
       "--marker",
       ownStyle !== undefined
         ? cssColour(ownStyle.colour)
-        : `var(${viewColorTokens[this.triggerView()]})`,
+        : `var(${viewColorTokens[this.shown.triggerView]})`,
     );
-  }
-
-  // The view the trigger reads (DESIGN.md 1.2.1): the one a Single frame names, the trigger source
-  // when drawn, else the first view drawn; before any Single frame (none yet, or a Multi or
-  // Compare one not replaced yet), the setting.
-  private triggerView(): ViewName {
-    const frame = this.lastFrame;
-    return frame !== undefined && frame.laneSet === 0
-      ? viewOrder[frame.triggerView]
-      : (this.store.get("triggerSource") as ViewName);
   }
 
   // The Source row lights the view the trigger reads and offers only views drawn: on a mono
   // track L alone, also while the latest frame draws none (no tempo yet), as Single's Channels list does.
   private updateSourceChoices(): void {
     const drawn: readonly ViewName[] =
-      this.inputChannels < 2 ? ["left"] : this.drawnViews();
+      this.inputChannels < 2 ? ["left"] : this.shown.views;
     // Touched only when what it shows changes: it is asked on every frame.
-    const shown = `${this.triggerView()} ${drawn.join(" ")}`;
+    const shown = `${this.shown.triggerView} ${drawn.join(" ")}`;
     if (shown !== this.sourceShown) {
       this.sourceShown = shown;
-      this.sourceChoices?.show(this.triggerView());
+      this.sourceChoices?.show(this.shown.triggerView);
       this.sourceChoices?.enable((value) => drawn.includes(value as ViewName));
     }
     // A frame naming another view moves the marker to its lane and colour.
-    if (this.triggerView() !== this.markerView) {
+    if (this.shown.triggerView !== this.markerView) {
       this.placeTriggerMarker();
     }
   }
@@ -1948,7 +1863,7 @@ export class OscilloscopeApp {
   // lanes changes, so that a drag in progress keeps its element.
   private placeLevelCursors(): void {
     const container = element("level-cursor-lines");
-    const laneList = this.screenLaneList();
+    const laneList = this.shown.screenLanes;
     const wanted = this.levelCursors === undefined ? 0 : laneList.length * 2;
     if (container.children.length !== wanted) {
       const lines: HTMLElement[] = [];
@@ -1988,15 +1903,12 @@ export class OscilloscopeApp {
   // The trace cursors snap to in the screen lane `lane` (screenLanes): the lane's own trace, or in
   // a lane traces share (overlaid), the readout channel when shown, or the first view shown.
   private snapValues(lane?: number): Float32Array | undefined {
-    const frame = this.lastFrame;
+    const frame = this.shown.frame;
     if (frame === undefined) {
       return undefined;
     }
     if (frame.lanes.length > 0) {
-      const own = Math.max(
-        0,
-        this.laneSets.lanesOf(frame).findIndex((style) => style.own),
-      );
+      const own = this.shown.ownLane;
       // The lane's own trace, or in the lane the tracks share, this track's (traceInScreenLane).
       return frame.lanes[
         lane === undefined
@@ -2023,16 +1935,13 @@ export class OscilloscopeApp {
     let traces: HoverTrace[];
     let overlaid = 0;
     if (frame.lanes.length > 0) {
-      const styles = this.laneSets.lanesOf(frame);
+      const styles = this.shown.lanes;
       traces = frame.lanes.map((values, index) => ({
         name: styles[index]?.name ?? `Track ${String(index + 1)}`,
         instance: styles[index]?.instance ?? 0,
         values,
       }));
-      overlaid = Math.max(
-        0,
-        styles.findIndex((style) => style.own),
-      );
+      overlaid = this.shown.ownLane;
     } else {
       const source = readoutView(frame);
       traces = [];
@@ -2060,8 +1969,8 @@ export class OscilloscopeApp {
   // whose set has not arrived, which the editor could not find either). Redraws the traces and
   // tells the editor when it changes, live or frozen.
   private updateHighlight(): void {
-    const frame = this.lastFrame;
-    const labels = this.laneSets.labelsOf(frame);
+    const frame = this.shown.frame;
+    const labels = this.shown.labels;
     const id =
       this.labelUnderPointer ??
       (this.readoutTrace === undefined
@@ -2090,9 +1999,9 @@ export class OscilloscopeApp {
 
   // The highlighted trace's index in the last frame, as the page's renderer takes it.
   private highlightIndex(): { highlight?: number } {
-    const index = this.laneSets
-      .labelsOf(this.lastFrame)
-      .findIndex((label) => label.id === this.highlight);
+    const index = this.shown.labels.findIndex(
+      (label) => label.id === this.highlight,
+    );
     return this.highlight === undefined || index < 0
       ? {}
       : { highlight: index };
@@ -2119,7 +2028,7 @@ export class OscilloscopeApp {
     const node = element("hover-readout");
     const line = element("hover-line");
     const band = element("hover-cycle");
-    const frame = this.lastFrame;
+    const frame = this.shown.frame;
     const readout =
       this.store.get("hoverReadout") === "on" &&
       this.hover !== undefined &&
@@ -2197,11 +2106,8 @@ export class OscilloscopeApp {
 
   private updateCursorReadout(): void {
     const readout = element("cursor-readout");
-    const frame = this.lastFrame;
-    const spanSamples =
-      frame === undefined
-        ? 0
-        : frame.visibleSamples / (frame.viewEnd - frame.viewStart);
+    const frame = this.shown.frame;
+    const spanSamples = this.shown.samplesSpan;
     // A titled section for the Meter, on top as its button comes first, then one per kind of
     // cursor, its rows a label and a value, as a popover's.
     const sections: { title: string; rows: ReadoutRow[] }[] = [];
@@ -2335,7 +2241,7 @@ export class OscilloscopeApp {
       line.addEventListener("pointerdown", (event) => {
         event.stopPropagation();
         followDrag(line, event, (moveEvent) => {
-          const frame = this.lastFrame;
+          const frame = this.shown.frame;
           if (this.timeCursors === undefined) {
             return;
           }
@@ -2344,9 +2250,9 @@ export class OscilloscopeApp {
           // lane's; overlaid, the readout channel, or in Compare's own lane, Compare's.
           const values = this.snapValues(
             screenLaneAt(
-              this.traceCount(),
+              this.shown.traceCount,
               this.layout(),
-              this.compared(),
+              this.shown.compared,
               point.y,
             ),
           );
@@ -2389,7 +2295,7 @@ export class OscilloscopeApp {
       const laneIndex = Number(line.dataset["lane"]);
       const key = line.dataset["key"] === "first" ? "first" : "second";
       followDrag(line, event, (moveEvent) => {
-        const lane = this.screenLaneList()[laneIndex];
+        const lane = this.shown.screenLanes[laneIndex];
         if (this.levelCursors === undefined || lane === undefined) {
           return;
         }
@@ -2532,13 +2438,11 @@ export class OscilloscopeApp {
 
   // The narrowest view of the span the last frame showed, which the engine reports in samples.
   private minimumViewWidth(): number {
-    const frame = this.lastFrame;
+    const frame = this.shown.frame;
     if (frame === undefined || frame.viewEnd <= frame.viewStart) {
       return minimumWidth(0);
     }
-    return minimumWidth(
-      frame.visibleSamples / (frame.viewEnd - frame.viewStart),
-    );
+    return minimumWidth(this.shown.samplesSpan);
   }
 
   // A horizontal swipe of `screenWidths`: pans the zoomed view, or, frozen and not zoomed, pans
@@ -2546,12 +2450,12 @@ export class OscilloscopeApp {
   private swipe(screenWidths: number): void {
     if (isZoomed(this.view)) {
       this.setView(panBy(this.view, screenWidths));
-    } else if (this.lastFrame?.frozen === true && !this.lastFrame.synced) {
+    } else if (this.shown.frozen && !this.shown.synced) {
       // No further back than the engine says this frozen view reaches.
-      const span = this.secondsSpan();
+      const span = this.shown.spanSeconds;
       this.panSeconds = clampPan(
         this.panSeconds - screenWidths * span,
-        this.lastFrame.panReach,
+        this.shown.panReach,
       );
       this.backend.pan(this.panSeconds);
     }
@@ -2564,8 +2468,8 @@ export class OscilloscopeApp {
     this.backend.setView(view.start, view.end);
     this.drawScreen();
     this.loop.invalidate();
-    if (this.lastFrame !== undefined) {
-      this.showSweep(this.lastFrame);
+    if (this.shown.frame !== undefined) {
+      this.showSweep(this.shown.frame);
     }
     this.placeCursors();
     this.updateStatus();
@@ -2613,7 +2517,7 @@ export class OscilloscopeApp {
       dim: this.waiting,
       highlight: this.highlightNamed(),
       lineWidth: style?.lineWidthPixels ?? 1,
-      emptyFrameLanes: this.emptyFrameLanes(),
+      emptyFrameLanes: this.shown.emptyLanes,
       viewColours: viewOrder.map(
         (name) => views.get(ChannelView[name]) ?? white,
       ),
@@ -2652,15 +2556,15 @@ export class OscilloscopeApp {
 
   private listenToBackend(): void {
     this.backend.on("frame", (frame) => {
-      const wasFree = this.freeRunning();
-      const hadTempo = this.lastFrame?.noTempo !== true;
-      this.lastFrame = frame;
+      const wasFree = this.shown.freeRunning;
+      const hadTempo = !this.shown.noTempo;
+      this.reshow(frame);
       // The host's tempo arriving, or not yet: the grid and labels follow.
       if (frame.noTempo === hadTempo) {
         this.drawScreen();
       }
       // A limited span labels the axis anew; a change below what the labels show does not.
-      const span = this.secondsSpan();
+      const span = this.shown.spanSeconds;
       if (
         frame.freeRunning !== wasFree ||
         Math.abs(span - this.labelledSpan) > 1e-3 * this.labelledSpan ||
@@ -2699,14 +2603,11 @@ export class OscilloscopeApp {
       this.updateReadoutChoices();
       this.updateSourceChoices();
       // Which views a Single frame draws, as bits: as many of other views changes their labels.
-      let viewsDrawn = 0;
-      for (const view of frame.views.keys()) {
-        viewsDrawn |= 1 << view;
-      }
+      const viewsDrawn = this.shown.viewsMask;
       // A track joined or left, or the views drawn changed (a track turned mono): lanes, grid
       // and labels change with it. A new lane set (a track checked, a renamed track) changes the
       // labels.
-      if (this.laneCount() !== this.drawnLaneCount) {
+      if (this.shown.screenLanes.length !== this.drawnLaneCount) {
         this.drawScreen();
         this.placeCursors();
       } else if (
@@ -2728,6 +2629,7 @@ export class OscilloscopeApp {
     this.backend.on("tracks", (message) => {
       this.tracks = message.tracks;
       this.laneSets.setTracks(message.tracks);
+      this.reshow();
       this.updateTrackList();
       this.updateGroupSummary();
       this.drawScreen();
@@ -2736,6 +2638,7 @@ export class OscilloscopeApp {
     });
     this.backend.on("lanes", (message) => {
       this.laneSets.describe(message.laneSet, message.lanes);
+      this.reshow();
       this.drawScreen();
       this.loop.invalidate();
       this.queueTraceView();
@@ -2811,7 +2714,7 @@ export class OscilloscopeApp {
     const sinceFrame = (now - this.lastFrameTime) / 1000;
     const mode = this.store.get("triggerMode") as string;
     const chips = statusChips(
-      this.lastFrame,
+      this.shown.frame,
       mode,
       sinceFrame,
       this.panSeconds,
@@ -2830,7 +2733,7 @@ export class OscilloscopeApp {
       this.shownChips = shown;
       this.showChips(chips);
     }
-    const frame = this.lastFrame;
+    const frame = this.shown.frame;
     if (frame !== undefined) {
       // Taken on the readout schedule whether or not the Meter shows, so it shows the levels at
       // once; the engine measures its other rows from the frame after it is switched on.
