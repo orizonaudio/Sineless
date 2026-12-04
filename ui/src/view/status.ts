@@ -38,7 +38,11 @@ export function shownChipCount(
   return shown;
 }
 
-// Normal and Single show "Waiting" once no frame has arrived for this long.
+// Normal and Single show "Waiting" once no frame has arrived for this long. Longer than the time
+// between frames while they are made, with room: where the editor draws the traces itself (macOS,
+// AD-30) it hands the page a frame once a readout interval (readoutIntervalSeconds, 0.1 s), so the
+// page may go that long and one refresh of the slowest display link (20 ms at 50 Hz) between
+// frames, which leaves about 130 ms for the frame's way through the host's main thread.
 export const waitingAfterSeconds = 0.25;
 
 // Whether lane `index` of `frame` shows samples that are not finite (NaN or infinite).

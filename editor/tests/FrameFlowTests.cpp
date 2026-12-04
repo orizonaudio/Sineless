@@ -1,8 +1,16 @@
 #include "editor/FrameFlow.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <deque>
+#include <functional>
 #include <gtest/gtest.h>
+#include <limits>
+#include <numbers>
+#include <string>
 #include <vector>
 
 namespace orizon::editor {
@@ -53,7 +61,73 @@ protected:
         runFree();
         writeSamples(48000);
         analyzer.setColumns(200);
+        // Time is the test's: a native editor's page is given frames by it.
+        flow.measureDisplayFrames({}, [this] { return now; });
     }
+
+    // A sine at 441 Hz, continuous from call to call, with the host's clock playing at 120 BPM.
+    void playSine(int count, bool silent = false)
+    {
+        std::vector<float> samples(static_cast<std::size_t>(count), 0.0f);
+        if (!silent) {
+            for (int index = 0; index < count; ++index) {
+                const auto at = static_cast<double>(played + static_cast<std::uint64_t>(index));
+                samples[static_cast<std::size_t>(index)] = static_cast<float>(
+                    0.5 * std::sin(2.0 * std::numbers::pi * 441.0 * at / 48000.0));
+            }
+        }
+        std::array<const float*, 2> channels{samples.data(), samples.data()};
+        engine.captureRing().write(channels.data(), 2, count);
+        engine.timeline().advance({.playing = true,
+                                   .positionValid = true,
+                                   .quarterNotes = static_cast<double>(played) / 24000.0,
+                                   .tempoValid = true,
+                                   .tempo = 120.0},
+                                  count, 48000.0);
+        played += static_cast<std::uint64_t>(count);
+    }
+
+    // What one refresh of a native editor did.
+    struct Refreshed
+    {
+        bool drawn = false; // The display took a new frame.
+        bool given = false; // The page was given one.
+    };
+
+    // One display refresh of a native editor at `rate` refreshes a second: the audio that arrived,
+    // the display's request, the worker's step, the display taking its frame and the host's main
+    // thread delivering the page's, whose page asks again at once, as it does after each frame.
+    Refreshed refresh(double rate = 60.0, bool silent = false)
+    {
+        playSine(static_cast<int>(std::lround(48000.0 / rate)), silent);
+        now += static_cast<std::uint64_t>(std::llround(1e9 / rate));
+        flow.requestForDisplay();
+        flow.step();
+        Refreshed out;
+        out.drawn = flow.takeDisplayFrame(shown);
+        const int before = delivered;
+        dispatcher.runAll();
+        out.given = delivered > before;
+        if (out.given) {
+            givenAt.push_back(now);
+            flow.grantCredit();
+        }
+        return out;
+    }
+
+    // Refreshes until the page has just been given a frame, so that its next is not yet due.
+    void untilGiven()
+    {
+        for (int tries = 0; tries < 120; ++tries) {
+            if (refresh().given) {
+                return;
+            }
+        }
+        FAIL() << "the page was given no frame in two seconds";
+    }
+
+    static constexpr auto kReadoutNanos =
+        static_cast<std::uint64_t>(protocol::kReadoutIntervalSeconds * 1e9);
 
     void writeSamples(int count, float level = 0.25f)
     {
@@ -65,6 +139,10 @@ protected:
     engine::Engine engine;
     engine::Analyzer analyzer{engine};
     ManualDispatcher dispatcher;
+    std::uint64_t now = 1'000'000'000;  // The flow's clock, in nanoseconds.
+    std::uint64_t played = 0;           // Samples of playSine so far.
+    std::vector<std::byte> shown;       // The frame the display last took.
+    std::vector<std::uint64_t> givenAt; // When refresh() saw the page given a frame.
     int delivered = 0;
     std::uint8_t lastFlags = 0;
     std::vector<std::byte> lastDelivered;
@@ -252,6 +330,8 @@ TEST_F(FrameFlowTest, AnswersEachOfThePagesFetchesWithOneCopy)
         ASSERT_TRUE(dispatcher.queue.empty()) << "refresh " << refresh;
     }
     EXPECT_EQ(delivered, 1);
+    // The page's next copy is due a readout interval after its last (the frames here are alike).
+    now += kReadoutNanos;
     flow.grantCredit();
     drawFrame();
     dispatcher.runAll();
@@ -438,6 +518,270 @@ TEST_F(FrameFlowTest, MakesFramesForThePageAgainOnceNativeDrawingStops)
     flow.step();
     dispatcher.runAll();
     EXPECT_EQ(delivered, 1);
+}
+
+// ----- The page's copies in native mode (AD-30) -----
+
+// A time base, a trigger mode and a display's rate.
+struct Pace
+{
+    protocol::TimeBase timeBase = protocol::TimeBase::kFree;
+    protocol::TriggerMode triggerMode = protocol::TriggerMode::kAuto;
+    double rate = 60.0;
+};
+
+// Every time base, in Trigger with every trigger mode, at the slowest and the fastest display link
+// (QS-14) and the common one.
+std::vector<Pace> paces()
+{
+    std::vector<Pace> out;
+    for (std::size_t base = 0; base < protocol::kTimeBaseCount; ++base) {
+        const auto timeBase = static_cast<protocol::TimeBase>(base);
+        const std::size_t modes =
+            timeBase == protocol::TimeBase::kTrigger ? protocol::kTriggerModeCount : 1;
+        for (std::size_t mode = 0; mode < modes; ++mode) {
+            for (const double rate : {50.0, 60.0, 240.0}) {
+                out.push_back({.timeBase = timeBase,
+                               .triggerMode = static_cast<protocol::TriggerMode>(mode),
+                               .rate = rate});
+            }
+        }
+    }
+    return out;
+}
+
+std::string paceName(const ::testing::TestParamInfo<Pace>& info)
+{
+    std::string name(protocol::kTimeBaseNames.at(static_cast<std::size_t>(info.param.timeBase)));
+    if (info.param.timeBase == protocol::TimeBase::kTrigger) {
+        name += '_';
+        name += protocol::kTriggerModeNames.at(static_cast<std::size_t>(info.param.triggerMode));
+    }
+    return name + "_at" + std::to_string(static_cast<int>(info.param.rate)) + "Hz";
+}
+
+class FrameFlowPageCopies : public FrameFlowTest, public ::testing::WithParamInterface<Pace>
+{
+};
+
+// The display takes every frame; the page, which draws none of them, is given a copy as its
+// readouts need one, not one per refresh: at most two in any readout interval (one for the
+// interval, one when the readouts' values change within it). And it is never left behind: when
+// the frame on screen is newer than the page's, the page was given one less than a readout
+// interval ago, whether frames keep coming or have stopped (Single, after its capture).
+TEST_P(FrameFlowPageCopies, AreGivenAsThePageNeedsThemWhileTheDisplayTakesEveryFrame)
+{
+    const Pace& pace = GetParam();
+    engine.settings().set(protocol::SettingId::kTimeBase, static_cast<double>(pace.timeBase));
+    engine.settings().set(protocol::SettingId::kTriggerMode, static_cast<double>(pace.triggerMode));
+    flow.setNative(true);
+    flow.grantCredit();
+    // The first second fills what a triggered frame needs; the next two are counted.
+    const int warmUp = static_cast<int>(pace.rate);
+    const int refreshes = static_cast<int>(3.0 * pace.rate);
+    int drawn = 0;
+    for (int index = 0; index < refreshes; ++index) {
+        const bool took = refresh(pace.rate).drawn;
+        drawn += took && index >= warmUp ? 1 : 0;
+        if (!givenAt.empty() && shown != lastDelivered) {
+            ASSERT_LT(now - givenAt.back(), kReadoutNanos)
+                << "refresh " << index << ": the page is behind the screen and overdue";
+        }
+    }
+    // Single draws its one capture and stops; every other mode draws on.
+    const bool goesOn = pace.triggerMode != protocol::TriggerMode::kSingle;
+    if (goesOn) {
+        EXPECT_GE(drawn, (refreshes - warmUp) * 9 / 10) << "the display takes a frame each refresh";
+    }
+    ASSERT_GE(givenAt.size(), goesOn ? 3U : 1U);
+    for (std::size_t index = 2; index < givenAt.size(); ++index) {
+        ASSERT_GE(givenAt[index] - givenAt[index - 2], kReadoutNanos)
+            << "three copies within a readout interval, ending at " << givenAt[index];
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Paces, FrameFlowPageCopies, ::testing::ValuesIn(paces()), paceName);
+
+// A change the page's labels, markers and controls follow reaches it with the frame that carries
+// it, however lately it was given the one before: a freeze and its end, another time base, another
+// span, a zoomed view.
+TEST_F(FrameFlowTest, GivesThePageAFrameWhoseStructureChangedAtOnce)
+{
+    flow.setNative(true);
+    flow.grantCredit();
+    // `settled`: the page has only just been given a frame (frozen, no frame comes to wait for).
+    const auto atOnce = [&](const char* what, const std::function<void()>& change,
+                            bool settled = false) {
+        if (!settled) {
+            untilGiven();
+        }
+        const std::vector<std::byte> before = lastDelivered;
+        change();
+        for (int tries = 0; tries < 6; ++tries) {
+            const Refreshed refreshed = refresh();
+            if (refreshed.drawn && frameStructureDiffers(shown, before)) {
+                if (!refreshed.given || givenAt.size() < 2) {
+                    ADD_FAILURE() << what << ": held back";
+                    return;
+                }
+                EXPECT_EQ(lastDelivered, shown) << what;
+                EXPECT_LT(givenAt.back() - givenAt[givenAt.size() - 2], kReadoutNanos)
+                    << what << ": no sooner than the interval gives it anyway";
+                return;
+            }
+        }
+        ADD_FAILURE() << what << ": no frame carried the change";
+    };
+    atOnce("a zoomed view", [&] { analyzer.setView(0.25, 0.75); });
+    atOnce("another span", [&] { engine.settings().set(protocol::SettingId::kFreeSpan, 0.5); });
+    atOnce("frozen", [&] { analyzer.setFrozen(true); });
+    atOnce("resumed", [&] { analyzer.setFrozen(false); }, true);
+    atOnce("another time base", [&] {
+        engine.settings().set(protocol::SettingId::kTimeBase,
+                              static_cast<double>(protocol::TimeBase::kTrigger));
+    });
+}
+
+// A tempo-synced sweep's bar labels sit over the grid the editor draws: the frame that starts a
+// new cycle reaches the page in the refresh that shows it.
+TEST_F(FrameFlowTest, GivesThePageTheFrameThatStartsANewSweepCycleAtOnce)
+{
+    engine.settings().set(protocol::SettingId::kTimeBase,
+                          static_cast<double>(protocol::TimeBase::kBeats));
+    engine.settings().set(protocol::SettingId::kBeatSpan,
+                          static_cast<double>(protocol::BeatSpan::kQuarterBar));
+    flow.setNative(true);
+    flow.grantCredit();
+    const auto cycleOf = [](const std::vector<std::byte>& frame) {
+        return std::vector<std::byte>(frame.begin() + protocol::FrameHeader::kCycleStartOffset,
+                                      frame.begin() + protocol::FrameHeader::kCycleStartOffset +
+                                          sizeof(double));
+    };
+    int cycles = 0;
+    std::vector<std::byte> cycle;
+    for (int index = 0; index < 240; ++index) {
+        const Refreshed refreshed = refresh();
+        if (!refreshed.drawn) {
+            continue;
+        }
+        if (!cycle.empty() && cycleOf(shown) != cycle) {
+            ++cycles;
+            EXPECT_TRUE(refreshed.given) << "refresh " << index;
+            EXPECT_EQ(lastDelivered, shown) << "refresh " << index;
+        }
+        cycle = cycleOf(shown);
+    }
+    EXPECT_GE(cycles, 4) << "a quarter bar at 120 BPM is half a second";
+}
+
+// When frames stop (Trigger in Normal, the signal gone) the page ends on the last frame made,
+// within a readout interval of its last copy; and the first frame after the pause reaches it at
+// once, which is what ends its Waiting.
+TEST_F(FrameFlowTest, GivesThePageTheLastFrameBeforeAPauseAndTheFirstAfterIt)
+{
+    holdOnSilence();
+    flow.setNative(true);
+    flow.grantCredit();
+    for (int index = 0; index < 60; ++index) {
+        refresh();
+    }
+    // Normal goes on drawing while the audio it searches still holds a trigger: about a second.
+    std::uint64_t lastDrawn = 0;
+    for (int index = 0; index < 180; ++index) {
+        if (refresh(60.0, true).drawn) {
+            lastDrawn = now;
+        }
+    }
+    ASSERT_GT(lastDrawn, 0U);
+    ASSERT_LT(lastDrawn, now - 5 * kReadoutNanos) << "the frames stopped with the signal";
+    EXPECT_EQ(lastDelivered, shown) << "the page did not end on the last frame made";
+    EXPECT_LE(givenAt.back(), lastDrawn + kReadoutNanos + kReadoutNanos / 4);
+    // A triggered frame needs the audio after its trigger point too: part of a span.
+    for (int index = 0; index < 120; ++index) {
+        const Refreshed refreshed = refresh();
+        if (refreshed.drawn) {
+            EXPECT_TRUE(refreshed.given) << "the first frame after the pause";
+            EXPECT_EQ(lastDelivered, shown);
+            return;
+        }
+    }
+    FAIL() << "no frame after the signal came back";
+}
+
+// Frozen, every frame may be the last there is, and the page's cursors and readouts are read off
+// it: each one made (a pan) reaches the page in its own refresh.
+TEST_F(FrameFlowTest, GivesThePageEveryFrozenFrameAtOnce)
+{
+    flow.setNative(true);
+    flow.grantCredit();
+    for (int index = 0; index < 90; ++index) {
+        refresh();
+    }
+    analyzer.setFrozen(true);
+    untilGiven();
+    int panned = 0;
+    for (int step = 1; step <= 6; ++step) {
+        analyzer.setPan(0.05 * step);
+        const Refreshed refreshed = refresh();
+        if (refreshed.drawn) {
+            ++panned;
+            EXPECT_TRUE(refreshed.given) << "pan " << step;
+            EXPECT_EQ(lastDelivered, shown) << "pan " << step;
+        }
+    }
+    EXPECT_GE(panned, 4) << "each pan makes a frame";
+}
+
+// Native drawing begun again starts the page anew: its first frame comes at once.
+TEST_F(FrameFlowTest, GivesThePageItsFirstFrameAtOnceWheneverNativeDrawingBegins)
+{
+    flow.setNative(true);
+    flow.grantCredit();
+    untilGiven();
+    flow.setNative(false);
+    flow.setNative(true);
+    EXPECT_TRUE(refresh().given);
+}
+
+std::string fieldName(const ::testing::TestParamInfo<protocol::FrameHeader::Field>& info)
+{
+    return std::string(info.param.name);
+}
+
+class FrameStructure : public ::testing::TestWithParam<protocol::FrameHeader::Field>
+{
+};
+
+// What the page follows at once is every field of the header but those the protocol marks as
+// moving with every frame: a change in any one byte of such a field alone is no change of
+// structure, a change in any other field is.
+TEST_P(FrameStructure, DiffersWithEveryFieldButThoseThatMoveWithEveryFrame)
+{
+    const protocol::FrameHeader::Field& field = GetParam();
+    std::vector<std::byte> frame(protocol::FrameHeader::kSize, std::byte{0x5A});
+    for (std::size_t byte = 0; byte < field.size; ++byte) {
+        std::vector<std::byte> other = frame;
+        other[field.offset + byte] ^= std::byte{0x01};
+        EXPECT_EQ(frameStructureDiffers(frame, other), !field.everyFrame) << "byte " << byte;
+        EXPECT_EQ(frameStructureDiffers(other, frame), !field.everyFrame) << "byte " << byte;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Fields, FrameStructure,
+                         ::testing::ValuesIn(protocol::FrameHeader::kFields), fieldName);
+
+// "No value" is NaN, which no number equals, itself included: two frames whose fields all hold it
+// are the same structure, or a display with no trigger point, or Compare off, would hand the page
+// every frame.
+TEST(FrameStructureOfNoValues, IsTheSame)
+{
+    std::vector<std::byte> frame(protocol::FrameHeader::kSize);
+    const float none = std::numeric_limits<float>::quiet_NaN();
+    for (std::size_t offset = 0; offset + sizeof(float) <= frame.size(); offset += sizeof(float)) {
+        std::memcpy(frame.data() + offset, &none, sizeof(float));
+    }
+    EXPECT_FALSE(frameStructureDiffers(frame, frame));
+    EXPECT_FALSE(frameStructureDiffers(frame, std::vector<std::byte>(frame)));
 }
 
 } // namespace
