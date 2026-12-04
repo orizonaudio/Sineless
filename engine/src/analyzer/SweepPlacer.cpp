@@ -37,4 +37,34 @@ MusicalStamp SweepPlacer::clockAt(const Timeline& timeline, std::uint64_t end,
     return timeline.positionsSince(end, positions) >= 2 ? positions[0] : fallback;
 }
 
+// Frozen, positions [first, last) of `image` cropped for a shorter span: when the image is still
+// filling in (rebuilt for a span longer than the hold, or begun partway through a cycle), that
+// span rebuilt from the audio `held` up to `heldEnd`, which may cover more of it, is shown there
+// instead, beside the image, which stays as it is for when the crop ends; otherwise nothing is.
+// True if what is shown changed.
+bool showHeldPart(SweepImage& image, const SampleSource& held, const MusicalStamp& clock,
+                  std::uint64_t heldEnd, double sampleRate, protocol::BeatSpan span,
+                  int inputChannels, protocol::ChannelView view, std::uint64_t first,
+                  std::uint64_t last)
+{
+    const bool cropped = last > first && (first > 0 || last < image.length());
+    if (!cropped || image.complete()) {
+        const bool had = image.hasPart();
+        image.clearPart();
+        return had;
+    }
+    if (image.showsPart(first, last - first)) {
+        return false;
+    }
+    const auto window = sweepWindow(clock, heldEnd, sampleRate, span, kMaxSweepSamples);
+    SweepImage part(image.channels());
+    if (!window || !part.update(held, *window, true, inputChannels, last - first, view)) {
+        const bool had = image.hasPart();
+        image.clearPart();
+        return had;
+    }
+    image.showPart(part, first);
+    return true;
+}
+
 } // namespace orizon::engine::analysis

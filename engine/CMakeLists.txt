@@ -6,6 +6,7 @@ add_library(engine STATIC
     src/analyzer/CommandInbox.cpp
     src/analyzer/FrameBody.cpp
     src/analyzer/Freeze.cpp
+    src/analyzer/Lanes.cpp
     src/analyzer/Pacing.cpp
     src/analyzer/Readouts.cpp
     src/analyzer/SweepPlacer.cpp

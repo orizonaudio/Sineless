@@ -5,6 +5,7 @@
 #include "analyzer/FrameBody.h"
 #include "analyzer/FrameInputs.h"
 #include "analyzer/Freeze.h"
+#include "analyzer/Lanes.h"
 #include "analyzer/Pacing.h"
 #include "analyzer/Readouts.h"
 #include "analyzer/Reads.h"
@@ -40,6 +41,9 @@ public:
     // one, which is always shown. The selection is kept with the instance (Engine::shown), so that
     // it outlives this analyzer, but is not saved; a new instance shows its own track alone.
     void setShown(const std::vector<std::uint64_t>& ids);
+    // The lanes of the latest multi-track frames, and every instance in the process. Any thread.
+    [[nodiscard]] LaneSet laneSet() const { return lanes.laneSet(); }
+    [[nodiscard]] TrackList trackList() const { return lanes.trackList(); }
     // The time free-running windows are paced by: monotonicNanos, or a simulated clock in tests.
     using Clock = std::function<std::uint64_t()>;
     void setClock(Clock clock) { pacing.setClock(std::move(clock)); }
@@ -51,12 +55,6 @@ public:
     // short the capture. Runs on the analysis worker, like produce().
     void advance();
 
-    // The lanes of the latest multi-track frames; the id changes whenever they do. Any thread.
-    [[nodiscard]] LaneSet laneSet() const;
-    // Every instance in the process as of the latest multi-track frame, and which are shown; none
-    // (id 0) before the first. Any thread.
-    [[nodiscard]] TrackList trackList() const;
-
     // The work done so far. On the analysis worker, like produce().
     [[nodiscard]] const AnalysisWork& work() const { return counted.work; }
 
@@ -64,6 +62,9 @@ private:
     using Commands = analysis::Commands;
     using Crop = analysis::Crop;
     using ReadoutView = analysis::ReadoutView;
+    using SumRefresh = analysis::SumRefresh;
+    using Kept = analysis::Kept;
+    using Lane = analysis::Lane;
 
     // The last window shown while live, which a freeze holds on to.
     struct Window
@@ -111,95 +112,6 @@ private:
         double panReach = 0.0;
     };
 
-    // A sum's recomputation spread over frames: `remaining` positions from `cursor`, wrapping.
-    struct SumRefresh
-    {
-        std::size_t cursor = 0;
-        std::size_t remaining = 0;
-    };
-
-    // What a structure kept from frame to frame was built from, and the lanes frame it last
-    // followed. A Beats sum (its levels per block, its columns) is brought up to date only where
-    // each frame's audio changed it, so it holds what it is asked for only if it was built from
-    // the same parts and has followed every lanes frame since: one that a frame left out (Compare
-    // off meanwhile) missed the audio placed then, and is redone. The one test for both.
-    struct Kept
-    {
-        std::vector<std::int64_t> key;
-        std::uint64_t frame = 0; // 0: never built.
-
-        // Whether it holds `next` as of the frame before `now`.
-        [[nodiscard]] bool holds(const std::vector<std::int64_t>& next, std::uint64_t now) const
-        {
-            return frame != 0 && frame + 1 >= now && key == next;
-        }
-        // The same, noting that it follows `next` from frame `now` on: the caller redoes it when
-        // it did not hold.
-        bool follows(const std::vector<std::int64_t>& next, std::uint64_t now)
-        {
-            const bool held = holds(next, now);
-            key = next;
-            frame = now;
-            return held;
-        }
-    };
-
-    // One track of the multi-track view: its own persistent sweep, and its audio while frozen.
-    struct Lane
-    {
-        // Another track's image holds its lane channel alone; this track's, its captured channels
-        // (both of a stereo track), which the Meter reads Left and Right from.
-        explicit Lane(int imageChannels = 1) : image(imageChannels) {}
-        std::shared_ptr<Engine> engine;
-        SweepImage image;
-        std::optional<SweepWindow> window;
-        std::uint64_t end = 0; // Where the last update placed the sweep to.
-        // Beats, live: this lane's capture index of the audio played with this track's index i
-        // is i + indexOffset (the captures started at different moments), and how many
-        // placements in a row a measurement disagreed with it.
-        std::optional<std::int64_t> indexOffset;
-        int offsetDisagreements = 0;
-        LaneHold hold;
-        // Shown while the multi-track view was frozen: none of its audio was held at the freeze,
-        // so its lane is empty until the display resumes (FR-6).
-        bool heldNothing = false;
-        // The lane's screen columns, and the part of the sweep they reduce.
-        ColumnReduction reduction;
-        std::size_t reducedFirst = 0;
-        // Trigger or Free, rolling: the lane's columns, kept as they scroll.
-        RollColumns roll;
-        // The lane's levels per block of its sweep, for summing gains.
-        BlockStats stats;
-        // This track's lane: the Meter's statistics per block of its sweep.
-        MeterBlocks meter;
-        // Tempo-synced Compare, while the fix shifts this track: its levels per block as shifted,
-        // for the fixed summing gain, the shift they were measured for and their pending
-        // recomputation (see updateSumStats).
-        BlockStats fixedStats;
-        SumRefresh fixedRefresh;
-        std::vector<std::int64_t> fixedKey;
-        Kept fixedKept;
-        // What the lane's columns were last drawn from: nothing for its audio as recorded, or the
-        // alignment it was read through (feedKey). Columns drawn from another feed are drawn
-        // again: a sweep's over the next frames (feedRefresh), rolled ones afresh.
-        std::vector<std::int64_t> reducedFeed;
-        SumRefresh feedRefresh;
-        std::vector<std::int64_t> rolledFeed;
-        // Tempo-synced, lined up between samples: the lane's audio as its alignment's filter
-        // reads it (before its gain), over the positions this frame's new audio reaches. Its own
-        // columns, its levels, and the difference's levels and columns each read that stretch
-        // every frame: filtered once here, in the lanes frame `frame` (0: none).
-        struct Lined
-        {
-            std::uint64_t frame = 0;
-            std::ptrdiff_t offset = 0;
-            float fraction = 0.0f;
-            std::size_t length = 0; // The sweep's.
-            std::size_t first = 0;
-            std::vector<float> values;
-        };
-        Lined lined;
-    };
     struct SumPart;
     // Screen or window positions [first, end).
     struct Positions
@@ -229,21 +141,7 @@ private:
     // drawn; this track's lane channel in Multi. The one place the trigger search and the
     // frames that name it decide it.
     [[nodiscard]] protocol::ChannelView triggerViewFor(const Settings& settings, bool multi) const;
-    // The channel every lane shows in Multi: the one `settings` choose. Frozen, another track's
-    // lane held in another channel is drawn empty.
-    [[nodiscard]] protocol::ChannelView laneChannel(const Settings& settings) const;
-    // What this track's lane reads, which the frame names: its lane channel, or L on a mono
-    // track, whose one channel every view reads.
-    [[nodiscard]] protocol::ChannelView ownLaneView(const Settings& settings) const;
-    // The view `lane`'s image holds of `channel`: L on a mono track, whose one channel every view
-    // reads, so that its image is kept when the channel changes.
-    [[nodiscard]] static protocol::ChannelView laneView(const Lane& lane,
-                                                        protocol::ChannelView channel);
-    bool placeLanes(const Settings& settings, protocol::BeatSpan span);
-    [[nodiscard]] std::uint64_t sharedLength(std::uint64_t serial, const SweepWindow& sweep) const;
-    void catchUpToHold(Lane& lane);
     void catchUpImageToHold();
-    bool showFrozenParts(protocol::BeatSpan span, double start, double end);
     [[nodiscard]] std::uint32_t sumLaneBit(std::uint32_t laneBits) const;
     // What produce draws, before it leaves out a frame that would repeat the last sent.
     bool produceFrame(std::vector<std::byte>& frame);
@@ -274,7 +172,6 @@ private:
                                              std::size_t end, std::size_t length, std::uint64_t now,
                                              std::uint64_t shownFrom, double viewStart,
                                              double viewEnd);
-    void publishLanes(std::vector<LaneLabel> labels, std::vector<TrackEntry> tracks);
     // Tempo-synced Compare frames, over screen positions of the sweep of `length` samples: lane
     // `index`'s lane channel from `from` (silent while the lane is not on that length), and the sum
     // of `parts` from `position`.
@@ -311,13 +208,15 @@ private:
                 std::vector<std::byte>& frame);
 
     Engine& engine;
-    const InstanceRegistry& registry;
     analysis::Reads counted;
     analysis::FrameBody body;
     analysis::TrackReadouts readouts;
     analysis::Pacing pacing;
     analysis::SweepPlacer placer;
     analysis::Freeze freeze;
+    // The beat span the sweeps (Single mode's, or the lanes') were last drawn with, live.
+    protocol::BeatSpan placedSpan = protocol::BeatSpan::kOneBar;
+    analysis::Lanes lanes;
     SweepImage image;
     std::optional<SweepWindow> imageWindow; // The window `image` was built for.
     TriggerState trigger;
@@ -331,7 +230,6 @@ private:
     // last frame was drawn. A frame with the same ends and the same inputs would be the same.
     std::vector<std::uint64_t> liveEnds;
     std::vector<std::uint64_t> lastLiveEnds;
-    [[nodiscard]] std::uint64_t laneSweepEdge(Lane& lane, const Lane& own);
     // Live, in either time base: the channel counts and sample rates of this track and of each lane
     // shown, now and when the last frame was drawn, which are inputs too (formatsChanged).
     std::vector<std::uint64_t> liveFormats;
@@ -341,12 +239,6 @@ private:
     // The lane channel the lanes' rolled columns, and the sum's, were reduced from.
     protocol::ChannelView rolledLaneChannel = protocol::ChannelView::kMid;
     std::uint64_t lastEnd = 0;
-    // Multi-track view: lanes by member serial, and their order on screen.
-    std::map<std::uint64_t, std::unique_ptr<Lane>> lanes;
-    std::vector<std::uint64_t> laneOrder;
-    // The beat span the sweeps (Single mode's, or the lanes') were last drawn with, live.
-    protocol::BeatSpan placedSpan = protocol::BeatSpan::kOneBar;
-    std::uint64_t ownLane = 0; // Serial of this instance's lane.
     // New audio placed in the lanes between frames (advance), which the next frame draws.
     bool lanesPlaced = false;
     // The captured audio, summed over the tracks placed, when advance last placed the sweeps.
@@ -622,9 +514,6 @@ private:
     bool matchFrozen = false; // Frozen or live: the audio the matches were searched over.
     protocol::ChannelView matchLaneChannel = protocol::ChannelView::kMid; // The channel matched.
     bool searchAtOnce = false; // Matches made due with no audio to space their searches by.
-    mutable std::mutex laneMutex;
-    LaneSet published;
-    TrackList publishedTracks;
     // Single mode: each view's columns (tempo-synced sweep, or roll), and what they reduce.
     std::array<ColumnReduction, protocol::kChannelViewCount> viewReductions;
     std::array<RollColumns, protocol::kChannelViewCount> viewRolls;
