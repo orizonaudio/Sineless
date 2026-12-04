@@ -1,6 +1,8 @@
 // What the parts of the page read of the page as a whole. Each value has one owner, which writes
 // it; the others read it here. A part is handed the page as the few of these it reads.
 import type { TraceShape } from "../../protocol/src/enums.ts";
+import type { Frame } from "../../protocol/src/frame-decoder.ts";
+import type { SumCancellation } from "./render/trace-geometry.ts";
 import type { SettingsStore } from "./store/settings-store.ts";
 import type { MeterValues } from "./view/cursors.ts";
 import type { LaneSets } from "./view/lane-sets.ts";
@@ -39,4 +41,7 @@ export interface PageState {
   readonly highlight: number | undefined;
   // The style the traces are drawn in, as the setting says.
   readonly traceShape: TraceShape;
+  // What a frame's sum cancels (sumCancellation in trace-geometry.ts), worked out once per frame:
+  // the sum's label asks on the readout schedule and the hover readout at every pointer move.
+  sumCancellationOf(frame: Frame): SumCancellation | undefined;
 }
