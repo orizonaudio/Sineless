@@ -14,15 +14,25 @@ namespace orizon::editor {
 // periods (half up; one is steady). A dropped drawable is no time: the interval runs on from the
 // last frame shown. The first frame, or any before the display's period is known, starts an
 // interval but judges none. Only interval rounding is done, so the period's small wander does not
-// accumulate. Fed from Metal's presented handlers; read from any thread.
+// accumulate. Each interval judged is also counted by its refreshes, so that how evenly frames
+// reached the screen can be read afterwards (presentedIntervals). Fed from Metal's presented
+// handlers; read from any thread.
 class PresentedCounts
 {
 public:
+    // The counts of intervals: one refresh after the last frame, two, and so on, the last count
+    // holding this many refreshes or more. Enough to tell a frame held a refresh too long from one
+    // on time at the most refreshes a frame is held for by design (4, at 360 Hz: AD-12).
+    static constexpr std::size_t kIntervalCounts = 8;
+
     struct Totals
     {
         std::uint64_t presented = 0;
         std::uint64_t dropped = 0;
         std::uint64_t refreshesWithoutNewFrame = 0;
+        // Frames by the refreshes since the frame before: [0] one, [1] two, and the last
+        // kIntervalCounts or more. Their sum is the intervals judged.
+        std::array<std::uint64_t, kIntervalCounts> intervals{};
     };
 
     // `periodSeconds`: the display's refresh period when the drawable was drawn; 0 if unknown.
@@ -36,6 +46,7 @@ private:
     std::atomic<std::uint64_t> presented{0};
     std::atomic<std::uint64_t> dropped{0};
     std::atomic<std::uint64_t> withoutNewFrame{0};
+    std::array<std::atomic<std::uint64_t>, kIntervalCounts> intervals{};
     std::atomic<double> last{0.0};
 };
 

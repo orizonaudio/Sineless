@@ -22,13 +22,21 @@ void PresentedCounts::add(double presentedTime, double periodSeconds)
     if (refreshes > 1) {
         withoutNewFrame.fetch_add(refreshes - 1);
     }
+    if (refreshes > 0) {
+        intervals[std::min<std::uint64_t>(refreshes, kIntervalCounts) - 1].fetch_add(1);
+    }
 }
 
 PresentedCounts::Totals PresentedCounts::totals() const
 {
-    return {.presented = presented.load(),
-            .dropped = dropped.load(),
-            .refreshesWithoutNewFrame = withoutNewFrame.load()};
+    Totals totals{.presented = presented.load(),
+                  .dropped = dropped.load(),
+                  .refreshesWithoutNewFrame = withoutNewFrame.load(),
+                  .intervals = {}};
+    for (std::size_t index = 0; index < kIntervalCounts; ++index) {
+        totals.intervals[index] = intervals[index].load();
+    }
+    return totals;
 }
 
 void PresentedDelay::add(double seconds)
