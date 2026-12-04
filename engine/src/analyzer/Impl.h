@@ -76,7 +76,6 @@ private:
     using LaneSource = analysis::LaneSource;
 
     std::uint64_t selectLanes(const Settings& settings);
-    // Live: places each lane's new audio into its sweep. True if any lane changed.
     [[nodiscard]] analysis::FrameInputs inputsOf(const Settings& settings, const Commands& command,
                                                  std::uint32_t laneSetId) const;
     [[nodiscard]] bool inputsChanged(const Settings& settings, const Commands& command,

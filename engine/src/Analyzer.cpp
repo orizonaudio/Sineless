@@ -19,39 +19,14 @@
 
 namespace orizon::engine {
 
-using analysis::addJoins;
-using analysis::addPlayhead;
-using analysis::addSeam;
-using analysis::blockStart;
 using analysis::Compare;
-using analysis::continueRefresh;
-using analysis::Crop;
-using analysis::cropOf;
-using analysis::fillBlock;
 using analysis::flag;
-using analysis::forEachInBlock;
 using analysis::frozenLength;
-using analysis::holdsInvalid;
-using analysis::imageChannels;
 using analysis::kLaneMarginSeconds;
-using analysis::laneBit;
 using analysis::Lanes;
-using analysis::mergeRanges;
-using analysis::meterRange;
-using analysis::readWrapped;
-using analysis::refreshStep;
-using analysis::showHeldPart;
-using analysis::shownPart;
-using analysis::statsBlock;
-using analysis::TrackReadouts;
-using analysis::triggerPositionOf;
-using analysis::viewCropOf;
-using analysis::wrapped;
 using protocol::ChannelView;
 using protocol::FrameFlag;
 using protocol::SettingId;
-
-namespace {} // namespace
 
 Analyzer::Impl::Impl(Engine& engine, const InstanceRegistry& registry)
     : engine(engine), readouts(engine, counted), pacing(engine), placer(counted.work),
