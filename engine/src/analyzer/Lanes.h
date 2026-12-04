@@ -54,16 +54,14 @@ struct Lane
     // Tempo-synced Compare, while the fix shifts this track: its levels per block as shifted,
     // for the fixed summing gain, the shift they were measured for and their pending
     // recomputation (see updateSumStats).
-    BlockStats fixedStats;
-    SumRefresh fixedRefresh;
-    std::vector<std::int64_t> fixedKey;
-    Kept fixedKept;
+    KeptLevels<ShiftKey> shifted;
+    bool shifting = false; // Whether its levels as shifted are kept now.
     // What the lane's columns were last drawn from: nothing for its audio as recorded, or the
     // alignment it was read through (feedKey). Columns drawn from another feed are drawn
     // again: a sweep's over the next frames (feedRefresh), rolled ones afresh.
-    std::vector<std::int64_t> reducedFeed;
+    std::optional<FeedKey> reducedFeed;
     SumRefresh feedRefresh;
-    std::vector<std::int64_t> rolledFeed;
+    std::optional<FeedKey> rolledFeed;
     // Tempo-synced, lined up between samples: the lane's audio as its alignment's filter
     // reads it (before its gain), over the positions this frame's new audio reaches. Its own
     // columns, its levels, and the difference's levels and columns each read that stretch

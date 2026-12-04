@@ -67,7 +67,6 @@ private:
     using Crop = analysis::Crop;
     using ReadoutView = analysis::ReadoutView;
     using SumRefresh = analysis::SumRefresh;
-    using Kept = analysis::Kept;
     using Lane = analysis::Lane;
     using Window = analysis::Window;
     using SumPart = analysis::SumPart;

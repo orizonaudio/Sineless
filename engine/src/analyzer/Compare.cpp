@@ -29,7 +29,7 @@ void assignNoMatches(std::vector<float>& values, std::size_t lanes)
 }
 
 // A part's gain as a whole number for a sum's key: its bits, so that any change of it is one.
-std::int64_t gainKey(float gain)
+std::int32_t gainKey(float gain)
 {
     return std::bit_cast<std::int32_t>(gain);
 }
@@ -118,10 +118,8 @@ std::uint32_t Compare::sumLaneBit(std::uint32_t laneBits) const
 // arrive to space those searches by: they come one after another instead, and the later
 // refreshes are spaced again; frozen, the audio is held, so there are none. None while a search
 // runs. Notes whether matches remain to search.
-std::optional<std::size_t> Compare::matchToSearch(std::uint32_t laneSet, std::size_t first,
-                                                  std::size_t end, std::size_t length,
-                                                  std::uint64_t now, std::uint64_t shownFrom,
-                                                  double viewStart, double viewEnd)
+std::optional<std::size_t> Compare::matchToSearch(std::uint32_t laneSet, const ShownPart& shown,
+                                                  std::uint64_t now, std::uint64_t shownFrom)
 {
     // A zoomed live free-running window draws only its visible part, so a pan of the same width
     // changes no crop or length: the view itself says where it is.
@@ -131,18 +129,17 @@ std::optional<std::size_t> Compare::matchToSearch(std::uint32_t laneSet, std::si
     // the view, and stays through any zoom or pan: only the lanes, a freeze, the channel or the
     // kind of search make it due again.
     const bool aligning = differenceShown();
-    const bool sameSearch = laneSet == matchLaneSet && freeze.frozen() == matchFrozen &&
-                            channel == matchLaneChannel && aligning == matchAligning;
-    const bool sameView = sameSearch && first == matchFirst && end == matchEnd &&
-                          length == matchCount && viewStart == matchViewStart &&
-                          viewEnd == matchViewEnd;
-    if (channel != matchLaneChannel) {
+    const SearchView search{
+        .laneSet = laneSet, .frozen = freeze.frozen(), .channel = channel, .aligning = aligning};
+    const bool sameSearch = search == matchedSearch;
+    const bool sameView = sameSearch && shown == matchedPart;
+    if (channel != matchedSearch.channel) {
         // Matches, alignments and gains measured on another channel are not this one's: none on
         // show until measured on it.
         matchStates.clear();
         alignments.clear();
         comparisonCache.tracks.clear();
-        matchLaneChannel = channel;
+        matchedSearch.channel = channel;
     }
     // Panned and nothing else: a drag moves the view a little each frame.
     const bool panned = sameView && freeze.frozen() && shownFrom != matchShownFrom;
@@ -160,15 +157,9 @@ std::optional<std::size_t> Compare::matchToSearch(std::uint32_t laneSet, std::si
         }
         // The gains measure the visible part either way.
         comparisonCache.valid = false;
-        matchLaneSet = laneSet;
-        matchFirst = first;
-        matchEnd = end;
-        matchCount = length;
-        matchFrozen = freeze.frozen();
-        matchAligning = aligning;
+        matchedSearch = search;
+        matchedPart = shown;
         matchShownFrom = shownFrom;
-        matchViewStart = viewStart;
-        matchViewEnd = viewEnd;
         gainJob.active = false;
         if (panned) {
             // Nothing begins until the view stays where it is for a frame: while it is dragged,
@@ -355,29 +346,25 @@ SumPart Compare::laneFeed(std::size_t lane) const
     return alignedPart(lane, 1.0f);
 }
 
-void Compare::feedKey(const SumPart& feed, std::vector<std::int64_t>& key)
+std::optional<FeedKey> Compare::feedKey(const SumPart& feed)
 {
-    key.clear();
-    if (feed.aligned) {
-        key.assign({feed.offset, gainKey(feed.gain), gainKey(feed.fraction)});
+    if (!feed.aligned) {
+        return std::nullopt;
     }
+    return FeedKey{.offset = feed.offset,
+                   .gainBits = gainKey(feed.gain),
+                   .fractionBits = gainKey(feed.fraction)};
 }
 
 bool Compare::sumsRefreshing() const
 {
-    if (sumRefresh.remaining > 0 || rawSumRefresh.remaining > 0 || fixedSumRefresh.remaining > 0 ||
-        differenceRefresh.remaining > 0) {
+    if (sumRefresh.remaining > 0 || rawSum.refresh.remaining > 0 ||
+        fixedSum.refresh.remaining > 0 || differenceSum.refresh.remaining > 0) {
         return true;
     }
     for (std::size_t index = 0; index < lanes.order().size(); ++index) {
         const Lane& lane = lanes.lane(lanes.order()[index]);
-        const SumPart feed = laneFeed(index);
-        const std::vector<std::int64_t>& drawn = lane.reducedFeed;
-        const bool same = feed.aligned ? drawn.size() == 3 && drawn[0] == feed.offset &&
-                                             drawn[1] == gainKey(feed.gain) &&
-                                             drawn[2] == gainKey(feed.fraction)
-                                       : drawn.empty();
-        if (lane.feedRefresh.remaining > 0 || !same) {
+        if (lane.feedRefresh.remaining > 0 || lane.reducedFeed != feedKey(laneFeed(index))) {
             return true;
         }
     }
@@ -519,12 +506,13 @@ bool Compare::searchStepped(double liveRate)
 }
 
 // Adds each of `parts` to a sum's key: its track, shift, gain and fraction.
-void Compare::appendPartsKey(const std::vector<SumPart>& parts,
-                             std::vector<std::int64_t>& key) const
+void Compare::appendPartsKey(const std::vector<SumPart>& parts, std::vector<PartKey>& key) const
 {
     for (const SumPart& part : parts) {
-        key.insert(key.end(), {static_cast<std::int64_t>(lanes.order()[part.lane]), part.offset,
-                               gainKey(part.gain), gainKey(part.fraction)});
+        key.push_back({.serial = lanes.order()[part.lane],
+                       .offset = part.offset,
+                       .gainBits = gainKey(part.gain),
+                       .fractionBits = gainKey(part.fraction)});
     }
 }
 
@@ -741,11 +729,14 @@ void Compare::readSumBlock(const std::vector<SumPart>& parts, std::size_t length
     pastEnds(position + inEnd, into.subspan(static_cast<std::size_t>(inEnd)));
 }
 
-bool Compare::updateSumStats(BlockStats& stats, SumRefresh& refresh,
-                             const std::vector<std::int64_t>& key, Kept& kept,
-                             const std::vector<SumPart>& parts, Reach reach, std::size_t length,
-                             std::size_t block, std::size_t shares)
+template <typename Key>
+bool Compare::updateSumStats(KeptLevels<Key>& levels, const std::vector<SumPart>& parts,
+                             Reach reach, std::size_t length, std::size_t block, std::size_t shares)
 {
+    BlockStats& stats = levels.stats;
+    SumRefresh& refresh = levels.refresh;
+    const Key& key = levels.key;
+    Kept<Key>& kept = levels.kept;
     const auto read = [&](std::size_t from, std::span<float> into) {
         readSum(parts, length, from, into);
         return true;
@@ -845,7 +836,8 @@ void Compare::collectEnergies(std::span<const Positions> ranges, std::size_t len
                 // A part as recorded has the lane's own levels; one the fix or Align shifts,
                 // its levels as shifted.
                 const Lane& lane = lanes.lane(lanes.order()[parts[part].lane]);
-                const BlockStats& stats = changesLevels(parts[part]) ? lane.fixedStats : lane.stats;
+                const BlockStats& stats =
+                    changesLevels(parts[part]) ? lane.shifted.stats : lane.stats;
                 tracks[part].push_back(stats.fits(length, block) ? stats.blocks()[index].sumSquares
                                                                  : 0.0);
             }
@@ -912,7 +904,8 @@ void Compare::appendComparison(FrameHeaderValues& header, const Crop& crop, std:
         readLaneImage(index, length, length - wrapped, into.first(wrapped));
         readLaneImage(index, length, searchEnd + wrapped - searchCount, into.subspan(wrapped));
     };
-    if (const auto lane = matchToSearch(header.laneSet, first, end, length, now, 0, 0.0, 1.0)) {
+    if (const auto lane =
+            matchToSearch(header.laneSet, {.first = first, .end = end, .length = length}, now, 0)) {
         matchOwn.resize(searchCount);
         matchTrack.resize(searchCount);
         readSearch(ownIndex, matchOwn);
@@ -928,19 +921,15 @@ void Compare::appendComparison(FrameHeaderValues& header, const Crop& crop, std:
     // left as they are, and redone when their lane comes back (Kept).
     // What the incremental sums were built from: a change of tracks, shifts or signs starts them
     // afresh.
-    rawSumKey.assign({static_cast<std::int64_t>(length)});
-    fixedSumKey.assign({static_cast<std::int64_t>(length)});
-    differenceKey.assign({static_cast<std::int64_t>(length)});
-    for (const SumPart& part : differenceParts) {
-        differenceKey.insert(differenceKey.end(),
-                             {static_cast<std::int64_t>(lanes.order()[part.lane]), part.offset,
-                              gainKey(part.gain), gainKey(part.fraction)});
-    }
-    for (const SumPart& fixed : fixedParts) {
-        const auto serial = static_cast<std::int64_t>(lanes.order()[fixed.lane]);
-        rawSumKey.push_back(serial);
-        fixedSumKey.insert(fixedSumKey.end(), {serial, fixed.offset, gainKey(fixed.gain)});
-    }
+    rawSum.key.length = length;
+    rawSum.key.parts.clear();
+    appendPartsKey(rawParts, rawSum.key.parts);
+    fixedSum.key.length = length;
+    fixedSum.key.parts.clear();
+    appendPartsKey(fixedParts, fixedSum.key.parts);
+    differenceSum.key.length = length;
+    differenceSum.key.parts.clear();
+    appendPartsKey(differenceParts, differenceSum.key.parts);
     // Each track the fix shifts: its levels per block as shifted, which the fixed gain weighs the
     // fixed sum against; in the difference, each track Align shifts, which the null
     // depth's blocks are chosen by. A track summed as recorded (or no longer compared) keeps none
@@ -957,23 +946,26 @@ void Compare::appendComparison(FrameHeaderValues& header, const Crop& crop, std:
         Lane& lane = lanes.lane(serial);
         if (const SumPart* const part = shiftedPart(serial)) {
             // An aligned part is empty where it has no audio, which one the fix shifts is not.
-            lane.fixedKey.assign({static_cast<std::int64_t>(length), part->offset,
-                                  gainKey(part->fraction), part->aligned ? 1 : 0});
-            if (!lane.fixedStats.fits(length, block) && lane.stats.fits(length, block)) {
-                lane.fixedStats = lane.stats;
+            lane.shifted.key = {.length = length,
+                                .offset = part->offset,
+                                .fractionBits = gainKey(part->fraction),
+                                .aligned = part->aligned};
+            lane.shifting = true;
+            if (!lane.shifted.stats.fits(length, block) && lane.stats.fits(length, block)) {
+                lane.shifted.stats = lane.stats;
             }
         } else {
-            lane.fixedRefresh = {};
-            lane.fixedKey.clear();
-            lane.fixedKept = {};
+            lane.shifted.refresh = {};
+            lane.shifting = false;
+            lane.shifted.kept = {};
         }
     }
 
     // The sum lane, with its parts as previewed. Its geometry: the span and visible part, and the
     // columns; its key: each part as summed.
     const std::vector<SumPart>& parts = shownParts(previewFix);
-    sumGeometry.assign({static_cast<std::int64_t>(length), static_cast<std::int64_t>(drawFirst),
-                        static_cast<std::int64_t>(drawEnd), static_cast<std::int64_t>(columns)});
+    const SumGeometry sumGeometry{
+        .length = length, .drawFirst = drawFirst, .drawEnd = drawEnd, .columns = columns};
     sumKey.clear();
     appendPartsKey(parts, sumKey);
     const std::size_t visibleCount = drawEnd - drawFirst;
@@ -982,21 +974,17 @@ void Compare::appendComparison(FrameHeaderValues& header, const Crop& crop, std:
 
     // The recomputations under way this frame, which share its kSumRefreshSamples, so that many
     // at once (every match moved) take no longer per frame than one.
-    const auto pending = [&](const BlockStats& stats, const SumRefresh& refresh,
-                             const std::vector<std::int64_t>& key, const Kept& kept) {
-        return stats.fits(length, block) &&
-                       (refresh.remaining > 0 || !kept.holds(key, sweep.number))
+    const auto pending = [&](const auto& levels) {
+        return levels.stats.fits(length, block) && (levels.refresh.remaining > 0 ||
+                                                    !levels.kept.holds(levels.key, sweep.number))
                    ? 1U
                    : 0U;
     };
-    std::size_t shares =
-        difference ? pending(differenceStats, differenceRefresh, differenceKey, differenceKept)
-                   : pending(rawSumStats, rawSumRefresh, rawSumKey, rawSumKept) +
-                         pending(fixedSumStats, fixedSumRefresh, fixedSumKey, fixedSumKept);
+    std::size_t shares = difference ? pending(differenceSum) : pending(rawSum) + pending(fixedSum);
     for (const std::uint64_t serial : lanes.order()) {
         const Lane& lane = lanes.lane(serial);
-        if (!lane.fixedKey.empty()) {
-            shares += pending(lane.fixedStats, lane.fixedRefresh, lane.fixedKey, lane.fixedKept);
+        if (lane.shifting) {
+            shares += pending(lane.shifted);
         }
     }
     if (!sumRebuilt && (sumRefresh.remaining > 0 || !sumKept.holds(sumKey, sweep.number))) {
@@ -1012,25 +1000,21 @@ void Compare::appendComparison(FrameHeaderValues& header, const Crop& crop, std:
     // way; in the difference, as far as its parts are shifted and their filters read.
     const Reach fixReach{.before = maxOffset, .after = maxOffset};
     const bool differenceMeasured =
-        difference &&
-        updateSumStats(differenceStats, differenceRefresh, differenceKey, differenceKept,
-                       differenceParts, reachOf(differenceParts), length, block, shares);
+        difference && updateSumStats(differenceSum, differenceParts, reachOf(differenceParts),
+                                     length, block, shares);
     const bool rawMeasured =
-        !difference && updateSumStats(rawSumStats, rawSumRefresh, rawSumKey, rawSumKept, rawParts,
-                                      {}, length, block, shares);
+        !difference && updateSumStats(rawSum, rawParts, {}, length, block, shares);
     bool fixedMeasured =
-        !difference && updateSumStats(fixedSumStats, fixedSumRefresh, fixedSumKey, fixedSumKept,
-                                      fixedParts, fixReach, length, block, shares);
+        !difference && updateSumStats(fixedSum, fixedParts, fixReach, length, block, shares);
     for (const std::uint64_t serial : lanes.order()) {
         Lane& lane = lanes.lane(serial);
-        if (lane.fixedKey.empty()) {
+        if (!lane.shifting) {
             continue;
         }
         onePart.assign(1, *shiftedPart(serial));
         fixedMeasured =
-            updateSumStats(lane.fixedStats, lane.fixedRefresh, lane.fixedKey, lane.fixedKept,
-                           onePart, difference ? reachOf(onePart) : fixReach, length, block,
-                           shares) ||
+            updateSumStats(lane.shifted, onePart, difference ? reachOf(onePart) : fixReach, length,
+                           block, shares) ||
             fixedMeasured;
     }
 
@@ -1065,14 +1049,14 @@ void Compare::appendComparison(FrameHeaderValues& header, const Crop& crop, std:
             const bool shifted = earliest != 0 || latest != 0;
             collectEnergies(shifted ? std::span<const Positions>(fixedRanges)
                                     : std::span<const Positions>(visible),
-                            length, block, differenceParts, differenceStats, trackEnergies,
+                            length, block, differenceParts, differenceSum.stats, trackEnergies,
                             energySpans, sumEnergies);
             comparisonCache.nullDepth = static_cast<float>(
                 nullDepthOfBlocks(energySpans, sumEnergies, block, ownPart(differenceParts)));
         } else {
-            collectEnergies(visible, length, block, rawParts, rawSumStats, trackEnergies,
+            collectEnergies(visible, length, block, rawParts, rawSum.stats, trackEnergies,
                             energySpans, sumEnergies);
-            collectEnergies(fixedRanges, length, block, fixedParts, fixedSumStats,
+            collectEnergies(fixedRanges, length, block, fixedParts, fixedSum.stats,
                             fixedTrackEnergies, fixedEnergySpans, fixedSumEnergies);
             comparisonCache.sumGain =
                 static_cast<float>(overlapGainOfBlocks(energySpans, sumEnergies, block));
@@ -1102,10 +1086,13 @@ void Compare::appendComparison(FrameHeaderValues& header, const Crop& crop, std:
         sumReduction.update(0, visibleCount, readVisibleSum, sumSeamList);
         lastSumGeometry = sumGeometry;
         (void)sumKept.follows(sumKey, sweep.number);
+        sumRolled = false;
         sumRefresh = {};
     } else {
         const Reach reach = difference ? reachOf(parts) : previewFix ? fixReach : Reach{};
-        if (!sumKept.follows(sumKey, sweep.number)) {
+        const bool held = sumKept.follows(sumKey, sweep.number);
+        sumRolled = false;
+        if (!held) {
             // Other parts, or frames that left the sum out: every column again, over the next
             // frames, from left to right; this frame's changes with them (updateSumStats).
             sumRefresh.remaining = visibleCount;
@@ -1377,8 +1364,13 @@ void Compare::renderCompare(FrameHeaderValues header, const Window& window, std:
     // The view as zoomed: a triggered window starts a different fraction of a sample in each
     // frame, which moves the samples shown by one now and then, and that is not another view.
     const Crop view = cropOf(static_cast<double>(count), 0.0, window.cropStart, window.cropEnd);
-    if (const auto lane = matchToSearch(header.laneSet, view.first, view.end, count, now, start,
-                                        window.viewStart, window.viewEnd)) {
+    if (const auto lane = matchToSearch(header.laneSet,
+                                        {.first = view.first,
+                                         .end = view.end,
+                                         .length = count,
+                                         .viewStart = window.viewStart,
+                                         .viewEnd = window.viewEnd},
+                                        now, start)) {
         const auto [searchFrom, searchTo] =
             difference ? alignWindow(*lane)
                        : std::pair<std::int64_t, std::int64_t>{searchFirst, end};
@@ -1523,11 +1515,11 @@ void Compare::renderCompare(FrameHeaderValues header, const Window& window, std:
                 addAlignedPart(laneSources[lane], laneStart, feed, position, into);
             return held.first == 0 && held.end == into.size();
         };
-        feedKey(feed, feedScratch);
-        if (feedScratch != shown.rolledFeed) {
+        if (const std::optional<FeedKey> rolledFrom = feedKey(feed);
+            rolledFrom != shown.rolledFeed) {
             // Columns rolled from another feed are not this one's: all reduced again.
             roll.clear();
-            shown.rolledFeed = feedScratch;
+            shown.rolledFeed = rolledFrom;
         }
         if (rolling) {
             addColumns(roll.update(
@@ -1568,13 +1560,17 @@ void Compare::renderCompare(FrameHeaderValues header, const Window& window, std:
     // The sum lane, its parts as previewed. Rolling, it keeps its columns too, through a reader
     // that adds the parts, for as long as the parts stay the same.
     const std::vector<SumPart>& parts = shownParts(previewFix);
-    sumKey.assign({static_cast<std::int64_t>(count), static_cast<std::int64_t>(columns)});
-    appendPartsKey(parts, sumKey);
+    rollKey.count = count;
+    rollKey.columns = columns;
+    rollKey.parts.clear();
+    appendPartsKey(parts, rollKey.parts);
     // Rolled columns are kept by the audio's own positions, which nothing rewrites: only other
     // parts make them stale, not a frame that left them out.
-    if (sumKey != sumKept.key) {
+    if (!sumRolled || rollKey != rolledSumKey) {
         sumRoll.clear();
-        sumKept.key = sumKey;
+        rolledSumKey = rollKey;
+        sumRolled = true;
+        sumKept = {};
     }
     // Positions position + i of the window show a part's sample at position + i + offset, and
     // silence beyond the window. False if a part's capture does not hold its samples yet.

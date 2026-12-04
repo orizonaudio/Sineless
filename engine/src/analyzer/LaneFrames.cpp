@@ -80,9 +80,9 @@ void LaneFrames::drawSweep(const Settings& settings, const Commands& command,
     for (std::size_t laneIndex = 0; laneIndex < lanes.order().size(); ++laneIndex) {
         Lane& lane = lanes.lane(lanes.order()[laneIndex]);
         const SumPart feed = compare.laneFeed(laneIndex);
-        Compare::feedKey(feed, feedScratch);
-        if (feedScratch != lane.reducedFeed) {
-            lane.reducedFeed = feedScratch;
+        const std::optional<FeedKey> drawnFrom = Compare::feedKey(feed);
+        if (drawnFrom != lane.reducedFeed) {
+            lane.reducedFeed = drawnFrom;
             lane.feedRefresh = {.cursor = 0, .remaining = visibleCount};
         }
         compare.sweep.feedShares += lane.feedRefresh.remaining > 0 ? 1 : 0;
@@ -367,10 +367,10 @@ bool LaneFrames::renderWindow(const SampleSource& ownSource, const Window& windo
         const SampleSource* const source = laneSource.source;
         const std::uint64_t laneStart = laneSource.start;
         const int channels = laneSource.channels;
-        if (!lane.rolledFeed.empty()) {
+        if (lane.rolledFeed) {
             // Rolled through an alignment, while compared: as recorded now, all of them again.
             lane.roll.clear();
-            lane.rolledFeed.clear();
+            lane.rolledFeed.reset();
         }
         if (rolling) {
             const auto values = lane.roll.update(
