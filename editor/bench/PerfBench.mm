@@ -1,10 +1,10 @@
 // Performance benchmark: the real editor page in a real WKWebView, showing tracks that play in
 // real time, as in a host. Reports the CPU of this process (by thread) and of the WebKit
 // processes it starts, resident memory, the frames the page receives and draws, and the page's
-// time per frame. Where the editor draws the traces natively (macOS, AD-30), frames/s, the time
-// between new frames, the share that came late and the CPU per frame all count the frames its
-// layer presents (PresentedCounts, from Metal's presented times), and the page's lines count the
-// copies it receives, which are fewer.
+// time per frame. Where the editor draws the traces natively (macOS, AD-30), the figures are the
+// layer's: frames/s and the CPU per frame count the frames it submits, the time between new
+// frames and the share that came late the frames that reached the screen (PresentedCounts, from
+// Metal's presented times). The page's lines count the copies it receives, which are fewer.
 //
 //   perf_bench [--lanes=7] [--mode=multi|single] [--compare] [--timebase=beats|free|trigger]
 //              [--beatspan=fourBars] [--span=4] [--rate=48000] [--tempo=120]
@@ -1042,7 +1042,8 @@ int run(const Options& options)
                         received > 0 ? delta("receiveMs") / received : 0.0,
                         drawn > 0 ? delta("drawMs") / drawn : 0.0, to.page.value("maxDrawMs", 0.0));
             // CPU per frame drawn, in ms: the cost of a frame, whatever the frame rate. Natively
-            // the frames are the layer's: the page takes a copy of some, and draws none.
+            // the frames are those the layer submitted, as frames/s counts them: the page takes a
+            // copy of some, and draws none.
             const double costFrames =
                 interval.native ? interval.framesPerSecond * interval.seconds : drawn;
             const auto perFrame = [&](double coreShare) {
