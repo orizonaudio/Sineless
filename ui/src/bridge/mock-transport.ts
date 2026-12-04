@@ -669,7 +669,7 @@ export class MockTransport implements Transport {
       : this.triggerTime(time, span) - this.position() * span;
   }
 
-  // A frozen Trigger or Free view, placed as the engine places it (Analyzer.cpp): the last live
+  // A frozen Trigger or Free view, placed as the engine places it (WindowPlacement): the last live
   // window's trigger point stays put, where the Position puts it unless too little is held after
   // it, or its right edge when either window runs free (the newest audio held when there was no
   // live window); the view pans back from there to the oldest of the frozenHoldSeconds of audio
