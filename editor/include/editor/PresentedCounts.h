@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 
 namespace orizon::editor {
@@ -33,6 +34,8 @@ public:
         // Frames by the refreshes since the frame before: [0] one, [1] two, and the last
         // kIntervalCounts or more. Their sum is the intervals judged.
         std::array<std::uint64_t, kIntervalCounts> intervals{};
+        // The display's period the newest interval was counted in, in seconds; 0 before any.
+        double periodSeconds = 0.0;
     };
 
     // `periodSeconds`: the display's refresh period when the drawable was drawn; 0 if unknown.
@@ -47,8 +50,31 @@ private:
     std::atomic<std::uint64_t> dropped{0};
     std::atomic<std::uint64_t> withoutNewFrame{0};
     std::array<std::atomic<std::uint64_t>, kIntervalCounts> intervals{};
+    std::atomic<double> period{0.0};
     std::atomic<double> last{0.0};
 };
+
+// How evenly frames reached the screen, read from the intervals PresentedCounts counted over a
+// run, by the page's own definitions of the same figures (ui/src/frame-times.ts), so that a
+// benchmark judges the native layer's frames as it judges the page's: an interval is late when it
+// lasted more refreshes than a frame is held for by design (`ticksPerFrame`, AD-12's n: the
+// page's "more than half a tick past the interval aimed for", in whole refreshes), and the median
+// and percentiles are the intervals in order at the page's index, round(fraction x (count - 1)).
+// In milliseconds, refreshes times the display's period. An interval in the last count lasted
+// kIntervalCounts refreshes or more, so a figure that falls there is a lower bound. With no
+// interval judged, or no period, every figure is NaN: nothing was measured, which is not 0 ms.
+struct PresentedIntervals
+{
+    std::uint64_t count = 0; // The intervals judged: the share's denominator.
+    double medianMs = std::numeric_limits<double>::quiet_NaN();
+    double p95Ms = std::numeric_limits<double>::quiet_NaN();
+    double p99Ms = std::numeric_limits<double>::quiet_NaN();
+    double maxMs = std::numeric_limits<double>::quiet_NaN();
+    double lateShare = std::numeric_limits<double>::quiet_NaN();
+};
+[[nodiscard]] PresentedIntervals
+presentedIntervals(const std::array<std::uint64_t, PresentedCounts::kIntervalCounts>& intervals,
+                   int ticksPerFrame, double periodSeconds);
 
 // How long pictures take from the display link's callback that drew them to the screen (Metal's
 // presented time less the callback's, in seconds): the median of the last kPictures presented, so

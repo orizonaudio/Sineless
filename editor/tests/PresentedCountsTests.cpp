@@ -1,9 +1,13 @@
 #include "editor/PresentedCounts.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+#include <string>
 #include <vector>
 
 namespace orizon::editor {
@@ -81,6 +85,8 @@ TEST(PresentedCounts, CountsFramesByTheRefreshesSinceTheLast)
                                                                                    0, 0, 1, 2};
         EXPECT_EQ(totals.intervals, expected) << rate;
         EXPECT_EQ(totals.presented, 8U) << rate;
+        // With the period they were counted in, which turns them back into time.
+        EXPECT_DOUBLE_EQ(totals.periodSeconds, period) << rate;
     }
 }
 
@@ -99,6 +105,7 @@ TEST(PresentedCounts, CountsNoIntervalWhereNoneIsJudged)
     PresentedCounts counts;
     counts.add(10.0, period);
     EXPECT_EQ(intervals(counts), 0U) << "the first frame";
+    EXPECT_EQ(counts.totals().periodSeconds, 0.0) << "no interval, no period";
     counts.add(0.0, period);
     EXPECT_EQ(intervals(counts), 0U) << "a dropped drawable";
     counts.add(10.0 + period, 0.0);
@@ -108,6 +115,136 @@ TEST(PresentedCounts, CountsNoIntervalWhereNoneIsJudged)
     EXPECT_EQ(intervals(counts), 0U) << "the first after a pause";
     counts.add(20.0 + period, period);
     EXPECT_EQ(intervals(counts), 1U);
+}
+
+// A display's rate and the refreshes a frame is held for there by design (AD-12), from the cases
+// the page's and the engine's pacing share.
+struct Paced
+{
+    double rateHz = 0.0;
+    int ticksPerFrame = 1;
+};
+
+std::vector<Paced> pacedDisplays()
+{
+    std::ifstream file(std::string(ORIZON_PROTOCOL_TEST_DATA_DIR) + "/ticks-per-frame.json");
+    const nlohmann::json shared = nlohmann::json::parse(file);
+    std::vector<Paced> out;
+    for (const nlohmann::json& each : shared.at("cases")) {
+        // A real display measured for the first time: the cases at a line's edge test the rule.
+        if (each.contains("rateHz") && !each.contains("previous")) {
+            out.push_back({.rateHz = each.at("rateHz").get<double>(),
+                           .ticksPerFrame = each.at("n").get<int>()});
+        }
+    }
+    return out;
+}
+
+std::string pacedName(const ::testing::TestParamInfo<Paced>& info)
+{
+    std::string rate = std::to_string(info.param.rateHz);
+    rate.erase(rate.find_last_not_of('0') + 1);
+    std::ranges::replace(rate, '.', '_');
+    return "At" + rate + "HzHeld" + std::to_string(info.param.ticksPerFrame);
+}
+
+class PresentedIntervalsAtEachPacing : public ::testing::TestWithParam<Paced>
+{
+protected:
+    // A hundred intervals: `late` of them a refresh longer than the frames are held for, the
+    // rest on time.
+    [[nodiscard]] PresentedIntervals hundred(std::uint64_t late) const
+    {
+        std::array<std::uint64_t, PresentedCounts::kIntervalCounts> intervals{};
+        const auto held = static_cast<std::size_t>(GetParam().ticksPerFrame);
+        intervals.at(held - 1) = 100 - late;
+        intervals.at(held) = late;
+        return presentedIntervals(intervals, GetParam().ticksPerFrame, 1.0 / GetParam().rateHz);
+    }
+    [[nodiscard]] double refreshes(int count) const { return count * 1000.0 / GetParam().rateHz; }
+};
+
+// What the benchmark judges a native run by, at every display's pacing: frames that come as many
+// refreshes apart as they are held for are on time, and every figure is that interval; a frame a
+// refresh later is late, and counts in the share. So a run that skips a refresh now and then
+// fails the benchmark's limit on late frames, and a steady one passes.
+TEST_P(PresentedIntervalsAtEachPacing, JudgesAFrameLateWhenItComesARefreshAfterItWasDue)
+{
+    const int held = GetParam().ticksPerFrame;
+    const PresentedIntervals steady = hundred(0);
+    EXPECT_EQ(steady.count, 100U);
+    EXPECT_DOUBLE_EQ(steady.lateShare, 0.0);
+    for (const double figure : {steady.medianMs, steady.p95Ms, steady.p99Ms, steady.maxMs}) {
+        EXPECT_DOUBLE_EQ(figure, refreshes(held));
+    }
+    const PresentedIntervals six = hundred(6);
+    EXPECT_DOUBLE_EQ(six.lateShare, 0.06);
+    EXPECT_DOUBLE_EQ(six.medianMs, refreshes(held));
+    EXPECT_DOUBLE_EQ(six.p95Ms, refreshes(held + 1));
+    EXPECT_DOUBLE_EQ(six.maxMs, refreshes(held + 1));
+}
+
+// The 99th percentile is the interval the page's rule picks (frame-times.ts): of a hundred, the
+// one before the longest. One late frame does not move it, two do.
+TEST_P(PresentedIntervalsAtEachPacing, PicksThePercentilesAsThePageDoes)
+{
+    const int held = GetParam().ticksPerFrame;
+    EXPECT_DOUBLE_EQ(hundred(1).p99Ms, refreshes(held));
+    EXPECT_DOUBLE_EQ(hundred(1).maxMs, refreshes(held + 1));
+    EXPECT_DOUBLE_EQ(hundred(2).p99Ms, refreshes(held + 1));
+    EXPECT_DOUBLE_EQ(hundred(5).p95Ms, refreshes(held));
+    EXPECT_DOUBLE_EQ(hundred(6).p95Ms, refreshes(held + 1));
+    // The median of a hundred is the fifty-first in order (index 50, as the page rounds 49.5).
+    EXPECT_DOUBLE_EQ(hundred(49).medianMs, refreshes(held));
+    EXPECT_DOUBLE_EQ(hundred(50).medianMs, refreshes(held + 1));
+}
+
+// A frame that came sooner than frames are held for is not late, and a stall is: one as long as
+// the last count or longer reads as at least that many refreshes.
+TEST_P(PresentedIntervalsAtEachPacing, JudgesAStallLateAndAnEarlyFrameNot)
+{
+    const int held = GetParam().ticksPerFrame;
+    std::array<std::uint64_t, PresentedCounts::kIntervalCounts> intervals{};
+    intervals.at(0) += 10; // One refresh apart: early wherever frames are held for more.
+    intervals.at(static_cast<std::size_t>(held) - 1) += 89;
+    intervals.back() += 1;
+    const PresentedIntervals figures = presentedIntervals(intervals, held, 1.0 / GetParam().rateHz);
+    EXPECT_EQ(figures.count, 100U);
+    EXPECT_DOUBLE_EQ(figures.lateShare, 0.01);
+    EXPECT_DOUBLE_EQ(figures.maxMs, refreshes(static_cast<int>(PresentedCounts::kIntervalCounts)));
+}
+
+INSTANTIATE_TEST_SUITE_P(Displays, PresentedIntervalsAtEachPacing,
+                         ::testing::ValuesIn(pacedDisplays()), pacedName);
+
+// The pacing's cases reach every count of refreshes a frame is held for.
+TEST(PresentedIntervals, CoverEveryPacing)
+{
+    int most = 0;
+    for (const Paced& each : pacedDisplays()) {
+        most = std::max(most, each.ticksPerFrame);
+    }
+    EXPECT_GE(most, 3);
+    EXPECT_LT(static_cast<std::size_t>(most), PresentedCounts::kIntervalCounts)
+        << "a frame a refresh late needs a count of its own";
+}
+
+// Nothing measured is not a perfect run: with no interval judged, or no period known, every
+// figure is "no value", so a benchmark cannot pass its limits on a run that showed nothing.
+TEST(PresentedIntervals, GiveNoValueWhenNothingWasMeasured)
+{
+    const std::array<std::uint64_t, PresentedCounts::kIntervalCounts> none{};
+    std::array<std::uint64_t, PresentedCounts::kIntervalCounts> some{};
+    some.at(0) = 100;
+    for (const PresentedIntervals& figures :
+         {presentedIntervals(none, 1, 1.0 / 60.0), presentedIntervals(some, 1, 0.0),
+          presentedIntervals(some, 1, std::nan(""))}) {
+        for (const double figure :
+             {figures.medianMs, figures.p95Ms, figures.p99Ms, figures.maxMs, figures.lateShare}) {
+            EXPECT_TRUE(std::isnan(figure));
+        }
+    }
+    EXPECT_EQ(presentedIntervals(none, 1, 1.0 / 60.0).count, 0U);
 }
 
 // A dropped drawable (presented time 0.0) is counted dropped and is no time: the interval runs on
