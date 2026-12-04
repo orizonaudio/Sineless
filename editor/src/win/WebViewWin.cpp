@@ -1,5 +1,6 @@
 #include "EmbeddedAssets.h"
 #include "editor/OpenLink.h"
+#include "editor/PointerHold.h"
 #include "editor/WebView.h"
 
 // windows.h first: the other Windows headers depend on it. Not the lean variant: WebView2.h needs
@@ -14,8 +15,10 @@
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
 #include <chrono>
+#include <cmath>
 #include <cwchar>
 #include <deque>
+#include <functional>
 #include <iterator>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -53,6 +56,7 @@ constexpr const wchar_t* kFrameUrl = L"orizon://ui/frame";
 // The key script's reports share the page's channel; control messages are JSON objects.
 constexpr std::wstring_view kFocusPrefix = L"orizonFocus:";
 constexpr std::wstring_view kKeyPrefix = L"orizonKey:";
+constexpr std::wstring_view kHoldPrefix = L"orizonHold:";
 
 // Keystrokes go to the host unless the user is typing into the page. WebView2 runs in another
 // process, so the host never sees the page's keys: shortcuts arrive as AcceleratorKeyPressed
@@ -80,11 +84,23 @@ constexpr const wchar_t* kKeyScript = LR"JS(
 })();
 )JS";
 
+// The editor's pointer hold for the page (ui/src/components/pointer-hold.ts): the page asks for it
+// when a value is pressed and when the drag ends; the travel comes back through onTravel.
+constexpr const wchar_t* kPointerHoldScript = LR"JS(
+(() => {
+  const post = (what) => window.chrome.webview.postMessage("orizonHold:" + what);
+  window.orizonPointerHold = { start: () => post("start"), end: () => post("end"),
+                               onTravel: undefined };
+})();
+)JS";
+
 // The page's background (--sl-case in ui/src/tokens.css), shown until the page draws.
 constexpr COREWEBVIEW2_COLOR kBackground{255, 0x1c, 0x1c, 0x20};
 constexpr wchar_t kContainerClass[] = L"OrizonSinelessWebViewHost";
 constexpr UINT_PTR kVisibilityTimer = 1;
 constexpr UINT kVisibilityInterval = 250; // ms
+// While a value is dragged: reads the pointer and moves it back, as often as Windows allows.
+constexpr UINT_PTR kHoldTimer = 2;
 
 void paintFailure(HWND window);
 
@@ -180,6 +196,90 @@ std::string narrow(std::wstring_view text)
     return utf8;
 }
 
+// The real pointer, in physical pixels of the screen, y down. WebView2 gives the editor's process
+// no mouse events and Windows has no call that dissociates the pointer from the mouse, so a hold
+// reads positions and moves the pointer back (the view's timer does), as iPlug2 does on Windows.
+// Shown and hidden from the host's UI thread: its show count is the one that counts over the
+// editor, since WebView2's input window is a child of ours or, under a DPI-unaware parent, ours.
+class PointerControlWin final : public PointerControl
+{
+public:
+    ScreenPoint position() override
+    {
+        POINT point{};
+        GetPhysicalCursorPos(&point);
+        return {.x = static_cast<double>(point.x), .y = static_cast<double>(point.y)};
+    }
+    // GetAsyncKeyState reads the physical buttons, whichever is the primary one.
+    bool primaryButtonDown() override
+    {
+        const int button = GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON;
+        return (GetAsyncKeyState(button) & 0x8000) != 0;
+    }
+    double now() override
+    {
+        LARGE_INTEGER count{};
+        LARGE_INTEGER frequency{};
+        QueryPerformanceCounter(&count);
+        QueryPerformanceFrequency(&frequency);
+        return static_cast<double>(count.QuadPart) / static_cast<double>(frequency.QuadPart);
+    }
+    void hide() override { ShowCursor(FALSE); }
+    void show() override { ShowCursor(TRUE); }
+    // Nothing to call: the view's timer keeps the pointer in place during a hold.
+    void freeze() override {}
+    void unfreeze() override {}
+    void warp(ScreenPoint point) override
+    {
+        SetPhysicalCursorPos(static_cast<int>(std::lround(point.x)),
+                             static_cast<int>(std::lround(point.y)));
+    }
+};
+
+// A pointer in the page's CSS pixels, the unit a hold reports travel in, over one in physical
+// pixels: the real one, or the tests'.
+class ScaledPointer final : public PointerControl
+{
+public:
+    void wrap(PointerControl& physical) { pointer = &physical; }
+    // Physical pixels per CSS pixel.
+    void setScale(double pixelsPerCssPixel) { scale = pixelsPerCssPixel; }
+
+    ScreenPoint position() override
+    {
+        const ScreenPoint at = pointer->position();
+        return {.x = at.x / scale, .y = at.y / scale};
+    }
+    bool primaryButtonDown() override { return pointer->primaryButtonDown(); }
+    double now() override { return pointer->now(); }
+    void hide() override { pointer->hide(); }
+    void show() override { pointer->show(); }
+    void freeze() override { pointer->freeze(); }
+    void unfreeze() override { pointer->unfreeze(); }
+    void warp(ScreenPoint point) override
+    {
+        pointer->warp({.x = std::round(point.x * scale), .y = std::round(point.y * scale)});
+    }
+
+private:
+    PointerControl* pointer = nullptr;
+    double scale = 1.0;
+};
+
+// For tests: the pointer, the Shift key and the scale that views created from now on hold with.
+struct PointerForTests
+{
+    PointerControl* physical = nullptr;
+    std::function<bool()> shiftDown;
+    double scale = 0;
+};
+
+PointerForTests& pointerForTests()
+{
+    static PointerForTests pointer;
+    return pointer;
+}
+
 // WebView2 keeps its profile in a user-data folder. The default sits next to the host's
 // executable, which may not be writable, so it is set explicitly:
 // %LOCALAPPDATA%\Orizon Audio\Sineless\WebView2-<kProfileVersion>.
@@ -236,6 +336,8 @@ public:
     [[nodiscard]] void* nativeView() const override { return parent; }
     void evaluate(std::string_view script, std::function<void(std::string)> done) override;
     bool terminateProcessForTests(bool browser);
+    // Physical pixels per CSS pixel of the page, as a hold measures the pointer's travel.
+    [[nodiscard]] double pointerScale() const;
 
 private:
     // Lets WebView2's completion handlers, which may run after this object is gone, find it.
@@ -247,6 +349,10 @@ private:
     static LRESULT CALLBACK containerProcedure(HWND handle, UINT message, WPARAM wParam,
                                                LPARAM lParam);
     void updateVisibility();
+    void startPointerHold();
+    void holdTick();
+    void endPointerHold();
+    void reportTravel(double travel, bool fine, std::function<void()> done);
     // Shows why WebView2 could not start, painted by the container instead of the page.
     void showFailure(HRESULT result);
     void showMessage(const wchar_t* text);
@@ -290,6 +396,14 @@ private:
     ComPtr<ICoreWebView2Deferral> frameDeferral;
     std::vector<std::byte> heldFrame;
     bool hasHeldFrame = false;
+    // The pointer hold (AD-28): the pointer it holds, in CSS pixels, where it keeps it, and the
+    // scale and Shift key the tests gave, if any.
+    PointerControlWin realPointer;
+    ScaledPointer pointer;
+    std::function<bool()> shiftDown;
+    double scaleForTests = 0;
+    ScreenPoint anchor;
+    std::unique_ptr<PointerHold> pointerHold;
 };
 
 WebViewWin::WebViewWin(HWND parentWindow, int initialWidth, int initialHeight,
@@ -299,6 +413,20 @@ WebViewWin::WebViewWin(HWND parentWindow, int initialWidth, int initialHeight,
 {
     link->owner = this;
     pinThisModule();
+    {
+        const PointerForTests& forTests = pointerForTests();
+        pointer.wrap(forTests.physical != nullptr ? *forTests.physical : realPointer);
+        if (forTests.shiftDown) {
+            shiftDown = forTests.shiftDown;
+        } else {
+            shiftDown = [] { return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0; };
+        }
+        scaleForTests = forTests.scale;
+        pointerHold = std::make_unique<PointerHold>(
+            pointer, [this](double travel, bool fine, std::function<void()> done) {
+                reportTravel(travel, fine, std::move(done));
+            });
+    }
     {
         static const HBRUSH background =
             CreateSolidBrush(RGB(kBackground.R, kBackground.G, kBackground.B));
@@ -358,6 +486,7 @@ WebViewWin::WebViewWin(HWND parentWindow, int initialWidth, int initialHeight,
 WebViewWin::~WebViewWin()
 {
     link->owner = nullptr;
+    endPointerHold(); // Never leaves the pointer hidden.
     if (frameDeferral) {
         frameDeferral->Complete(); // Never leave the page's request hanging.
     }
@@ -385,6 +514,10 @@ LRESULT CALLBACK WebViewWin::containerProcedure(HWND handle, UINT message, WPARA
     auto* self = reinterpret_cast<WebViewWin*>(GetWindowLongPtrW(handle, GWLP_USERDATA));
     if (self != nullptr && message == WM_TIMER && wParam == kVisibilityTimer) {
         self->updateVisibility();
+        return 0;
+    }
+    if (self != nullptr && message == WM_TIMER && wParam == kHoldTimer) {
+        self->holdTick();
         return 0;
     }
     if (message == WM_PAINT && GetWindowTextLengthW(handle) > 0) {
@@ -423,6 +556,7 @@ void WebViewWin::processFailed(ICoreWebView2ProcessFailedEventArgs* args)
     COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
     args->get_ProcessFailedKind(&kind);
     if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
+        endPointerHold();                 // The page that held it is gone.
         controller->put_IsVisible(FALSE); // Shows the message underneath.
         showMessage(L"The editor stopped: its WebView2 browser exited.\n"
                     L"Close and reopen the editor.");
@@ -432,6 +566,7 @@ void WebViewWin::processFailed(ICoreWebView2ProcessFailedEventArgs* args)
         kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
         return; // GPU and utility processes, and subframes, recover by themselves.
     }
+    endPointerHold(); // The page that held it is gone.
     const auto now = std::chrono::steady_clock::now();
     while (!reloads.empty() && now - reloads.front() > std::chrono::minutes(1)) {
         reloads.pop_front();
@@ -589,6 +724,7 @@ void WebViewWin::controllerCreated(ICoreWebView2Controller* created)
             .Get(),
         &acceleratorToken);
     core->AddScriptToExecuteOnDocumentCreated(kKeyScript, nullptr);
+    core->AddScriptToExecuteOnDocumentCreated(kPointerHoldScript, nullptr);
     core->AddWebResourceRequestedFilter(L"orizon://*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
     core->add_WebResourceRequested(
         Callback<ICoreWebView2WebResourceRequestedEventHandler>(
@@ -772,6 +908,15 @@ void WebViewWin::messageReceived(ICoreWebView2WebMessageReceivedEventArgs* args)
         forwardPageKey(std::wstring_view(body).substr(kKeyPrefix.size()));
         return;
     }
+    if (body.starts_with(kHoldPrefix)) {
+        const std::wstring_view request = std::wstring_view(body).substr(kHoldPrefix.size());
+        if (request == L"start") {
+            startPointerHold();
+        } else if (request == L"end") {
+            endPointerHold();
+        }
+        return;
+    }
     if (onMessage) {
         onMessage(*this, narrow(body));
     }
@@ -830,6 +975,92 @@ void WebViewWin::forwardPageKey(std::wstring_view report)
         keyData |= LPARAM{1} << 30;
     }
     PostMessageW(parent, isDown ? WM_KEYDOWN : WM_KEYUP, key, keyData);
+}
+
+// The container's width in physical pixels over the page's in CSS pixels. Read as a
+// per-monitor-aware thread: a DPI-unaware host window reports its size in 96-dpi units.
+double WebViewWin::pointerScale() const
+{
+    if (scaleForTests > 0) {
+        return scaleForTests;
+    }
+    RECT client{};
+    const DPI_AWARENESS_CONTEXT previous =
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    GetClientRect(container, &client);
+    if (previous != nullptr) {
+        SetThreadDpiAwarenessContext(previous);
+    }
+    return static_cast<double>(client.right) * scale / width;
+}
+
+// The page asked for the hold: a value was pressed. The press is where the pointer is now: no
+// mouse event reaches this process, and the page's own screen coordinates differ by hosting mode.
+void WebViewWin::startPointerHold()
+{
+    if (pointerHold->holding()) {
+        return;
+    }
+    pointer.setScale(pointerScale());
+    const ScreenPoint press = pointer.position();
+    pointerHold->pressed(press);
+    pointerHold->start();
+    if (!pointerHold->holding()) {
+        return; // The button is already up.
+    }
+    anchor = press;
+    SetTimer(container, kHoldTimer, USER_TIMER_MINIMUM, nullptr);
+}
+
+// The button first: where it reads up (released with no word from the page, or on the secure
+// desktop, where the pointer cannot be read either) the hold ends before a position is used. Then
+// the pointer's motion since the last tick, and the pointer back where it is kept. The position is
+// read again after the move, as iPlug2 does: where the move is not honoured (an absolute device),
+// the next tick measures from where the pointer is, so no motion counts twice.
+void WebViewWin::holdTick()
+{
+    if (pointerHold->holding()) {
+        pointerHold->poll();
+    }
+    if (!pointerHold->holding()) {
+        KillTimer(container, kHoldTimer);
+        return;
+    }
+    const ScreenPoint at = pointer.position();
+    const double motion = at.y - anchor.y;
+    if (at.x != anchor.x || at.y != anchor.y) {
+        pointer.warp(anchor);
+        anchor = pointer.position();
+    }
+    pointerHold->moved(motion, shiftDown(), pointer.now());
+}
+
+// The page says so after every drag, also one whose hold never started or has ended.
+void WebViewWin::endPointerHold()
+{
+    if (!pointerHold->holding()) {
+        return;
+    }
+    KillTimer(container, kHoldTimer);
+    pointerHold->end();
+}
+
+// In thousandths, as a whole number: the host may have set a locale whose decimal mark is a comma.
+void WebViewWin::reportTravel(double travel, bool fine, std::function<void()> done)
+{
+    const std::wstring script = L"window.orizonPointerHold?.onTravel?.(" +
+                                std::to_wstring(std::llround(travel * 1000)) + L" / 1000, " +
+                                (fine ? L"true" : L"false") + L")";
+    const HRESULT sent = core->ExecuteScript(
+        script.c_str(),
+        Callback<ICoreWebView2ExecuteScriptCompletedHandler>([done](HRESULT /*result*/,
+                                                                    LPCWSTR /*json*/) -> HRESULT {
+            done();
+            return S_OK;
+        }).Get());
+    if (FAILED(sent)) {
+        done();
+    }
 }
 
 bool WebViewWin::terminateProcessForTests(bool browser)
@@ -896,6 +1127,18 @@ void WebViewWin::evaluate(std::string_view script, std::function<void(std::strin
 void setBrowserFolderForTests(std::wstring folder)
 {
     browserFolderForTests() = std::move(folder);
+}
+
+void setPointerControlForTests(PointerControl* physical, std::function<bool()> shiftDown,
+                               double scale)
+{
+    pointerForTests() = {.physical = physical, .shiftDown = std::move(shiftDown), .scale = scale};
+}
+
+double pointerScaleForTests(WebView& view)
+{
+    const auto* windows = dynamic_cast<WebViewWin*>(&view);
+    return windows != nullptr ? windows->pointerScale() : 0;
 }
 
 bool terminateProcessForTests(WebView& view, bool browser)
