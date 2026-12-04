@@ -124,11 +124,16 @@ struct Options
 };
 
 // The options a named scenario sets. False if perf_bench cannot play it: it has no panning of its
-// own, and plays a Trigger scenario free-running, which is not the scenario its name means.
+// own, and plays a Trigger scenario free-running, which is not the scenario its name means; it
+// plays blocks of 10 ms, only the tracks shown and no track names, so not a scenario that sets its
+// own host block, more instances than it shows, or names. (A stepped scenario's steps it plays:
+// its analysis worker is the plugin's.)
 bool applyScenario(const std::string& name, Options& options)
 {
     const auto scenario = bench::scenarioNamed(name);
-    if (!scenario || scenario->frozenPan || scenario->timeBase == protocol::TimeBase::kTrigger) {
+    if (!scenario || scenario->frozenPan || scenario->timeBase == protocol::TimeBase::kTrigger ||
+        scenario->block != bench::Scenario{}.block || scenario->instances > scenario->tracks ||
+        scenario->named) {
         return false;
     }
     const auto nameOf = [](const auto& names, auto value) {

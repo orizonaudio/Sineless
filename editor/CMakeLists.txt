@@ -160,9 +160,13 @@ if(ORIZON_BENCH AND APPLE)
     set_source_files_properties(bench/PerfBench.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     if(BUILD_TESTING)
         # perf_bench refuses a scenario it cannot play, rather than playing another under its name:
-        # one that pans while frozen, one that is triggered (it plays free-running), and one that
-        # is not there. It refuses before it opens a window. (A zoomed one it plays: --view.)
-        foreach(scenario compare-15-frozen-pan single-triggered no-such-scenario)
+        # one that pans while frozen, one that is triggered (it plays free-running), ones that set
+        # track names, their own host block or more instances than they show (it plays 10 ms blocks
+        # and the shown tracks, unnamed), and one that is not there. It refuses before it opens a
+        # window. (A zoomed one it plays: --view.)
+        foreach(scenario compare-15-frozen-pan single-triggered multi-7-four-bars-stepped
+                         multi-7-four-bars-stepped-64 multi-7-of-64-instances-stepped
+                         no-such-scenario)
             add_test(NAME PerfBench.Refuses.${scenario}
                      COMMAND ${CMAKE_COMMAND} -DBENCH=$<TARGET_FILE:perf_bench>
                              -DARGS=--scenario=${scenario}
