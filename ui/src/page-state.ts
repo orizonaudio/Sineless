@@ -2,6 +2,7 @@
 // it; the others read it here. A part is handed the page as the few of these it reads.
 import type { TraceShape } from "../../protocol/src/enums.ts";
 import type { SettingsStore } from "./store/settings-store.ts";
+import type { MeterValues } from "./view/cursors.ts";
 import type { LaneSets } from "./view/lane-sets.ts";
 import type { Shown } from "./view/shown.ts";
 import type { ViewWindow } from "./view/zoom.ts";
@@ -30,6 +31,8 @@ export interface PageState {
   readonly view: ViewWindow;
   // Whether the page waits for a trigger, which dims the traces.
   readonly waiting: boolean;
+  // The Meter's values and source, as last sampled on the readout schedule.
+  readonly meter: { readonly values: MeterValues; readonly source: string };
   // How far back a frozen Seconds view is panned, in seconds.
   readonly panSeconds: number;
   // The overlaid trace highlighted, by its lane label's id.
