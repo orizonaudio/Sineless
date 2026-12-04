@@ -6,6 +6,7 @@
 #include "analyzer/FrameBody.h"
 #include "analyzer/FrameInputs.h"
 #include "analyzer/Freeze.h"
+#include "analyzer/LaneFrames.h"
 #include "analyzer/Lanes.h"
 #include "analyzer/Pacing.h"
 #include "analyzer/Readouts.h"
@@ -93,9 +94,6 @@ private:
     std::vector<std::byte> lastSent;
     bool produceLanes(const Settings& settings, const Commands& command,
                       std::vector<std::byte>& frame);
-    // `sampleRate` is the rate of the audio shown: frozen, the one it was held at.
-    bool renderLanes(const SampleSource& ownSource, const Window& window, std::uint64_t sampleCount,
-                     double sampleRate, const Commands& command, std::vector<std::byte>& frame);
     bool render(const SampleSource& source, const Settings& settings, double sampleRate,
                 const Window& window, std::uint64_t sampleCount, std::size_t columns,
                 std::vector<std::byte>& frame);
@@ -111,6 +109,7 @@ private:
     protocol::BeatSpan placedSpan = protocol::BeatSpan::kOneBar;
     analysis::Lanes lanes;
     analysis::Compare compare;
+    analysis::LaneFrames laneFrames;
     SweepImage image;
     std::optional<SweepWindow> imageWindow; // The window `image` was built for.
     TriggerState trigger;
@@ -130,8 +129,6 @@ private:
     std::vector<std::uint64_t> lastLiveFormats;
     // What decided the last frame made, besides its audio; none before the first.
     std::optional<analysis::FrameInputs> lastInputs;
-    // The lane channel the lanes' rolled columns, and the sum's, were reduced from.
-    protocol::ChannelView rolledLaneChannel = protocol::ChannelView::kMid;
     std::uint64_t lastEnd = 0;
     // New audio placed in the lanes between frames (advance), which the next frame draws.
     bool lanesPlaced = false;
@@ -153,12 +150,6 @@ private:
     int sweepStatsChannels = 0;
     protocol::ChannelView sweepStatsView = protocol::ChannelView::kMid;
     MeterBlocks sweepMeter;
-    // Reading a lane's image of two channels as its lane channel, which may be Mid or Side.
-    // The lanes' frame: one part read alone, a feed as a key, and where a lane is drawn again.
-    std::vector<SumPart> onePart;
-    std::vector<std::int64_t> feedScratch;
-    std::vector<SweepImage::Range> feedChanges;
-    std::vector<float> laneScratch;
     Settings frameSettings; // The settings of the frame being produced.
     std::vector<float> readScratch;
     std::vector<float> triggerSamples;
@@ -167,8 +158,6 @@ private:
     // The joins in a sweep's columns: the views', a lane's, and the Compare sum's (the playhead's
     // and every lane's).
     std::vector<std::size_t> viewSeams;
-    std::vector<std::size_t> laneSeams;
-    std::vector<std::vector<std::size_t>> lanesSeams; // Each Multi lane's, in lane order.
 };
 
 } // namespace orizon::engine
