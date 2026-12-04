@@ -108,7 +108,7 @@ double captureSeconds(double rate)
 }
 
 // Whether the capture keeps what a freeze in Trigger or Free holds at `rate`, for readers while the
-// audio thread writes on (the most the engine reads at once, as frozenLength in Analyzer.cpp).
+// audio thread writes on (the most the engine reads at once, as frozenLength in Freeze.h).
 bool captureHoldsTheFreeze(double rate)
 {
     return kSecondsFreezeSeconds * rate <=
@@ -2518,7 +2518,7 @@ INSTANTIATE_TEST_SUITE_P(EveryMode, LimitedSweep, ::testing::ValuesIn(everyMode(
 
 // The longest beat span whose sweep at `tempo` fits in the capture, which bounds what a freeze in
 // Beats mode holds. The freeze keeps a little less, leaving the audio thread a margin to write on
-// (frozenLength in Analyzer.cpp); spans grow by a third or more, so at these rates none falls in
+// (frozenLength in Freeze.h); spans grow by a third or more, so at these rates none falls in
 // that margin, and the test below would find one that did, its frozen frame not whole.
 std::size_t longestBeatSpanHeld(double rate, double tempo)
 {
@@ -2989,8 +2989,7 @@ INSTANTIATE_TEST_SUITE_P(MultiTrack, MixedFrozenLanes,
 // --- Lane lengths around the sweep tolerance ------------------------------------------------
 
 // The most two sweep lengths may differ, the shorter being `length`, for a lane to take the own
-// track's length: what sweepLengthsSimilar allows, and always one sample (sharedLength in
-// Analyzer.cpp).
+// track's length: what sweepLengthsSimilar allows, and always one sample (Lanes::sharedLength).
 std::uint64_t laneTolerance(std::uint64_t length)
 {
     std::uint64_t apart = 1;
