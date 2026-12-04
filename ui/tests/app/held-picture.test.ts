@@ -7,6 +7,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { SettingValue } from "../../../protocol/src/messages.ts";
 import { settingNames } from "../../../protocol/src/setting-values.ts";
 import type { SettingName } from "../../../protocol/src/settings.ts";
+import { mockTracks } from "../../src/bridge/mock-transport.ts";
 import { TraceRenderer } from "../../src/render/trace-renderer.ts";
 import { laneReadout } from "./compare-readout.ts";
 import {
@@ -72,6 +73,7 @@ const lastChip = () =>
 
 // The mock's other tracks, by the ids its tracks message gives them.
 const bass = 2;
+const hats = 3; // No name and no colour from the host.
 const secondKick = 4;
 
 describe.each(["stacked", "overlaid"])("held, %s", (viewLayout) => {
@@ -356,5 +358,36 @@ describe("a held picture follows each setting at once", () => {
     expect(pictures.levelLabels()).not.toBe(two);
     hostSets(early, "channelViews", ["left", "right"]);
     expect(pictures.levelLabels()).toBe(two);
+  });
+
+  // A track the host gives no colour takes its place's in the list of tracks: a new list that
+  // moves it recolours its lane. With the frames held, the traces are drawn again with the
+  // labels, in the new colour, not at whatever frame comes next.
+  test("a new list of tracks that moves an uncoloured track: the traces, drawn again", async () => {
+    const multi = await startTriggered({ displayMode: "multi" });
+    multi.transport.send({ type: "showTracks", ids: [bass, hats] });
+    await expect
+      .poll(() => window.orizonDebug?.lastFrame?.lanes.length)
+      .toBe(3);
+    const tracks = mockTracks.map(({ id, name, colour, own }) => ({
+      id,
+      name,
+      colour,
+      own,
+      instance: 0,
+      shown: own || id === bass || id === hats,
+    }));
+    await whileWaiting(multi, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const drawn = draws;
+      multi.deliver({
+        type: "tracks",
+        tracks: [
+          ...tracks.filter((track) => track.id === hats),
+          ...tracks.filter((track) => track.id !== hats),
+        ],
+      });
+      await expect.poll(() => draws).toBeGreaterThan(drawn);
+    });
   });
 });
