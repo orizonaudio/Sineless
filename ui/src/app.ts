@@ -459,10 +459,8 @@ export class OscilloscopeApp {
   // the Views popover's Channels list in Multi, and its count in the Views field.
   private tracks: readonly TrackEntry[] = [];
   private trackList: CheckList | undefined;
+  // The lanes the grid was last drawn for.
   private drawnLaneCount = 0;
-  // What the frame before said of its lanes: its lane set, its Compare lane (the sum or the
-  // difference, whose label follows it) and the views it drew.
-  private readonly frameLanesShown = new Inputs();
   private readonly viewsSummaryShown = new Inputs();
   // The Views field's names for screen readers, Single's and Multi's: the button carries the
   // current mode's.
@@ -476,8 +474,6 @@ export class OscilloscopeApp {
     this.store = store;
     this.debug = debug;
     this.shown = shownOf(undefined, this.laneSets, this.asked());
-    // Before any frame: no lane set, no Compare lane, no views drawn.
-    this.frameLanesShown.changed(0, undefined, 0);
     // Sizes the stylesheet shares with the engine: the minimum width, and the frame around the
     // screen, which the macOS editor draws its native traces inside.
     for (const [name, pixels] of [
@@ -612,7 +608,10 @@ export class OscilloscopeApp {
     }).observe(this.screen);
     this.watchPixelRatio();
     window.setInterval(() => {
-      this.statusDue(); // Without frames too: the chips say when none arrive.
+      // Without frames too: the chips say when none arrive.
+      if (this.passDue()) {
+        this.refresh(true);
+      }
     }, readoutInterval);
     this.resize();
   }
@@ -2632,29 +2631,12 @@ export class OscilloscopeApp {
       const wasFree = this.shown.freeRunning;
       const hadTempo = !this.shown.noTempo;
       this.reshow(frame);
-      // The host's tempo arriving, or not yet: the grid and labels follow.
-      if (frame.noTempo === hadTempo) {
-        this.drawScreen();
-      }
-      // A limited span labels the axis anew; a change below what the labels show does not.
-      const span = this.shown.spanSeconds;
-      if (
-        frame.freeRunning !== wasFree ||
-        Math.abs(span - this.labelledSpan) > 1e-3 * this.labelledSpan ||
-        this.triggerPointMoved()
-      ) {
-        this.placeLabels();
-        this.placeTriggerMarker();
-      }
       this.lastFrameTime = performance.now();
       this.debug.lastFrame = frame;
       this.debug.frameCount++;
-      if (this.waiting) {
-        this.waiting = false;
-        // A frame ends the wait: an editor drawing the traces stops dimming them too.
-        this.queueTraceView();
-      }
-      this.showFreeze();
+      // A frame ends the wait: the traces are no longer dimmed, by the page or by an editor
+      // drawing them.
+      this.waiting = false;
       // The engine may resume on its own (auto-freeze); a new freeze starts unpanned.
       if (!frame.frozen) {
         this.panSeconds = 0;
@@ -2667,25 +2649,24 @@ export class OscilloscopeApp {
         }
       }
       this.loop.submit(frame);
-      this.updateViewSummary();
-      this.updateReadoutChoices();
-      this.updateSourceChoices();
-      // A track joined or left, or the views drawn changed (a track turned mono): lanes, grid
-      // and labels change with it. A new lane set (a track checked, a renamed track) changes the
-      // labels, and so do as many of other views.
-      const lanesChanged = this.frameLanesShown.changed(
-        frame.laneSet,
-        frame.comparison?.lane,
-        this.shown.viewsMask,
-      );
-      if (this.shown.screenLanes.length !== this.drawnLaneCount) {
+      // The grid and the axis labels, where the frame moves them. The host's tempo arriving, or
+      // not yet; a track joined or left, or the views drawn changed (a track turned mono): the
+      // lanes, the grid and the labels change with it.
+      const span = this.shown.spanSeconds;
+      if (
+        frame.noTempo === hadTempo ||
+        this.shown.screenLanes.length !== this.drawnLaneCount
+      ) {
         this.drawScreen();
-        this.placeCursors();
-      } else if (lanesChanged) {
-        this.placeLaneLabels();
-        this.placeTriggerMarker();
+      } else if (
+        // A limited span labels the axis anew; a change below what the labels show does not.
+        frame.freeRunning !== wasFree ||
+        Math.abs(span - this.labelledSpan) > 1e-3 * this.labelledSpan ||
+        this.triggerPointMoved()
+      ) {
+        this.placeLabels();
       }
-      this.statusDue();
+      this.refresh(this.passDue());
     });
     this.backend.on("error", (message) => {
       this.showError(message);
@@ -2755,27 +2736,19 @@ export class OscilloscopeApp {
     });
   }
 
-  private statusDue(): void {
+  // Whether the readouts are due on their schedule, which this then moves on: one reading per
+  // readoutInterval, as frames arrive or, without frames, as the idle timer asks.
+  private passDue(): boolean {
     const now = performance.now();
     if (now < this.nextReadoutTime - 1) {
-      return;
+      return false;
     }
     // On schedule; more than a whole interval late, restarted from now.
     this.nextReadoutTime =
       now - this.nextReadoutTime < readoutInterval
         ? this.nextReadoutTime + readoutInterval
         : now + readoutInterval;
-    this.updateStatus();
-  }
-
-  private updateStatus(): void {
-    this.sampleStatus();
-    this.updateCursorReadout();
-    this.updateHover(); // Live data changes under a resting pointer.
-    const frame = this.shown.frame;
-    if (frame !== undefined) {
-      this.updateMatches(frame);
-    }
+    return true;
   }
 
   // Brings everything the page shows up to date with what it is drawn from, in one fixed order,
