@@ -1,5 +1,6 @@
 #pragma once
 
+#include "analyzer/CommandInbox.h"
 #include "analyzer/Reads.h"
 #include "engine/Analyzer.h"
 
@@ -25,25 +26,13 @@ class Analyzer::Impl
 public:
     explicit Impl(Engine& engine, const InstanceRegistry& registry);
 
-    // Device-pixel width of the trace area; no frames are produced while it is 0.
-    void setColumns(std::size_t columns);
-    void setFrozen(bool frozen);
-    // While frozen: how far back to move the view, in seconds.
-    void setPan(double seconds);
-    // Single mode: wait for the next trigger again.
-    void arm();
-    // View zoom: the part of the span on screen, as fractions. Out-of-range or reversed
-    // values are ignored. Only that part is reduced to screen columns.
-    void setView(double start, double end);
+    // The page's commands; the public class's setters write here, from any non-audio thread.
+    analysis::CommandInbox inbox;
+
     // The other tracks the multi-track view shows, by lane id: at most kMaxShownTracks with this
     // one, which is always shown. The selection is kept with the instance (Engine::shown), so that
     // it outlives this analyzer, but is not saved; a new instance shows its own track alone.
     void setShown(const std::vector<std::uint64_t>& ids);
-    // Compare view: whether the sum previews the fix.
-    void setPreviewFix(bool on);
-    // Draws the frame again at the next request, whatever has changed: for a page that has just
-    // loaded (or loaded again after its process ended) and has no frame yet.
-    void redraw();
     // The time free-running windows are paced by: monotonicNanos, or a simulated clock in tests.
     using Clock = std::function<std::uint64_t()>;
     void setClock(Clock clock) { clockNanos = std::move(clock); }
@@ -65,17 +54,7 @@ public:
     [[nodiscard]] const AnalysisWork& work() const { return counted.work; }
 
 private:
-    struct Commands
-    {
-        std::size_t columns = 0;
-        bool frozen = false;
-        double panSeconds = 0.0;
-        bool armRequested = false;
-        double viewStart = 0.0;
-        double viewEnd = 1.0;
-        bool previewFix = false;
-        std::uint64_t redraws = 0;
-    };
+    using Commands = analysis::Commands;
 
     // The last window shown while live, which a freeze holds on to.
     struct Window
@@ -229,7 +208,6 @@ private:
     // What a change of `parts`' audio reaches (Reach).
     static Reach reachOf(const std::vector<SumPart>& parts);
 
-    Commands takeCommands();
     std::uint64_t selectLanes(const Settings& settings);
     // Live: places each lane's new audio into its sweep. True if any lane changed.
     [[nodiscard]] bool inputsChanged(const Settings& settings, const Commands& command,
@@ -388,9 +366,6 @@ private:
     SweepImage image;
     std::optional<SweepWindow> imageWindow; // The window `image` was built for.
     TriggerState trigger;
-
-    std::mutex commandMutex;
-    Commands commands;
 
     // Worker-only state.
     bool isFrozen = false;

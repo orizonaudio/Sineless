@@ -60,10 +60,6 @@ std::uint64_t frozenLength(const CaptureRing& ring, double sampleRate, bool sync
                                    readable);
 }
 
-// The narrowest view accepted. The UI zooms to `kMinimumViewSamples` of the span it was shown;
-// this only keeps a view's width well above rounding at the longest spans and highest rates.
-constexpr double kMinimumViewWidth = 1e-12;
-
 constexpr std::uint8_t flag(FrameFlag value)
 {
     return static_cast<std::uint8_t>(value);
@@ -539,38 +535,6 @@ void Analyzer::Impl::publishLanes(std::vector<LaneLabel> labels, std::vector<Tra
     }
 }
 
-void Analyzer::Impl::setColumns(std::size_t columns)
-{
-    const std::scoped_lock lock(commandMutex);
-    commands.columns = columns;
-}
-
-void Analyzer::Impl::setFrozen(bool frozen)
-{
-    const std::scoped_lock lock(commandMutex);
-    commands.frozen = frozen;
-    if (!frozen) {
-        commands.panSeconds = 0.0;
-    }
-}
-
-void Analyzer::Impl::setPan(double seconds)
-{
-    const std::scoped_lock lock(commandMutex);
-    commands.panSeconds = std::max(seconds, 0.0);
-}
-
-void Analyzer::Impl::setView(double start, double end)
-{
-    if (!std::isfinite(start) || !std::isfinite(end) || start < 0.0 || end > 1.0 ||
-        end - start < kMinimumViewWidth) {
-        return;
-    }
-    const std::scoped_lock lock(commandMutex);
-    commands.viewStart = start;
-    commands.viewEnd = end;
-}
-
 // The selection is kept with the instance, so that it outlives this analyzer (the editor closed
 // and opened again); it is not saved. This track is always shown, whether or not it is asked
 // for: selectLanes shows it first and counts the others only.
@@ -583,24 +547,6 @@ void Analyzer::Impl::setShown(const std::vector<std::uint64_t>& ids)
         }
     }
     engine.setShown(std::move(next));
-}
-
-void Analyzer::Impl::setPreviewFix(bool on)
-{
-    const std::scoped_lock lock(commandMutex);
-    commands.previewFix = on;
-}
-
-void Analyzer::Impl::redraw()
-{
-    const std::scoped_lock lock(commandMutex);
-    ++commands.redraws;
-}
-
-void Analyzer::Impl::arm()
-{
-    const std::scoped_lock lock(commandMutex);
-    commands.armRequested = true;
 }
 
 // Readouts are shown at most every 100 ms, so live they are measured no more often than every
@@ -648,14 +594,6 @@ void Analyzer::Impl::applyReadouts(FrameHeaderValues& header)
     header.correlation = readoutCache.values.correlation;
 }
 
-Analyzer::Impl::Commands Analyzer::Impl::takeCommands()
-{
-    const std::scoped_lock lock(commandMutex);
-    Commands taken = commands;
-    commands.armRequested = false;
-    return taken;
-}
-
 void Analyzer::Impl::followTransport(const Settings& settings, Commands& command)
 {
     const bool playing = engine.timeline().latest().playing;
@@ -667,7 +605,7 @@ void Analyzer::Impl::followTransport(const Settings& settings, Commands& command
     }
     if (enabled && lastPlaying.has_value()) {
         if (*lastPlaying && !playing && !command.frozen) {
-            setFrozen(true);
+            inbox.setFrozen(true);
             command.frozen = true;
             autoFrozen = true;
         } else if (!*lastPlaying && playing && autoFrozen) {
@@ -689,7 +627,7 @@ void Analyzer::Impl::followTransport(const Settings& settings, Commands& command
 
 void Analyzer::Impl::unfreezeAfterStop(Commands& command)
 {
-    setFrozen(false);
+    inbox.setFrozen(false);
     command.frozen = false;
     command.panSeconds = 0.0;
     autoFrozen = false;
@@ -724,8 +662,7 @@ bool Analyzer::Impl::freeze(double sampleRate, std::uint64_t minimumSamples,
     frozenEnd = hold.endIndex();
     frozenStamp = clockAt(engine.timeline(), frozenEnd, frozenStamp);
     isFrozen = true;
-    const std::scoped_lock lock(commandMutex);
-    commands.frozen = true; // Single mode freezes on its own; keep the command in step.
+    inbox.setFrozen(true); // Single mode freezes on its own; keep the command in step.
     return true;
 }
 
@@ -755,7 +692,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     // (frozen in Multi and Beats) keeps the request open, so the worker asks again at each step and
     // never advances, and blocks seen only after a long freeze would fold into one late update.
     pacedEdge.observe(engine.blockStamp().latest(), engine.sampleRate());
-    Commands command = takeCommands();
+    Commands command = inbox.take();
     const Settings settings = engine.settings().get();
     frameSettings = settings;
     followTransport(settings, command);
@@ -4273,27 +4210,27 @@ Analyzer::~Analyzer() = default;
 
 void Analyzer::setColumns(std::size_t columns)
 {
-    impl->setColumns(columns);
+    impl->inbox.setColumns(columns);
 }
 
 void Analyzer::setFrozen(bool frozen)
 {
-    impl->setFrozen(frozen);
+    impl->inbox.setFrozen(frozen);
 }
 
 void Analyzer::setPan(double seconds)
 {
-    impl->setPan(seconds);
+    impl->inbox.setPan(seconds);
 }
 
 void Analyzer::arm()
 {
-    impl->arm();
+    impl->inbox.arm();
 }
 
 void Analyzer::setView(double start, double end)
 {
-    impl->setView(start, end);
+    impl->inbox.setView(start, end);
 }
 
 void Analyzer::setShown(const std::vector<std::uint64_t>& ids)
@@ -4303,12 +4240,12 @@ void Analyzer::setShown(const std::vector<std::uint64_t>& ids)
 
 void Analyzer::setPreviewFix(bool on)
 {
-    impl->setPreviewFix(on);
+    impl->inbox.setPreviewFix(on);
 }
 
 void Analyzer::redraw()
 {
-    impl->redraw();
+    impl->inbox.redraw();
 }
 
 void Analyzer::setClock(Clock clock)
