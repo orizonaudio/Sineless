@@ -1,6 +1,11 @@
 // The number fields: how each shows its setting, steps it, and reads what is typed into it. The
 // controls are built from this table, and the tests walk it, so every field is tested.
-import { settings, type SettingName } from "../../../protocol/src/settings.ts";
+import { settingOf } from "../../../protocol/src/setting-values.ts";
+import {
+  settings,
+  type NumberSetting,
+  type SettingName,
+} from "../../../protocol/src/settings.ts";
 import {
   formatDb,
   formatPercent,
@@ -120,3 +125,13 @@ export const numberFields: Partial<Record<SettingName, NumberField>> = {
     quantity: "pitch",
   },
 };
+
+// A number setting's range, from the settings table, and a value kept within it.
+export function range(name: SettingName): NumberSetting {
+  return settingOf(name) as NumberSetting;
+}
+
+export function clampTo(name: SettingName, value: number): number {
+  const { minimum, maximum } = range(name);
+  return Math.min(maximum, Math.max(minimum, value));
+}

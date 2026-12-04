@@ -18,22 +18,15 @@ import {
   toolbarHeight,
 } from "../../protocol/src/limits.ts";
 import type { SettingValue, TrackEntry } from "../../protocol/src/messages.ts";
-import {
-  settingNames,
-  settingOf,
-  valueNames,
-} from "../../protocol/src/setting-values.ts";
-import type {
-  NumberSetting,
-  SettingName,
-} from "../../protocol/src/settings.ts";
+import { settingNames, valueNames } from "../../protocol/src/setting-values.ts";
+import type { SettingName } from "../../protocol/src/settings.ts";
 import type { Backend } from "./bridge/backend.ts";
-import { element, rgba, token } from "./dom.ts";
+import { element, rgba, screenPoint, token } from "./dom.ts";
 import { CheckList } from "./components/check-list.ts";
 import { cutName, fitCutNames } from "./components/cut-name.ts";
 import { DragField } from "./components/drag-field.ts";
 import { followDrag } from "./components/follow-drag.ts";
-import { numberFields, type NumberField } from "./view/fields.ts";
+import { clampTo, numberFields, type NumberField } from "./view/fields.ts";
 import { HelpTips } from "./components/help-tips.ts";
 import { attachResizeGrip } from "./components/resize-grip.ts";
 import { Segmented } from "./components/segmented.ts";
@@ -53,6 +46,7 @@ import {
 import type { PageState, Sized } from "./page-state.ts";
 import { DrawingState } from "./render/drawing-state.ts";
 import { readoutInterval, Status } from "./screen/status.ts";
+import { TriggerMarker } from "./screen/trigger-marker.ts";
 import type { Rgba, TraceStyle, TraceView } from "./render/trace-renderer.ts";
 import { TraceViewTeller } from "./render/trace-view.ts";
 import type { SettingsStore } from "./store/settings-store.ts";
@@ -131,7 +125,6 @@ import {
 import { shownOf, type Asked, type Shown } from "./view/shown.ts";
 import {
   clampPan,
-  markerLane,
   readoutView,
   viewNames,
   viewOrder,
@@ -234,15 +227,6 @@ function laneNameNodes(
   return [whole];
 }
 
-function range(name: SettingName): NumberSetting {
-  return settingOf(name) as NumberSetting;
-}
-
-function clampTo(name: SettingName, value: number): number {
-  const { minimum, maximum } = range(name);
-  return Math.min(maximum, Math.max(minimum, value));
-}
-
 // A typed value that must be a whole number of its bare unit (`scale`: 0.01 for percent): that
 // value, divided rather than multiplied back so 57% is 0.57 exactly; undefined if not whole.
 function wholeOf(value: number | undefined, scale = 1): number | undefined {
@@ -292,6 +276,7 @@ export class OscilloscopeApp implements PageState {
   private labelledZero = Number.NaN;
   // The chips, whether the page waits, the Meter's sample, and the readout schedule.
   private readonly status: Status;
+  private readonly triggerMarker: TriggerMarker;
   private lastZoomWheel = -Infinity; // When the last zooming wheel event came (ms).
   // How far back a frozen Seconds view is panned.
   panSeconds = 0;
@@ -317,9 +302,7 @@ export class OscilloscopeApp implements PageState {
   private gridSummary: StackedSummary | undefined;
   // The trigger's source: lit as the frame's trigger reads, not as the setting asks.
   private sourceChoices: Segmented | undefined;
-  // What the trigger level marker, the time cursors' lines and the level cursors' lines were
-  // last placed from.
-  private readonly markerShown = new Inputs();
+  // What the time cursors' lines and the level cursors' lines were last placed from.
   private readonly timeLinesShown = new Inputs();
   private readonly levelLinesShown = new Inputs();
   // What the readouts were last read for at once, off their schedule; what the hover and the
@@ -466,6 +449,9 @@ export class OscilloscopeApp implements PageState {
       },
     );
     this.buildControls();
+    this.triggerMarker = new TriggerMarker(this, (name, value) => {
+      this.request(name, value);
+    });
     this.listenToScreen();
     this.listenToBackend();
     store.subscribe((name, value) => {
@@ -513,7 +499,7 @@ export class OscilloscopeApp implements PageState {
   // The screen's height in CSS px, which everything placed in a lane by pixels is scaled by: as
   // the canvases were last sized for (sizeScreen), so that it is read from the page once per
   // size and not at every look.
-  private screenHeight(): number {
+  get screenHeight(): number {
     return this.sized?.height ?? this.screen.clientHeight;
   }
 
@@ -1292,7 +1278,7 @@ export class OscilloscopeApp implements PageState {
     const container = element("lane-labels");
     const frame = this.shown.frame;
     const styles = this.shown.labels;
-    const height = this.screenHeight();
+    const height = this.screenHeight;
     const comparing = frame?.comparison !== undefined;
     const shown = this.labelsShown();
     // Rebuilt only when what they show changes, so a click on a label is never lost to a redraw.
@@ -1708,69 +1694,6 @@ export class OscilloscopeApp implements PageState {
       triggerX > 1;
   }
 
-  // The level marker sits in the lane of the trace the trigger reads (traceLanes): stacked, the
-  // trigger source's; overlaid, the views' or tracks' shared lane, the upper half with Compare on.
-  // In the multi-track view the own track triggers, so the marker sits in its lane.
-  private markerGeometry(): { center: number; halfHeight: number } {
-    // The lane of the view the trigger reads, which a Single frame always draws.
-    const index = markerLane(
-      this.layout(),
-      this.shown.laned,
-      this.shown.ownLane,
-      this.shown.views,
-      this.shown.triggerView,
-    );
-    const lane = this.shown.traceLanes[index] ?? {
-      center: 0,
-      halfHeight: 1,
-    };
-    const height = this.screenHeight();
-    return {
-      center: laneCentre(lane, height),
-      halfHeight: laneHalf(lane, height),
-    };
-  }
-
-  private placeTriggerMarker(): void {
-    const marker = element("trigger-marker");
-    const hidden = this.shown.freeRunning || this.beatsMode();
-    const ownStyle = this.shown.ownStyle;
-    // Everything the marker is placed from: whether it shows, its lane (markerGeometry), its
-    // level against the scale, and its colour.
-    if (
-      !this.markerShown.changed(
-        hidden,
-        this.shown.triggerView,
-        this.layout(),
-        this.shown.laned,
-        this.shown.ownLane,
-        this.shown.views,
-        this.shown.traceLanes,
-        this.screenHeight(),
-        this.store.number("triggerLevel"),
-        this.store.number("verticalScale"),
-        ownStyle?.colour,
-      )
-    ) {
-      return;
-    }
-    marker.hidden = hidden;
-    if (hidden) {
-      return;
-    }
-    const { center, halfHeight } = this.markerGeometry();
-    const level =
-      this.store.number("triggerLevel") /
-      fullScale(this.store.number("verticalScale"));
-    marker.style.top = `${String(center - Math.max(-1, Math.min(1, level)) * halfHeight)}px`;
-    marker.style.setProperty(
-      "--marker",
-      ownStyle !== undefined
-        ? cssColour(ownStyle.colour)
-        : `var(${viewColorTokens[this.shown.triggerView]})`,
-    );
-  }
-
   // The Source row lights the view the trigger reads and offers only views drawn: on a mono
   // track L alone, also while the latest frame draws none (no tempo yet), as Single's Channels list does.
   private updateSourceChoices(): void {
@@ -1803,7 +1726,7 @@ export class OscilloscopeApp implements PageState {
   private placeLevelCursors(): void {
     const container = element("level-cursor-lines");
     const laneList = this.shown.screenLanes;
-    const height = this.screenHeight();
+    const height = this.screenHeight;
     if (
       !this.levelLinesShown.changed(
         this.levelCursors,
@@ -2114,32 +2037,12 @@ export class OscilloscopeApp implements PageState {
     );
   }
 
-  // Where the pointer is on the screen, inside its border: as fractions of the trace, which fills
-  // the screen's padding box in fractional px, and in px from the trace's top. Elements drawn at a
-  // fraction of the screen (time cursors, hover, the selection) use the fractions; those drawn in
-  // px at clientHeight scale (level cursors, the trigger marker) use `top`, as clientHeight is a
-  // whole number while the screen need not be (Windows at 125% or 150%).
-  private screenPoint(event: { clientX: number; clientY: number }): {
-    x: number;
-    y: number;
-    top: number;
-    width: number;
-  } {
-    const box = this.traceCanvas.getBoundingClientRect();
-    return {
-      x: (event.clientX - box.left) / box.width,
-      y: (event.clientY - box.top) / box.height,
-      top: event.clientY - box.top,
-      width: box.width,
-    };
-  }
-
   private listenToScreen(): void {
     // The hover readout follows the pointer over the traces while no button is held.
     // A lane label under it highlights its trace (FR-16.4); the pointer is on a label or on the
     // traces, never both.
     this.screen.addEventListener("pointermove", (event) => {
-      const point = this.screenPoint(event);
+      const point = screenPoint(event);
       this.hover =
         event.buttons === 0 && event.target instanceof HTMLCanvasElement
           ? { x: point.x, y: point.y }
@@ -2185,7 +2088,7 @@ export class OscilloscopeApp implements PageState {
           if (this.timeCursors === undefined) {
             return;
           }
-          const point = this.screenPoint(moveEvent);
+          const point = screenPoint(moveEvent);
           // The cursor snaps to the trace in the screen lane under the pointer: stacked, that
           // lane's; overlaid, the readout channel, or in Compare's own lane, Compare's.
           const values = this.snapValues(
@@ -2240,13 +2143,13 @@ export class OscilloscopeApp implements PageState {
           return;
         }
         // In px at clientHeight scale, as the line is drawn.
-        const height = this.screenHeight();
+        const height = this.screenHeight;
         const center = laneCentre(lane, height);
         const halfHeight = laneHalf(lane, height);
         const scale = fullScale(this.store.number("verticalScale"));
         const relative = Math.max(
           -1,
-          Math.min(1, (center - this.screenPoint(moveEvent).top) / halfHeight),
+          Math.min(1, (center - screenPoint(moveEvent).top) / halfHeight),
         );
         let level = relative * scale;
         const values = this.snapValues(laneIndex);
@@ -2264,28 +2167,10 @@ export class OscilloscopeApp implements PageState {
     levelLines.addEventListener("dblclick", (event) => {
       event.stopPropagation();
     });
-    const marker = element("trigger-marker");
-    marker.addEventListener("pointerdown", (event) => {
-      event.stopPropagation();
-      followDrag(marker, event, (moveEvent) => {
-        const { center, halfHeight } = this.markerGeometry();
-        const relative =
-          (center - this.screenPoint(moveEvent).top) / halfHeight;
-        const level = relative * fullScale(this.store.number("verticalScale"));
-        this.request(
-          "triggerLevel",
-          Number(clampTo("triggerLevel", level).toFixed(3)),
-        );
-      });
-    });
-
     // View zoom: ⌘ + scroll or pinch zooms around the pointer, a horizontal
     // swipe pans, dragging zooms to the selection, double-click resets.
     const screenPosition = (clientX: number) => {
-      return Math.min(
-        1,
-        Math.max(0, this.screenPoint({ clientX, clientY: 0 }).x),
-      );
+      return Math.min(1, Math.max(0, screenPoint({ clientX, clientY: 0 }).x));
     };
     this.screen.addEventListener(
       "wheel",
@@ -2551,7 +2436,7 @@ export class OscilloscopeApp implements PageState {
       this.updateHover();
     }
     this.updateHighlight();
-    this.placeTriggerMarker();
+    this.triggerMarker.show();
     this.placeCursorLines();
     const measured = this.cornerFrom.changed(
       this.timeCursors,
