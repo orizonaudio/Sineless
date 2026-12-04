@@ -6,7 +6,14 @@ import { afterEach, describe, expect, test } from "vitest";
 
 import { MockTransport } from "../../src/bridge/mock-transport.ts";
 import type { ControlMessage } from "../../src/bridge/transport.ts";
-import { byId, settle, startApp, type Started } from "./harness.ts";
+import {
+  byId,
+  inTimeBase,
+  settle,
+  showDisplay,
+  startApp,
+  type Started,
+} from "./harness.ts";
 
 const screen = () => byId("screen");
 const canvas = (id: string) => byId(id) as HTMLCanvasElement;
@@ -174,5 +181,33 @@ describe("the screen changing size with no window resize", () => {
     screen().style.height = `${String(screen().clientHeight - 120)}px`;
     await settle();
     expect(share()).toBeCloseTo(before, 6);
+  });
+
+  // So are the trigger level marker and the lane labels: on a shorter screen the marker stands
+  // at the same level, and the last lane's label moves up with its lane.
+  test("keeps the trigger marker at its level and the lane labels on their lanes", async () => {
+    await startApp();
+    await inTimeBase("Trig");
+    await showDisplay("Multi");
+    await settle();
+    const top = (node: HTMLElement | undefined) =>
+      Number.parseFloat(node?.style.top ?? "NaN");
+    const marker = () => byId("trigger-marker");
+    const lastLabel = () =>
+      [...byId("lane-labels").querySelectorAll<HTMLElement>(".lane-label")].at(
+        -1,
+      );
+    expect(marker().hidden).toBe(false);
+    const height = screen().clientHeight;
+    const markerShare = top(marker()) / height;
+    const labelTop = top(lastLabel());
+    expect(markerShare).toBeGreaterThan(0);
+    // The last of several lanes: below the screen's top.
+    expect(labelTop).toBeGreaterThan(height / 4);
+    screen().style.height = `${String(height - 120)}px`;
+    await settle();
+    expect(top(marker()) / screen().clientHeight).toBeCloseTo(markerShare, 6);
+    expect(top(lastLabel())).toBeLessThan(labelTop);
+    expect(top(lastLabel())).toBeLessThan(screen().clientHeight);
   });
 });

@@ -402,6 +402,11 @@ export class OscilloscopeApp {
   private sourceChoices: Segmented | undefined;
   // The view the trigger level marker was last placed for, in lane and colour.
   private markerView: ViewName | undefined;
+  // What the trigger level marker, the time cursors' lines and the level cursors' lines were
+  // last placed from.
+  private readonly markerShown = new Inputs();
+  private readonly timeLinesShown = new Inputs();
+  private readonly levelLinesShown = new Inputs();
   // What the Source row last showed: the view lit and the views enabled.
   private readonly sourceRowShown = new Inputs();
   private viewList: CheckList | undefined;
@@ -607,6 +612,13 @@ export class OscilloscopeApp {
   start(): void {
     this.backend.hello(this.screen.clientWidth, window.devicePixelRatio);
     this.backend.requestFrame();
+  }
+
+  // The screen's height in CSS px, which everything placed in a lane by pixels is scaled by: as
+  // the canvases were last sized for (sizeScreen), so that it is read from the page once per
+  // size and not at every look.
+  private screenHeight(): number {
+    return this.sized?.height ?? this.screen.clientHeight;
   }
 
   private layout(): ViewLayout {
@@ -1408,7 +1420,7 @@ export class OscilloscopeApp {
     const container = element("lane-labels");
     const frame = this.shown.frame;
     const styles = this.shown.labels;
-    const height = this.screen.clientHeight;
+    const height = this.screenHeight();
     const comparing = frame?.comparison !== undefined;
     const shown = this.labelsShown();
     // Rebuilt only when what they show changes, so a click on a label is never lost to a redraw.
@@ -1839,7 +1851,7 @@ export class OscilloscopeApp {
       center: 0,
       halfHeight: 1,
     };
-    const height = this.screen.clientHeight;
+    const height = this.screenHeight();
     return {
       center: laneCentre(lane, height),
       halfHeight: laneHalf(lane, height),
@@ -1850,6 +1862,26 @@ export class OscilloscopeApp {
     const marker = element("trigger-marker");
     this.markerView = this.shown.triggerView;
     const hidden = this.shown.freeRunning || this.beatsMode();
+    const ownStyle = this.shown.ownStyle;
+    // Everything the marker is placed from: whether it shows, its lane (markerGeometry), its
+    // level against the scale, and its colour.
+    if (
+      !this.markerShown.changed(
+        hidden,
+        this.shown.triggerView,
+        this.layout(),
+        this.shown.laned,
+        this.shown.ownLane,
+        this.shown.views,
+        this.shown.traceLanes,
+        this.screenHeight(),
+        this.store.number("triggerLevel"),
+        this.store.number("verticalScale"),
+        ownStyle?.colour,
+      )
+    ) {
+      return;
+    }
     marker.hidden = hidden;
     if (hidden) {
       return;
@@ -1859,7 +1891,6 @@ export class OscilloscopeApp {
       this.store.number("triggerLevel") /
       fullScale(this.store.number("verticalScale"));
     marker.style.top = `${String(center - Math.max(-1, Math.min(1, level)) * halfHeight)}px`;
-    const ownStyle = this.shown.ownStyle;
     marker.style.setProperty(
       "--marker",
       ownStyle !== undefined
@@ -1886,14 +1917,16 @@ export class OscilloscopeApp {
   // Positions the cursors where their frame positions and levels are on screen, and their
   // readout.
   private placeCursors(): void {
-    for (const [id, position] of [
-      ["cursor-a", this.timeCursors?.a],
-      ["cursor-b", this.timeCursors?.b],
-    ] as const) {
-      const line = element(id);
-      const x = position === undefined ? -1 : toScreen(this.view, position);
-      line.hidden = x < 0 || x > 1;
-      line.style.left = `${String(x * 100)}%`;
+    if (this.timeLinesShown.changed(this.timeCursors, this.view)) {
+      for (const [id, position] of [
+        ["cursor-a", this.timeCursors?.a],
+        ["cursor-b", this.timeCursors?.b],
+      ] as const) {
+        const line = element(id);
+        const x = position === undefined ? -1 : toScreen(this.view, position);
+        line.hidden = x < 0 || x > 1;
+        line.style.left = `${String(x * 100)}%`;
+      }
     }
     this.placeLevelCursors();
     this.updateCursorReadout();
@@ -1904,6 +1937,17 @@ export class OscilloscopeApp {
   private placeLevelCursors(): void {
     const container = element("level-cursor-lines");
     const laneList = this.shown.screenLanes;
+    const height = this.screenHeight();
+    if (
+      !this.levelLinesShown.changed(
+        this.levelCursors,
+        laneList,
+        this.store.number("verticalScale"),
+        height,
+      )
+    ) {
+      return;
+    }
     const wanted = this.levelCursors === undefined ? 0 : laneList.length * 2;
     if (container.children.length !== wanted) {
       const lines: HTMLElement[] = [];
@@ -1928,7 +1972,6 @@ export class OscilloscopeApp {
       return;
     }
     const scale = fullScale(this.store.number("verticalScale"));
-    const height = this.screen.clientHeight;
     for (const line of container.children as HTMLCollectionOf<HTMLElement>) {
       const lane = laneList[Number(line.dataset["lane"])] ?? laneList[0];
       const relative =
@@ -2341,7 +2384,7 @@ export class OscilloscopeApp {
           return;
         }
         // In px at clientHeight scale, as the line is drawn.
-        const height = this.screen.clientHeight;
+        const height = this.screenHeight();
         const center = laneCentre(lane, height);
         const halfHeight = laneHalf(lane, height);
         const scale = fullScale(this.store.number("verticalScale"));

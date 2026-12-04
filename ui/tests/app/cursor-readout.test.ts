@@ -154,6 +154,31 @@ describe("the cursor readout", () => {
       }
     });
 
+    // The lines stand at positions in the signal, so a zoom with the cursors on moves them with
+    // the picture, and they read as the hover does where they now stand.
+    test("after a zoom with the cursors on, A and B still read as the hover does at their lines", async () => {
+      app = await startApp();
+      await inTimeBase(timeBase);
+      await userEvent.click(byId("wordmark"));
+      await setPressed("hover-toggle", true);
+      await setPressed("time-cursors", true);
+      await settle();
+      const lines = () =>
+        ["cursor-a", "cursor-b"].map((id) => byId(id).style.left);
+      const before = lines();
+      zoomIn();
+      await settle();
+      const [a, b] = lines();
+      expect(a).not.toBe(before[0]);
+      expect(b).not.toBe(before[1]);
+      app.holdFrames(true);
+      try {
+        await vi.waitFor(expectCursorsReadAsTheHover);
+      } finally {
+        app.holdFrames(false);
+      }
+    });
+
     test("A and B read as the hover does at their lines, frozen", async () => {
       await cursorsAfterZoom();
       await userEvent.click(byId("freeze"));
