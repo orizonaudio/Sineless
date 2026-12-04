@@ -24,6 +24,7 @@ import {
   formatHertz,
   formatSeconds,
 } from "./format.ts";
+import { laneFraction } from "./lane-pixels.ts";
 import { musicalPosition } from "./musical-grid.ts";
 import { toFrame, toScreen, type ViewWindow } from "./zoom.ts";
 
@@ -381,7 +382,7 @@ export function hoverReadout(
             start: clip(toScreen(context.view, bounds.start)),
             end: clip(toScreen(context.view, bounds.end)),
           },
-    top: (1 - (lane.center + lane.halfHeight)) / 2,
-    bottom: (1 - (lane.center - lane.halfHeight)) / 2,
+    top: laneFraction(lane, 1),
+    bottom: laneFraction(lane, -1),
   };
 }

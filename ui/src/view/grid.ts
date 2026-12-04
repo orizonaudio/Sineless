@@ -11,6 +11,7 @@ import {
 } from "../../../protocol/src/limits.ts";
 import { screenLanes, type Lane } from "../render/trace-geometry.ts";
 import { dbFraction, levelLines } from "./axis-labels.ts";
+import { laneY } from "./lane-pixels.ts";
 import {
   drawsLines,
   type GridDensityName,
@@ -74,9 +75,7 @@ export function gridLines(
   const offset = (lineWidth % 2) / 2;
   const laneList = screenLanes(laneCount, ViewLayout.stacked, false);
   const rowY = (lane: Lane, fraction: number) =>
-    Math.round(
-      ((1 - (lane.center + fraction * lane.halfHeight)) / 2) * height,
-    ) + offset;
+    Math.round(laneY(lane, fraction, height)) + offset;
   const vertical: { x: number; strong: boolean }[] = [];
   const horizontal: { y: number; axis: boolean }[] = [];
   if (drawsLines(options.type ?? "grid")) {
