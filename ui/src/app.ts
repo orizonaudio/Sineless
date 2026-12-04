@@ -400,8 +400,6 @@ export class OscilloscopeApp {
   private gridSummary: StackedSummary | undefined;
   // The trigger's source: lit as the frame's trigger reads, not as the setting asks.
   private sourceChoices: Segmented | undefined;
-  // The view the trigger level marker was last placed for, in lane and colour.
-  private markerView: ViewName | undefined;
   // What the trigger level marker, the time cursors' lines and the level cursors' lines were
   // last placed from.
   private readonly markerShown = new Inputs();
@@ -412,6 +410,7 @@ export class OscilloscopeApp {
   // the editor was last told (refresh).
   private readonly passFrom = new Inputs();
   private readonly hoverFrom = new Inputs();
+  private readonly highlightFrom = new Inputs();
   private readonly cornerFrom = new Inputs();
   private readonly tracesFrom = new Inputs();
   private traceViewFrom = new Inputs();
@@ -1049,7 +1048,6 @@ export class OscilloscopeApp {
         offered.includes(value as ViewName),
       );
     }
-    this.updateViewSummary();
   }
 
   // Single's summary in the Views field: how many of the four views the frame draws (a mono
@@ -1096,7 +1094,6 @@ export class OscilloscopeApp {
       ...viewToggleState(view, asked, this.inputChannels),
     }));
     const ticked = states.filter((state) => state.pressed && !state.disabled);
-    this.updateViewSummary();
     this.viewList?.show(
       states.map(({ view, pressed, disabled }) => {
         const checked = pressed && !disabled;
@@ -1424,7 +1421,6 @@ export class OscilloscopeApp {
     // The chip under the pointer is gone: no leave event comes from it (Pointer Events 3, 4.1.3),
     // so its highlight ends here, until the pointer moves again.
     this.labelUnderPointer = undefined;
-    this.updateHighlight();
     // Labels Off: no track or view is named, nor marked for samples that are not finite (the
     // status chip reports them), and no match shows. Compare's own lane keeps its label, which
     // holds its figure and its switch.
@@ -1682,6 +1678,10 @@ export class OscilloscopeApp {
     );
   }
 
+  // The grid and the axis labels, drawn again whenever this is called: at the settings that move
+  // them, a frame with another tempo state or count of lanes, a new cycle of the sweep, the
+  // engine's lists and snapshot, a new view and a new size. Unlike the parts refresh() runs, they
+  // do not yet follow what they read by themselves.
   private drawScreen(): void {
     // In native mode the editor draws the grid with the traces.
     if (!this.nativeTraces) {
@@ -1700,8 +1700,6 @@ export class OscilloscopeApp {
     }
     this.drawnLaneCount = this.shown.screenLanes.length;
     this.placeLabels();
-    this.placeLaneLabels();
-    this.placeTriggerMarker(); // It sits in a lane: lanes may have changed.
   }
 
   // Redraws grid and labels when a tempo-synced sweep starts a new cycle. The playhead itself is
@@ -1841,7 +1839,6 @@ export class OscilloscopeApp {
 
   private placeTriggerMarker(): void {
     const marker = element("trigger-marker");
-    this.markerView = this.shown.triggerView;
     const hidden = this.shown.freeRunning || this.beatsMode();
     const ownStyle = this.shown.ownStyle;
     // Everything the marker is placed from: whether it shows, its lane (markerGeometry), its
@@ -1889,17 +1886,6 @@ export class OscilloscopeApp {
       this.sourceChoices?.show(this.shown.triggerView);
       this.sourceChoices?.enable((value) => drawn.includes(value as ViewName));
     }
-    // A frame naming another view moves the marker to its lane and colour.
-    if (this.shown.triggerView !== this.markerView) {
-      this.placeTriggerMarker();
-    }
-  }
-
-  // Positions the cursors where their frame positions and levels are on screen, and their
-  // readout.
-  private placeCursors(): void {
-    this.placeCursorLines();
-    this.updateCursorReadout();
   }
 
   // The cursors' lines, where their frame positions and levels are on screen.
@@ -2035,11 +2021,23 @@ export class OscilloscopeApp {
   // The overlaid trace highlighted (FR-16.4), by its label's id: the lane label under the pointer,
   // else the trace the hover readout reads; none where traceLayering highlights nothing (Stack,
   // Compare's lane, a lane of one) and none for a label with no track to name (Compare's, or a lane
-  // whose set has not arrived, which the editor could not find either). Redraws the traces and
-  // tells the editor when it changes, live or frozen.
+  // whose set has not arrived, which the editor could not find either). The traces and the
+  // editor's message follow it (refresh), live or frozen.
   private updateHighlight(): void {
     const frame = this.shown.frame;
     const labels = this.shown.labels;
+    if (
+      !this.highlightFrom.changed(
+        this.labelUnderPointer,
+        this.readoutTrace,
+        labels,
+        this.layout(),
+        frame !== undefined,
+        this.shown.compared,
+      )
+    ) {
+      return;
+    }
     const id =
       this.labelUnderPointer ??
       (this.readoutTrace === undefined
@@ -2047,7 +2045,7 @@ export class OscilloscopeApp {
         : labels[this.readoutTrace]?.id);
     const index = labels.findIndex((label) => label.id === id);
     const named = id !== undefined && (id >= 0 || id <= viewLabelId);
-    const highlight =
+    this.highlight =
       frame !== undefined &&
       named &&
       traceLayering(
@@ -2058,12 +2056,6 @@ export class OscilloscopeApp {
       ).dimmed.includes(true)
         ? id
         : undefined;
-    if (highlight === this.highlight) {
-      return;
-    }
-    this.highlight = highlight;
-    this.loop.invalidate();
-    this.queueTraceView();
   }
 
   // The highlighted trace's index in the last frame, as the page's renderer takes it.
@@ -2107,7 +2099,6 @@ export class OscilloscopeApp {
         : undefined;
     // Shown over the overlaid traces, the readout's trace is highlighted (FR-16.4).
     this.readoutTrace = readout?.trace;
-    this.updateHighlight();
     if (readout === undefined || this.hover === undefined) {
       node.hidden = true;
       line.hidden = true;
@@ -2774,6 +2765,7 @@ export class OscilloscopeApp {
     );
     const pass = scheduled || atOnce;
     this.updateReadoutChoices();
+    this.updateViewSummary();
     this.updateSourceChoices();
     this.showFreeze();
     if (pass) {
@@ -2872,11 +2864,7 @@ export class OscilloscopeApp {
       sinceFrame,
       this.panSeconds,
     );
-    if (waiting !== this.waiting) {
-      this.waiting = waiting;
-      this.loop.invalidate();
-      this.queueTraceView();
-    }
+    this.waiting = waiting;
     if (isZoomed(this.view)) {
       chips.push({ text: `Zoom \u00d7${zoomFactor(this.view).toFixed(1)}` });
     }

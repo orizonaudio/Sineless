@@ -230,6 +230,31 @@ describe.each(cases)(
       restOnTraces(0.5, 0.25);
     });
 
+    // The layout changed with the pointer at rest, as a host's automation changes it: the
+    // highlight follows the layout with nothing else moving.
+    test("with Hover on and the pointer at rest, the highlight leaves with Stack and returns with Overlay", async () => {
+      const layout = (value: string) => {
+        started.deliver({ type: "stateChanged", name: "viewLayout", value });
+      };
+      await setPressed(byId("hover-toggle"), true);
+      restOnTraces(0.5, 0.1);
+      await expect.poll(() => byId("hover-readout").hidden).toBe(false);
+      await expect
+        .poll(() => highlightSent(started))
+        .toEqual(readoutHighlight());
+      try {
+        layout("stacked");
+        await expect.poll(() => highlightSent(started)).toBeNull();
+        layout("overlaid");
+        await expect
+          .poll(() => highlightSent(started))
+          .toEqual(readoutHighlight());
+      } finally {
+        layout("overlaid");
+        await setPressed(byId("hover-toggle"), false);
+      }
+    });
+
     test("stacked, nothing is highlighted", async () => {
       await press(choice("layout", "Stack"));
       await settle();
