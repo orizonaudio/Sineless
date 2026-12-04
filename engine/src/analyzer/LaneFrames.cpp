@@ -277,7 +277,7 @@ bool LaneFrames::renderWindow(const SampleSource& ownSource, const Window& windo
     const double first = std::floor(window.start);
     const auto start = static_cast<std::uint64_t>(std::max(first, 0.0));
     const MusicalStamp ownClock = freeze.frozen() ? freeze.stamp() : engine.timeline().latest();
-    const double startQuarterNotes = Timeline::quarterNotesAt(ownClock, start, sampleRate);
+
     // Each lane's neighbours past the window's ends come from the audio around it.
     const auto [crop, factor] = viewCropOf(static_cast<double>(sampleCount), window.start - first,
                                            window.cropStart, window.cropEnd, columns, true);
@@ -327,11 +327,9 @@ bool LaneFrames::renderWindow(const SampleSource& ownSource, const Window& windo
                     .channels = channels,
                     .none = true};
         }
-        return {
-            .source = source,
-            .start = static_cast<std::uint64_t>(std::max(
-                std::round(Timeline::sampleIndexAt(clock, startQuarterNotes, sampleRate)), 0.0)),
-            .channels = channels};
+        return {.source = source,
+                .start = LaneMapping::windowStart(ownClock, clock, start, sampleRate),
+                .channels = channels};
     };
     // A free-running window falls into columns on a grid fixed to sample indices: each lane keeps
     // its columns, on the same grid from where its part of the window starts, and reduces only

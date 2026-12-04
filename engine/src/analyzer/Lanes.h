@@ -2,6 +2,7 @@
 
 #include "analyzer/Freeze.h"
 #include "analyzer/Keys.h"
+#include "analyzer/LaneMapping.h"
 #include "analyzer/Pacing.h"
 #include "analyzer/SweepPlacer.h"
 #include "engine/Analyzer.h"
@@ -34,11 +35,9 @@ struct Lane
     SweepImage image;
     std::optional<SweepWindow> window;
     std::uint64_t end = 0; // Where the last update placed the sweep to.
-    // Beats, live: this lane's capture index of the audio played with this track's index i
-    // is i + indexOffset (the captures started at different moments), and how many
-    // placements in a row a measurement disagreed with it.
-    std::optional<std::int64_t> indexOffset;
-    int offsetDisagreements = 0;
+    // Where this track's audio is in this lane's capture (the captures started at different
+    // moments): what Beats keeps of it from placement to placement.
+    LaneMapping mapping;
     LaneHold hold;
     // Shown while the multi-track view was frozen: none of its audio was held at the freeze,
     // so its lane is empty until the display resumes (FR-6).

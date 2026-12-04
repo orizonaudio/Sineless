@@ -8,6 +8,7 @@ add_library(engine STATIC
     src/analyzer/FrameBody.cpp
     src/analyzer/Freeze.cpp
     src/analyzer/LaneFrames.cpp
+    src/analyzer/LaneMapping.cpp
     src/analyzer/Lanes.cpp
     src/analyzer/Pacing.cpp
     src/analyzer/Readouts.cpp
