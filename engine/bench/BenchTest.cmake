@@ -1,7 +1,9 @@
 # Runs a benchmark (analysis_bench or perf_bench) as a test (engine/ and editor/CMakeLists.txt):
 #   cmake -DBENCH=<benchmark> -DARGS="<arguments>" [-DREFUSES=<message>]
-#         [-DJSON=<file> -DNODE=<node> -DGATE=<scripts/engine-work.ts>] -P BenchTest.cmake
-# With REFUSES, the benchmark must fail and say why, so that it cannot pass for another failure. With
+#         [-DJSON=<file> -DNODE=<node> -DGATE=<scripts/engine-work.ts>] [-DEXPECTS=<regex>]
+#         -P BenchTest.cmake
+# With REFUSES, the benchmark must fail and say why, so that it cannot pass for another failure.
+# With EXPECTS, it must succeed and print a line that the regular expression matches. With
 # JSON, it writes its run there: with REFUSES, into a folder that is not there; otherwise it must
 # succeed and write a run that the engine-work gate reads. Paths go in JSON, not ARGS, which is
 # split at spaces.
@@ -31,6 +33,9 @@ if(REFUSES)
 endif()
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "${bench} ${ARGS} failed (${result}):\n${output}")
+endif()
+if(EXPECTS AND NOT output MATCHES "${EXPECTS}")
+    message(FATAL_ERROR "${bench} ${ARGS} printed nothing that matches \"${EXPECTS}\":\n${output}")
 endif()
 if(JSON)
     execute_process(COMMAND "${NODE}" "${GATE}" check "${JSON}" RESULT_VARIABLE checked

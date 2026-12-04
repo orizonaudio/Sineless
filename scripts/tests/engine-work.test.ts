@@ -73,6 +73,8 @@ const benchRun: BenchRun = {
   samplesSummed: 1500,
   samplesSearched: 900,
   matchSearches: 50,
+  steps: 2400,
+  sweepUpdates: 900,
 };
 
 describe("parseBenchRun", () => {
@@ -136,6 +138,8 @@ describe("readResults", () => {
       "samples-summed-per-frame": { value: 5 },
       "samples-searched-per-frame": { value: 3 },
       "match-searches-per-frame": { value: 50 / 300 },
+      "steps-per-frame": { value: 8 },
+      "sweep-updates-per-frame": { value: 3 },
     });
     expect(read.metrics["single-one-bar"]?.[lastLevelMisses]).toBeUndefined();
     expect(read.scenarios["single-one-bar"]?.gated).toBe(false);
@@ -263,6 +267,8 @@ describe("the command", () => {
       samplesSummed: 0,
       samplesSearched: 0,
       matchSearches: 0,
+      steps: 0,
+      sweepUpdates: 0,
     };
     writeFileSync(join(dir, "compare-15-worst.json"), JSON.stringify(bench));
     writeFileSync(
