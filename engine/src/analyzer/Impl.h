@@ -11,6 +11,7 @@
 #include "analyzer/Pacing.h"
 #include "analyzer/Readouts.h"
 #include "analyzer/Reads.h"
+#include "analyzer/SingleView.h"
 #include "analyzer/SweepPlacer.h"
 #include "engine/Analyzer.h"
 
@@ -85,7 +86,6 @@ private:
     // drawn; this track's lane channel in Multi. The one place the trigger search and the
     // frames that name it decide it.
     [[nodiscard]] protocol::ChannelView triggerViewFor(const Settings& settings, bool multi) const;
-    void catchUpImageToHold();
     // What produce draws, before it leaves out a frame that would repeat the last sent.
     bool produceFrame(std::vector<std::byte>& frame);
     // The frame was drawn only for analysis results (a search or gains that ended, with no new
@@ -94,9 +94,6 @@ private:
     std::vector<std::byte> lastSent;
     bool produceLanes(const Settings& settings, const Commands& command,
                       std::vector<std::byte>& frame);
-    bool render(const SampleSource& source, const Settings& settings, double sampleRate,
-                const Window& window, std::uint64_t sampleCount, std::size_t columns,
-                std::vector<std::byte>& frame);
 
     Engine& engine;
     analysis::Reads counted;
@@ -110,8 +107,7 @@ private:
     analysis::Lanes lanes;
     analysis::Compare compare;
     analysis::LaneFrames laneFrames;
-    SweepImage image;
-    std::optional<SweepWindow> imageWindow; // The window `image` was built for.
+    analysis::SingleView single;
     TriggerState trigger;
 
     // A Beats frame saying the host has not reported a tempo was the last sent: whether it was
@@ -134,30 +130,10 @@ private:
     bool lanesPlaced = false;
     // The captured audio, summed over the tracks placed, when advance last placed the sweeps.
     std::uint64_t advancedCaptured = 0;
-    // Single mode: each view's columns (tempo-synced sweep, or roll), and what they reduce.
-    std::array<ColumnReduction, protocol::kChannelViewCount> viewReductions;
-    std::array<RollColumns, protocol::kChannelViewCount> viewRolls;
-    struct ViewReduction
-    {
-        std::size_t first = 0;
-        int channels = 0;
-        std::uint8_t views = 0;
-    };
-    ViewReduction viewReduction;
-    // Single mode: the levels per block of the tempo-synced sweep, and the channel count and
-    // view they were measured for; with the Meter on, its statistics per block too.
-    BlockStats sweepStats;
-    int sweepStatsChannels = 0;
-    protocol::ChannelView sweepStatsView = protocol::ChannelView::kMid;
-    MeterBlocks sweepMeter;
     Settings frameSettings; // The settings of the frame being produced.
     std::vector<float> readScratch;
     std::vector<float> triggerSamples;
-    std::vector<float> viewSamples;
     std::vector<float> scratch;
-    // The joins in a sweep's columns: the views', a lane's, and the Compare sum's (the playhead's
-    // and every lane's).
-    std::vector<std::size_t> viewSeams;
 };
 
 } // namespace orizon::engine
