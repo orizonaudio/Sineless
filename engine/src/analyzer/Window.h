@@ -2,6 +2,7 @@
 
 #include "engine/Reducer.h"
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 
@@ -52,5 +53,13 @@ struct Window
     // the held audio.
     double panReach = 0.0;
 };
+
+// Where a window's time zero sits across its unpanned span, for the frame; NaN without one.
+inline float triggerPositionOf(const Window& window)
+{
+    return std::isfinite(window.zero)
+               ? static_cast<float>((window.zero - window.placedStart) / window.span)
+               : std::numeric_limits<float>::quiet_NaN();
+}
 
 } // namespace orizon::engine::analysis
