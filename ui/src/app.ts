@@ -18,11 +18,7 @@ import {
   summingMarginDb,
   toolbarHeight,
 } from "../../protocol/src/limits.ts";
-import type {
-  SettingValue,
-  TraceViewMessage,
-  TrackEntry,
-} from "../../protocol/src/messages.ts";
+import type { SettingValue, TrackEntry } from "../../protocol/src/messages.ts";
 import {
   settingNames,
   settingOf,
@@ -55,8 +51,10 @@ import {
   traceInScreenLane,
   type SumCancellation,
 } from "./render/trace-geometry.ts";
+import type { PageState, Sized } from "./page-state.ts";
 import { DrawingState } from "./render/drawing-state.ts";
 import type { Rgba, TraceStyle, TraceView } from "./render/trace-renderer.ts";
+import { TraceViewTeller } from "./render/trace-view.ts";
 import type { SettingsStore } from "./store/settings-store.ts";
 import { amplitudeLabels, timeLabels } from "./view/axis-labels.ts";
 import {
@@ -106,13 +104,7 @@ import {
   viewLabelId,
   type LabelStyle,
 } from "./view/lane-sets.ts";
-import {
-  cssColour,
-  fallbackPalette,
-  laneName,
-  laneStyles,
-  sumLaneColour,
-} from "./view/lanes.ts";
+import { cssColour, laneName, laneStyles } from "./view/lanes.ts";
 import { isMac, type HelpTopic, triggerModeHelp } from "./view/help.ts";
 import { brand } from "@brand/brand.ts";
 import {
@@ -280,9 +272,9 @@ export interface DebugState {
   lastFrame?: Frame;
 }
 
-export class OscilloscopeApp {
+export class OscilloscopeApp implements PageState {
   private readonly backend: Backend;
-  private readonly store: SettingsStore;
+  readonly store: SettingsStore;
   private readonly debug: DebugState;
   private readonly screen = element("screen");
   private readonly gridCanvas = element("grid") as HTMLCanvasElement;
@@ -291,21 +283,20 @@ export class OscilloscopeApp {
   private readonly drawing: DrawingState;
   // macOS: the editor draws the traces itself (snapshot.nativeTraces), and the page sends it what
   // only the page knows, at most once per animation frame and only when it changed.
-  private nativeTraces = false;
+  nativeTraces = false;
   // The diagnostic switch: every picture of the traces carries the frame barcode, from the
   // editor's snapshot (SINELESS_FRAME_BARCODE=1) or, in the browser preview, ?barcode.
   private frameBarcode = new URLSearchParams(window.location.search).has(
     "barcode",
   );
-  private traceViewQueued = false;
-  private lastTraceView = "";
   // The screen's size and the pixel ratio the canvases were last sized for.
-  private sized: { width: number; height: number; ratio: number } | undefined;
-  private traceStyle: TraceStyle | undefined;
+  sized: Sized | undefined;
+  // What the editor is told to draw the traces as this page would.
+  private readonly traceViewTeller: TraceViewTeller;
   private readonly loop: RenderLoop;
   // What the frame on screen says (shown.ts): worked out again whenever the frame, the lane sets
   // or a setting changes, before anything reads it.
-  private shown: Shown;
+  shown: Shown;
   // The span in seconds the time labels were last placed for.
   private labelledSpan = 0;
   // The trigger point the time labels were last placed for.
@@ -318,7 +309,7 @@ export class OscilloscopeApp {
   private lastZoomWheel = -Infinity; // When the last zooming wheel event came (ms).
   private panSeconds = 0;
   private inputChannels = 2; // The track's, from the snapshot.
-  private waiting = false;
+  waiting = false;
   private readonly fields = new Map<SettingName, DragField>();
   private readonly segmented = new Map<SettingName, Segmented>();
   // The fields whose button names the value chosen in their popover.
@@ -360,14 +351,13 @@ export class OscilloscopeApp {
   private readonly timeLinesShown = new Inputs();
   private readonly levelLinesShown = new Inputs();
   // What the readouts were last read for at once, off their schedule; what the hover and the
-  // corner readout last followed at once; what the traces were last drawn again from; and what
-  // the editor was last told (refresh).
+  // corner readout last followed at once; and what the traces were last drawn again from
+  // (refresh).
   private readonly passFrom = new Inputs();
   private readonly hoverFrom = new Inputs();
   private readonly highlightFrom = new Inputs();
   private readonly cornerFrom = new Inputs();
   private readonly tracesFrom = new Inputs();
-  private traceViewFrom = new Inputs();
   // What the Source row last showed: the view lit and the views enabled.
   private readonly sourceRowShown = new Inputs();
   private viewList: CheckList | undefined;
@@ -375,7 +365,7 @@ export class OscilloscopeApp {
   private beatSpanNames: string[] = [];
   // The cycle of the sweep the grid and the bar labels were last drawn for.
   private readonly cycleShown = new Inputs();
-  private view: ViewWindow = fullView;
+  view: ViewWindow = fullView;
   // Time and level cursors, while shown; temporary like the view.
   private timeCursors: CursorPair | undefined;
   private readonly freezeShown = new Inputs();
@@ -385,7 +375,7 @@ export class OscilloscopeApp {
   // every frame: the label under the pointer, else the trace the hover readout reads; never saved.
   private labelUnderPointer: number | undefined;
   private readoutTrace: number | undefined;
-  private highlight: number | undefined;
+  highlight: number | undefined;
   private levelCursors: LevelPair | undefined;
   // The Compare view: the fix preview, and the lane labels' readouts of each compared track (by
   // lane index) and of the sum, updated in place.
@@ -407,7 +397,7 @@ export class OscilloscopeApp {
   // What the lane labels were last built from.
   private readonly laneLabelsShown = new Inputs();
   // Multi-track lanes by lane set, as they are named and coloured, and the lane labels.
-  private readonly laneSets = new LaneSets();
+  readonly laneSets = new LaneSets();
   // Every Sineless instance in the host, as the tracks message lists them, and which Multi shows:
   // the Views popover's Channels list in Multi, and its count in the Views field.
   private tracks: readonly TrackEntry[] = [];
@@ -476,11 +466,13 @@ export class OscilloscopeApp {
         return 1.5 * window.devicePixelRatio;
       },
     };
-    this.traceStyle = style;
+    this.traceViewTeller = new TraceViewTeller(this, style, (message) => {
+      backend.traceView(message);
+    });
     const traceView = (): TraceView => ({
       verticalScaleDb: store.number("verticalScale"),
       layout: this.layout(),
-      traceShape: this.traceShape(),
+      traceShape: this.traceShape,
       dim: this.waiting,
       view: this.view,
       ...this.highlightIndex(),
@@ -558,7 +550,7 @@ export class OscilloscopeApp {
       : ViewLayout.overlaid;
   }
 
-  private traceShape(): TraceShape {
+  get traceShape(): TraceShape {
     return this.store.get("traceShape") === "filled"
       ? TraceShape.filled
       : TraceShape.line;
@@ -1993,21 +1985,6 @@ export class OscilloscopeApp {
       : { highlight: index };
   }
 
-  // The highlighted trace as the editor finds it in a frame: a view's name, or a lane's track id.
-  private highlightNamed(): TraceViewMessage["highlight"] {
-    const id = this.highlight;
-    if (id === undefined) {
-      return null;
-    }
-    if (id <= viewLabelId) {
-      const view = viewOrder.find(
-        (name) => ChannelView[name] === viewLabelId - id,
-      );
-      return view === undefined ? null : { view };
-    }
-    return { lane: id };
-  }
-
   // Shows what lies under the pointer, beside it, with a line at the column or point read and a
   // band over the cycle measured; hidden while a help tooltip shows.
   private updateHover(): void {
@@ -2459,77 +2436,6 @@ export class OscilloscopeApp {
     this.refresh();
   }
 
-  // Sends the trace view at the next animation frame if it changed. Native mode only.
-  private queueTraceView(): void {
-    if (!this.nativeTraces || this.traceViewQueued) {
-      return;
-    }
-    this.traceViewQueued = true;
-    requestAnimationFrame(() => {
-      this.traceViewQueued = false;
-      const message = this.traceViewMessage();
-      const text = JSON.stringify(message);
-      if (text !== this.lastTraceView) {
-        this.lastTraceView = text;
-        this.backend.traceView(message);
-      }
-      // In development the stylesheet may apply after start-up: until it has, the colours sent
-      // are not the page's, and the next refresh sends them again.
-      if (token("--sl-left") === "") {
-        this.traceViewFrom = new Inputs();
-      }
-    });
-  }
-
-  // Everything the editor reads besides the frame to draw the traces as this page would.
-  private traceViewMessage(): TraceViewMessage {
-    const style = this.traceStyle;
-    const colour = (value: number) => rgba(cssColour(value));
-    const views = style?.colors() ?? new Map<ChannelView, Rgba>();
-    const sweep = style?.sweepColors();
-    const white: Rgba = [1, 1, 1, 1];
-    const layout = this.layout();
-    return {
-      type: "traceView",
-      viewStart: this.view.start,
-      viewEnd: this.view.end,
-      layout:
-        (Object.keys(ViewLayout) as (keyof typeof ViewLayout)[]).find(
-          (name) => ViewLayout[name] === layout,
-        ) ?? "overlaid",
-      traceShape:
-        (Object.keys(TraceShape) as (keyof typeof TraceShape)[]).find(
-          (name) => TraceShape[name] === this.traceShape(),
-        ) ?? "line",
-      verticalScaleDb: this.store.number("verticalScale"),
-      dim: this.waiting,
-      highlight: this.highlightNamed(),
-      lineWidth: style?.lineWidthPixels ?? 1,
-      emptyFrameLanes: this.shown.emptyLanes,
-      viewColours: viewOrder.map(
-        (name) => views.get(ChannelView[name]) ?? white,
-      ),
-      laneSets: this.laneSets.sets().map(([laneSet, lanes]) => ({
-        laneSet,
-        lanes: lanes.map((lane) => ({
-          id: lane.id,
-          colour: colour(lane.colour),
-          own: lane.own,
-        })),
-      })),
-      fallbackColours: fallbackPalette.map(colour),
-      sumColour: colour(sumLaneColour),
-      screen: rgba(token("--sl-screen")),
-      grid: rgba(token("--sl-grid")),
-      axis: rgba(token("--sl-grid-strong")),
-      cursor: sweep?.cursor ?? white,
-      cancellation: style?.cancellationColor() ?? white,
-      gained: style?.differenceColors().gained ?? white,
-      lost: style?.differenceColors().lost ?? white,
-      gridChoice: this.gridChoice(),
-    };
-  }
-
   // ----- Engine events -----
 
   private listenToBackend(): void {
@@ -2698,7 +2604,7 @@ export class OscilloscopeApp {
       this.updateCursorReadout();
     }
     this.showTraces();
-    this.showTraceView();
+    this.traceViewTeller.show();
   }
 
   // Freeze's button and label, as the frame says: the engine may freeze or resume on its own.
@@ -2718,7 +2624,7 @@ export class OscilloscopeApp {
       this.tracesFrom.changed(
         this.store.number("verticalScale"),
         this.layout(),
-        this.traceShape(),
+        this.traceShape,
         this.waiting,
         this.view,
         this.highlight,
@@ -2729,30 +2635,6 @@ export class OscilloscopeApp {
       )
     ) {
       this.loop.invalidate();
-    }
-  }
-
-  // What the editor reads besides the frame to draw the traces as this page would
-  // (traceViewMessage), sent again when any of it has changed.
-  private showTraceView(): void {
-    if (
-      this.traceViewFrom.changed(
-        this.nativeTraces,
-        this.view,
-        this.layout(),
-        this.traceShape(),
-        this.store.number("verticalScale"),
-        this.waiting,
-        this.highlight,
-        this.sized,
-        this.shown.emptyLanes,
-        this.laneSets.revision,
-        this.store.get("gridType"),
-        this.store.get("gridDensity"),
-        this.store.get("beatDivision"),
-      )
-    ) {
-      this.queueTraceView();
     }
   }
 
