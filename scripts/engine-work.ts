@@ -33,6 +33,8 @@ export interface BenchRun {
   samplesSummed: number;
   samplesSearched: number;
   matchSearches: number;
+  steps: number; // The analysis worker's steps between frames (advance()), in a stepped scenario.
+  sweepUpdates: number;
 }
 
 // Bencher Metric Format: per scenario, per measure, a value.
@@ -55,6 +57,8 @@ const counted: readonly [keyof BenchRun, string][] = [
   ["samplesSummed", "samples-summed-per-frame"],
   ["samplesSearched", "samples-searched-per-frame"],
   ["matchSearches", "match-searches-per-frame"],
+  ["steps", "steps-per-frame"],
+  ["sweepUpdates", "sweep-updates-per-frame"],
 ];
 
 // Cachegrind's totals by event name: its output's "events:" line names them, and its "summary:"

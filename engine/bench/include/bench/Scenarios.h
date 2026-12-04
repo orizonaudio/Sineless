@@ -38,6 +38,19 @@ struct Scenario
     // The Meter on: the engine then measures the true peak, DC offset, loudness and correlation
     // too, which it leaves out while nothing shows them (FR-7).
     bool meter = false;
+    // Between frames, the analysis worker's steps (engine::AnalysisWorker, editor::FrameFlow):
+    // the frame made at the page's request, then the sweeps kept current every 2 ms until the next
+    // one, with the audio that arrives between them. Without, only the frames are made.
+    bool steps = false;
+    // The host's block, in samples. Stepped, the host plays whole blocks only, each once its end
+    // has come; otherwise a frame's last block ends at the frame.
+    int block = 512;
+    // Instances of the plugin in the process, of which the first `tracks` are shown (and play):
+    // 0 for `tracks`. Every editor reads every instance's track info at each step in Multi.
+    int instances = 0;
+    // Each instance reports a track name and no mixer position, as the Audio Unit's hosts do: the
+    // instances are then told apart by name.
+    bool named = false;
     // Judged by CI's engine-work check (every scenario today); one set to false is measured and
     // reported only, as for a scenario whose counts are not yet known to be steady.
     bool gated = true;
@@ -218,6 +231,40 @@ inline constexpr std::array kScenarios{
         .span = 4.0,
         .rate = 96000.0,
         .meter = true,
+    },
+    // The analysis worker's steps between frames. The first is the others' control: a block of
+    // 10.7 ms brings new audio at one step in five. Blocks of 2 ms or less bring it at every step,
+    // so each lane's sweep takes a change range at each of the eight steps, and at the frame when a
+    // block ends since the last step (every other frame for 64 samples: a frame is 800). And a
+    // large session: every step reads the track info of every instance in the process.
+    Scenario{
+        .name = "multi-7-four-bars-stepped",
+        .description = "Multi, 7 tracks, 4 bars at 120 BPM and 48 kHz, the worker's steps "
+                       "between frames, named tracks",
+        .tracks = 7,
+        .beatSpan = protocol::BeatSpan::kFourBars,
+        .steps = true,
+        .named = true,
+    },
+    Scenario{
+        .name = "multi-7-four-bars-stepped-64",
+        .description = "Multi, 7 tracks, 4 bars at 120 BPM and 48 kHz, the worker's steps "
+                       "between frames, named tracks, host blocks of 64 samples",
+        .tracks = 7,
+        .beatSpan = protocol::BeatSpan::kFourBars,
+        .steps = true,
+        .block = 64,
+        .named = true,
+    },
+    Scenario{
+        .name = "multi-7-of-64-instances-stepped",
+        .description = "Multi, 7 tracks shown of 64 instances, 4 bars at 120 BPM and 48 kHz, the "
+                       "worker's steps between frames, named tracks",
+        .tracks = 7,
+        .beatSpan = protocol::BeatSpan::kFourBars,
+        .steps = true,
+        .instances = 64,
+        .named = true,
     },
 };
 

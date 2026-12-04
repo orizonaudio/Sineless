@@ -135,6 +135,11 @@ if(ORIZON_BENCH)
         add_test(NAME AnalysisBench.MeasuresAFrozenViewPanned
                  COMMAND ${benchTest} "-DARGS=--scenario=compare-15-frozen-pan --frames=4"
                          -P ${benchScript})
+        # A stepped scenario runs the analysis worker's steps between the frames it measures, as the
+        # plugin does, so that the engine-work check counts the work done between frames too.
+        add_test(NAME AnalysisBench.StepsBetweenFramesAsTheWorkerDoes
+                 COMMAND ${benchTest} "-DARGS=--scenario=multi-7-four-bars-stepped --frames=3"
+                         "-DEXPECTS=steps between frames: [1-9]" -P ${benchScript})
         add_test(NAME AnalysisBench.RefusesAFrameCountThatIsNotANumber
                  COMMAND ${benchTest} "-DARGS=${benchRun} --frames=abc"
                          "-DREFUSES=analysis_bench:" -P ${benchScript})
