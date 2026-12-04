@@ -322,10 +322,10 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         }
     }
     placement.showed(window);
-    rememberInputs(settings, command, laneSetId);
+    analysis::FrameInputs& remembered = rememberInputs(settings, command, laneSetId);
     if (freezeAfterRender) {
         freeze.capture(sampleRate);
-        lastInputs->frozen = freeze.frozen(); // The frame just sent already shows the held window.
+        remembered.frozen = freeze.frozen(); // The frame just sent already shows the held window.
     }
     return true;
 }
@@ -393,10 +393,11 @@ analysis::FrameInputs Analyzer::Impl::inputsOf(const Settings& settings, const C
             .redraws = command.redraws};
 }
 
-void Analyzer::Impl::rememberInputs(const Settings& settings, const Commands& command,
-                                    std::uint32_t laneSetId)
+analysis::FrameInputs& Analyzer::Impl::rememberInputs(const Settings& settings,
+                                                      const Commands& command,
+                                                      std::uint32_t laneSetId)
 {
-    lastInputs = inputsOf(settings, command, laneSetId);
+    return lastInputs.emplace(inputsOf(settings, command, laneSetId));
 }
 
 bool Analyzer::Impl::inputsChanged(const Settings& settings, const Commands& command,
