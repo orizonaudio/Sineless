@@ -23,6 +23,9 @@ export interface PageState {
   // Whether the editor draws the traces itself (macOS), as its snapshot said.
   readonly nativeTraces: boolean;
   readonly sized: Sized | undefined;
+  // The screen's height in CSS px, as the canvases were last sized for: what is placed in a lane
+  // by pixels is scaled by it.
+  readonly screenHeight: number;
   // The part of the span on screen, which zooming and panning change.
   readonly view: ViewWindow;
   // Whether the page waits for a trigger, which dims the traces.
