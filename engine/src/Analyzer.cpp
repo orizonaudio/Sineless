@@ -27,6 +27,8 @@ using analysis::Crop;
 using analysis::cropOf;
 using analysis::fillBlock;
 using analysis::forEachInBlock;
+using analysis::frozenLength;
+using analysis::kLaneMarginSeconds;
 using analysis::meterRange;
 using analysis::readWrapped;
 using analysis::shownPart;
@@ -39,41 +41,6 @@ using protocol::FrameFlag;
 using protocol::SettingId;
 
 namespace {
-
-// In Trigger or Free a freeze holds the longest span, which the view can be panned back through.
-// The lanes of other tracks hold up to this much more: their captures can run a little ahead of or
-// behind this one's, and each must still cover the whole span with the view panned as far back as
-// this track's hold allows. What the capture keeps cuts it short above 174.8 kHz with the smallest
-// capture, and above 349.5 kHz with the largest: to 0.53 s at 192 and 384 kHz (see
-// CaptureRing::capacityFor).
-constexpr double kLaneMarginSeconds = 1.0;
-// Align reads a compared track up to its reach from where this track's audio is, beside the late
-// block the margin is there for (the paced edge stands up to twice pacingDelayCapSeconds behind
-// the newest audio): both fit in it. At 384 kHz, where the capture leaves 0.53 s, they still do.
-static_assert(protocol::kAlignReachSeconds + 2.0 * protocol::kPacingDelayCapSeconds <=
-                  std::min(kLaneMarginSeconds, static_cast<double>(CaptureRing::readableLength(
-                                                   CaptureRing::kMaximumCapacity)) /
-                                                       CaptureRing::kHighestSampleRate -
-                                                   HoldBuffer::kHoldSeconds),
-              "an aligned read and a late block fit in what a lane's hold keeps beyond the span");
-
-// Samples a freeze holds. In Beats mode, the newest audio the capture can spare (a margin for the
-// audio thread, which writes on), so that a longer beat span chosen while frozen has its audio;
-// in Trigger or Free, the longest span, and for another track's lane the margin above.
-std::uint64_t frozenLength(const CaptureRing& ring, double sampleRate, bool synced,
-                           bool lane = false)
-{
-    const std::uint64_t readable = CaptureRing::readableLength(ring.capacity());
-    if (synced) {
-        return readable;
-    }
-    // Never more than the capture can spare while the audio thread writes on. That always covers
-    // the hold up to the highest sample rate (see CaptureRing::capacityFor); a lane's margin may
-    // be cut short.
-    const double seconds = HoldBuffer::kHoldSeconds + (lane ? kLaneMarginSeconds : 0.0);
-    return std::min<std::uint64_t>(static_cast<std::uint64_t>(std::llround(seconds * sampleRate)),
-                                   readable);
-}
 
 constexpr std::uint8_t flag(FrameFlag value)
 {
@@ -287,7 +254,7 @@ bool showHeldPart(SweepImage& image, const SampleSource& held, const MusicalStam
 
 Analyzer::Impl::Impl(Engine& engine, const InstanceRegistry& registry)
     : engine(engine), registry(registry), readouts(engine, counted), pacing(engine),
-      placer(counted.work), hold(engine.captureRing().capacity())
+      placer(counted.work), freeze(engine, inbox, pacing, placer)
 {}
 
 LaneSet Analyzer::Impl::laneSet() const
@@ -327,78 +294,6 @@ void Analyzer::Impl::setShown(const std::vector<std::uint64_t>& ids)
     engine.setShown(std::move(next));
 }
 
-void Analyzer::Impl::followTransport(const Settings& settings, Commands& command)
-{
-    const bool playing = engine.timeline().latest().playing;
-    const bool enabled =
-        settings.enumValue<protocol::Toggle>(SettingId::kAutoFreeze) == protocol::Toggle::kOn;
-    if (!enabled || !command.frozen) {
-        autoFrozen = false;
-        resumeAt.reset(); // Unfrozen by hand, or Auto-freeze turned off, while waiting.
-    }
-    if (enabled && lastPlaying.has_value()) {
-        if (*lastPlaying && !playing && !command.frozen) {
-            inbox.setFrozen(true);
-            command.frozen = true;
-            autoFrozen = true;
-        } else if (!*lastPlaying && playing && autoFrozen) {
-            if (settings.enumValue<protocol::TimeBase>(SettingId::kTimeBase) ==
-                protocol::TimeBase::kBeats) {
-                // The paced playhead is still in audio from the stop: frozen until it reaches what
-                // was played after (resume).
-                resumeAt = engine.captureRing().endIndex();
-            } else {
-                unfreezeAfterStop(command);
-            }
-        } else if (*lastPlaying && !playing) {
-            resumeAt.reset(); // Stopped again while waiting: still frozen, until the next play.
-        }
-    }
-    lastPlaying = playing;
-    resume(settings, command);
-}
-
-void Analyzer::Impl::unfreezeAfterStop(Commands& command)
-{
-    inbox.setFrozen(false);
-    command.frozen = false;
-    command.panSeconds = 0.0;
-    autoFrozen = false;
-    resumeAt.reset();
-}
-
-void Analyzer::Impl::resume(const Settings& settings, Commands& command)
-{
-    if (!resumeAt) {
-        return;
-    }
-    const std::uint64_t until = *resumeAt;
-    // The edge moves on while frozen only here: once it reaches audio played after the stop, or
-    // is not paced (it is then the newest audio, past it), the view goes live.
-    const std::uint64_t edge =
-        pacing.sweepEdge(settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan));
-    if (!pacing.paced() || edge >= until) {
-        unfreezeAfterStop(command);
-    }
-}
-
-bool Analyzer::Impl::freeze(double sampleRate, std::uint64_t minimumSamples,
-                            std::optional<std::uint64_t> holdEnd)
-{
-    hold.resize(engine.captureRing().capacity()); // The rate may have changed since it opened.
-    frozenStamp = engine.timeline().latest();
-    frozenRate = sampleRate;
-    const auto length = std::max<std::uint64_t>(hold.holdLength(sampleRate), minimumSamples);
-    if (!hold.capture(engine.captureRing(), static_cast<std::size_t>(length), holdEnd)) {
-        return false; // The writer outran the copy; try again on the next step.
-    }
-    frozenEnd = hold.endIndex();
-    frozenStamp = placer.clockAt(engine.timeline(), frozenEnd, frozenStamp);
-    isFrozen = true;
-    inbox.setFrozen(true); // Single mode freezes on its own; keep the command in step.
-    return true;
-}
-
 bool Analyzer::Impl::produce(std::vector<std::byte>& frame)
 {
     if (!produceFrame(frame)) {
@@ -428,14 +323,14 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     Commands command = inbox.take();
     const Settings settings = engine.settings().get();
     frameSettings = settings;
-    followTransport(settings, command);
+    freeze.followTransport(settings, command);
     const double liveRate = engine.sampleRate();
     if (command.armRequested) {
         trigger.arm();
     }
     const bool synced =
         settings.enumValue<protocol::TimeBase>(SettingId::kTimeBase) == protocol::TimeBase::kBeats;
-    if (command.frozen && !isFrozen) {
+    if (command.frozen && !freeze.frozen()) {
         // A live Beats sweep is held up to the paced playhead now, not to the newest audio,
         // which it had not reached (the newest when not paced, as the playhead then is).
         const bool multiNow = settings.enumValue<protocol::DisplayMode>(SettingId::kDisplayMode) !=
@@ -444,7 +339,8 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
             synced && !multiNow ? std::optional(pacing.sweepEdge(
                                       settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan)))
                                 : std::nullopt;
-        if (!freeze(liveRate, frozenLength(engine.captureRing(), liveRate, synced), placed)) {
+        if (!freeze.capture(liveRate, frozenLength(engine.captureRing(), liveRate, synced),
+                            placed)) {
             return false;
         }
         if (synced) {
@@ -452,10 +348,10 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         }
     }
     if (!command.frozen) {
-        isFrozen = false;
+        freeze.release();
     }
     // Frozen, what is shown is the audio held, placed and timed at the rate it was recorded at.
-    const double sampleRate = isFrozen ? frozenRate : liveRate;
+    const double sampleRate = freeze.frozen() ? freeze.rate() : liveRate;
     if (command.columns == 0) {
         return false;
     }
@@ -465,7 +361,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     // A Beats sweep is placed by the host's tempo. Until the host has reported one (an instance
     // it has not played through), the clock's tempo is only a default: no sweep is drawn, and the
     // frame says why, again whenever the inputs change or the page asks for a redraw.
-    if (synced && !(isFrozen ? frozenStamp : engine.timeline().latest()).tempoKnown) {
+    if (synced && !(freeze.frozen() ? freeze.stamp() : engine.timeline().latest()).tempoKnown) {
         // Multi still selects the tracks shown and sends their set and the track list, so the
         // page has their names ready; it names lanes only once a frame carries
         // them, after the host reports a tempo (FR-9.1: nothing is placed until then).
@@ -475,13 +371,14 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
             laneSetId = laneSet().id;
         }
         // A track turned mono changes the channel the frame names, though no setting changed.
-        const bool newFormat = !isFrozen && formatsChanged(multi);
-        if (sentNoTempo == isFrozen && !newFormat && !inputsChanged(settings, command, laneSetId)) {
+        const bool newFormat = !freeze.frozen() && formatsChanged(multi);
+        if (sentNoTempo == freeze.frozen() && !newFormat &&
+            !inputsChanged(settings, command, laneSetId)) {
             return false;
         }
-        sentNoTempo = isFrozen;
+        sentNoTempo = freeze.frozen();
         rememberInputs(settings, command, laneSetId);
-        if (!isFrozen) {
+        if (!freeze.frozen()) {
             lastLiveFormats = liveFormats;
         }
         // Shown in Beats: switched to Seconds, the newest span is shown at once, as after a sweep.
@@ -489,7 +386,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         const FrameHeaderValues header{
             .flags = static_cast<std::uint8_t>(static_cast<unsigned>(flag(FrameFlag::kSynced)) |
                                                flag(FrameFlag::kNoTempo) |
-                                               (isFrozen ? flag(FrameFlag::kFrozen) : 0U)),
+                                               (freeze.frozen() ? flag(FrameFlag::kFrozen) : 0U)),
             .laneSet = laneSetId,
             .sampleRate = static_cast<float>(sampleRate),
             // No readouts yet, but the channel they will measure, which the page names.
@@ -527,7 +424,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     // kept for the offset between tracks: what the capture spares beyond the longest span, up to
     // a lane's margin, or an eighth of what it keeps when it cannot hold that span.
     const auto readable = static_cast<double>(CaptureRing::readableLength(
-        isFrozen ? hold.heldCapacity() : engine.captureRing().capacity()));
+        freeze.frozen() ? freeze.hold().heldCapacity() : engine.captureRing().capacity()));
     // In whole samples, as holds are: the longest span held whole is then never short of a margin
     // by a fraction of a sample.
     const double spare =
@@ -535,10 +432,11 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     const double laneMargin = !multi        ? 0.0
                               : spare > 0.0 ? std::min(spare, kLaneMarginSeconds * sampleRate)
                                             : readable / 8.0;
-    const double kept = isFrozen
-                            ? std::min(static_cast<double>(hold.endIndex() - hold.beginIndex()),
-                                       readable - laneMargin)
-                            : readable;
+    const double kept =
+        freeze.frozen()
+            ? std::min(static_cast<double>(freeze.hold().endIndex() - freeze.hold().beginIndex()),
+                       readable - laneMargin)
+            : readable;
     // Holds are whole samples: at a rate that is not, a held span a fraction of a sample short
     // of the span's length holds all of it.
     const bool spanLimited =
@@ -547,7 +445,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     // Live in Trigger or Free, a frame shows the newest audio: with no new audio on any track shown
     // and nothing else changed, it would be the last frame again, so none is drawn. The page asks
     // at display rate, also when the transport is stopped or the host has stopped processing.
-    const bool liveSeconds = !synced && !isFrozen;
+    const bool liveSeconds = !synced && !freeze.frozen();
     // Where a free-running window, or Auto's untriggered fallback, ends: the paced edge, which
     // moves evenly between blocks, or the newest sample where pacing does not apply (short spans,
     // whose whole trace is new every frame anyway; before the block clock locks; offline).
@@ -576,14 +474,14 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         }
     }
     const bool newAudio = !liveSeconds || liveEnds != lastLiveEnds;
-    const bool newFormat = !isFrozen && formatsChanged(multi);
+    const bool newFormat = !freeze.frozen() && formatsChanged(multi);
     // Other lanes, or other tracks compared, change the frame too. A match still to search does
     // only when its search can run: live with the transport playing, searches are spaced by audio,
     // so without new audio none would, and the frame drawn would be the same; and not while
     // another runs. Gains not measured for what is shown do, to begin measuring them.
     const std::uint32_t laneSetId = multi ? laneSet().id : 0;
     const bool inputs = inputsChanged(settings, command, laneSetId) || newFormat;
-    resultsOnly = !inputs && (isFrozen || !newAudio);
+    resultsOnly = !inputs && (freeze.frozen() || !newAudio);
     bool changed = inputs || (comparing &&
                               ((matchesPending && !searchingSerial && (newAudio || searchAtOnce)) ||
                                (!comparisonCache.valid && !gainJob.active)));
@@ -600,7 +498,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     auto sampleCount = static_cast<std::uint64_t>(std::llround(span));
     bool freezeAfterRender = false;
     const SampleSource* source =
-        isFrozen ? static_cast<const SampleSource*>(&hold) : &engine.captureRing();
+        freeze.frozen() ? static_cast<const SampleSource*>(&freeze.hold()) : &engine.captureRing();
 
     if (synced) {
         // Tempo-synced sweep. Live, the capture's new samples are placed. Frozen, the sweep stays
@@ -610,8 +508,8 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         // Live, the sweep and its playhead reach the paced edge, so they move evenly between
         // blocks and no audio newer than the playhead shows in the dimmed previous cycle.
         const std::uint64_t end =
-            isFrozen
-                ? frozenEnd
+            freeze.frozen()
+                ? freeze.end()
                 : pacing.sweepEdge(settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan));
         if (!changed && end == lastEnd) {
             return false;
@@ -619,22 +517,22 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         const auto beatSpan = settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan);
         const int channels = engine.inputChannels();
         SweepWindow sweep;
-        if (isFrozen) {
-            const auto frozen = frozenSweep(frozenStamp, frozenEnd, sampleRate, beatSpan,
+        if (freeze.frozen()) {
+            const auto frozen = frozenSweep(freeze.stamp(), freeze.end(), sampleRate, beatSpan,
                                             imageWindow, image.length());
             if (!frozen) {
                 return false;
             }
             if (frozen->rebuild) {
-                if (!image.update(hold, frozen->window, true, channels)) {
+                if (!image.update(freeze.hold(), frozen->window, true, channels)) {
                     return false;
                 }
                 imageWindow = frozen->window;
             } else {
                 const auto count = static_cast<double>(image.length());
                 // Every channel held, as the image holds: the view picks none.
-                showHeldPart(image, hold, frozenStamp, frozenEnd, sampleRate, beatSpan, channels,
-                             ChannelView::kMid,
+                showHeldPart(image, freeze.hold(), freeze.stamp(), freeze.end(), sampleRate,
+                             beatSpan, channels, ChannelView::kMid,
                              static_cast<std::uint64_t>(std::llround(frozen->start * count)),
                              static_cast<std::uint64_t>(std::llround(frozen->end * count)));
             }
@@ -670,7 +568,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         sampleCount = image.length();
         lastEnd = end;
 
-    } else if (isFrozen) {
+    } else if (freeze.frozen()) {
         if (!changed) {
             return false;
         }
@@ -683,7 +581,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         // where the Position puts it, unless too little is held after it; an untriggered view
         // counts time from the Position, wherever that leaves it.
         const double position = settings.value(SettingId::kTriggerPosition);
-        const auto held = static_cast<double>(hold.endIndex());
+        const auto held = static_cast<double>(freeze.hold().endIndex());
         const std::optional<Window> live =
             lastLive && !lastLive->synced ? lastLive : std::optional<Window>{};
         const double rightEdge = live && live->freeRunning ? live->edge
@@ -696,7 +594,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         // A view pans back through the newest frozenHoldSeconds held. The hold reaches a little
         // further (kSecondsFreezeSeconds), so the unpanned window, which may end a paced delay
         // before the newest audio, is never moved forward to fit.
-        const auto heldStart = static_cast<double>(hold.beginIndex());
+        const auto heldStart = static_cast<double>(freeze.hold().beginIndex());
         const double earliestStart = std::max(
             heldStart,
             held - static_cast<double>(std::llround(protocol::kFrozenHoldSeconds * sampleRate)));
@@ -814,7 +712,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
             : !render(*source, settings, sampleRate, window, sampleCount, command.columns, frame)) {
         return false;
     }
-    if (!isFrozen) {
+    if (!freeze.frozen()) {
         lastLive = window;
         lastLiveEnds = liveEnds;
         lastLiveFormats = liveFormats;
@@ -828,8 +726,8 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     lastShown = window;
     rememberInputs(settings, command, laneSetId);
     if (freezeAfterRender) {
-        freeze(sampleRate);
-        lastFrozen = isFrozen; // The frame just sent already shows the held window.
+        freeze.capture(sampleRate);
+        lastFrozen = freeze.frozen(); // The frame just sent already shows the held window.
     }
     return true;
 }
@@ -853,7 +751,7 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
     FrameHeaderValues header{
         .flags =
             static_cast<std::uint8_t>((window.triggered ? flag(FrameFlag::kTriggered) : 0U) |
-                                      (isFrozen ? flag(FrameFlag::kFrozen) : 0U) |
+                                      (freeze.frozen() ? flag(FrameFlag::kFrozen) : 0U) |
                                       (window.freeRunning ? flag(FrameFlag::kFreeRunning) : 0U) |
                                       (window.synced ? flag(FrameFlag::kSynced) : 0U) |
                                       (window.limited ? flag(FrameFlag::kLimited) : 0U) |
@@ -1029,7 +927,7 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
     // changes: a sweep's from its statistics per block, a window's from its samples.
     const std::uint64_t end = engine.captureRing().endIndex();
     const ReadoutView shown{.viewStart = window.viewStart, .viewEnd = window.viewEnd};
-    if (readouts.due(end, readoutView, shown, frameSettings, isFrozen)) {
+    if (readouts.due(end, readoutView, shown, frameSettings, freeze.frozen())) {
         const auto [shownFirst, shownEnd] = meterRange(crop, static_cast<std::size_t>(sampleCount));
         if (synced && TrackReadouts::metered(frameSettings)) {
             const std::span<const std::size_t> meterJoins = readouts.sortedJoins(image);
@@ -1049,7 +947,7 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
                            end, readoutView, shown);
         }
     }
-    readouts.apply(header, frameSettings, isFrozen);
+    readouts.apply(header, frameSettings, freeze.frozen());
 
     encodeFrame(header, body.data, frame);
     return true;
@@ -1138,19 +1036,19 @@ std::uint64_t Analyzer::Impl::selectLanes(const Settings& settings)
         const int ownChannels = member.serial == ownSerial && member.engine->inputChannels() > 1
                                     ? CaptureRing::kMaxChannels
                                     : 1;
-        const bool isNew =
-            found == lanes.end() || (!isFrozen && found->second->image.channels() != ownChannels);
+        const bool isNew = found == lanes.end() ||
+                           (!freeze.frozen() && found->second->image.channels() != ownChannels);
         auto lane = isNew ? std::make_unique<Lane>(ownChannels) : std::move(found->second);
         lane->engine = std::move(member.engine);
         const CaptureRing& ring = lane->engine->captureRing();
-        if (!isFrozen) {
+        if (!freeze.frozen()) {
             lane->heldNothing = false;
         } else if (isNew && hadLanes && member.serial != ownSerial) {
             // Shown while frozen: its audio was not held at the freeze, and what it has now is
             // from later, so its lane stays empty until the display resumes (FR-6).
             lane->heldNothing = true;
         }
-        if (isFrozen && !lane->hold.held() && !lane->heldNothing) {
+        if (freeze.frozen() && !lane->hold.held() && !lane->heldNothing) {
             // This track's holds every channel, so that a channel chosen while frozen is drawn
             // from it, and its lane's image, which holds both channels of a stereo track, can be
             // built from it: in Beats, and in Trigger and Free too (where its lane reads the
@@ -1169,7 +1067,7 @@ std::uint64_t Analyzer::Impl::selectLanes(const Settings& settings)
                                                   lane->hold.clock()));
                 catchUpToHold(*lane);
             }
-        } else if (!isFrozen && lane->hold.held()) {
+        } else if (!freeze.frozen() && lane->hold.held()) {
             lane->hold.release();
         }
         laneOrder.push_back(member.serial);
@@ -1237,7 +1135,7 @@ void Analyzer::Impl::rememberInputs(const Settings& settings, const Commands& co
     lastPan = command.panSeconds;
     lastViewStart = command.viewStart;
     lastViewEnd = command.viewEnd;
-    lastFrozen = isFrozen;
+    lastFrozen = freeze.frozen();
     lastLaneSet = laneSetId;
     lastPreviewFix = command.previewFix;
     lastRedraws = command.redraws;
@@ -1247,7 +1145,7 @@ bool Analyzer::Impl::inputsChanged(const Settings& settings, const Commands& com
                                    std::uint32_t laneSetId) const
 {
     return settings != lastSettings || command.columns != lastColumns ||
-           command.panSeconds != lastPan || isFrozen != lastFrozen ||
+           command.panSeconds != lastPan || freeze.frozen() != lastFrozen ||
            command.viewStart != lastViewStart || command.viewEnd != lastViewEnd ||
            laneSetId != lastLaneSet || command.previewFix != lastPreviewFix ||
            command.redraws != lastRedraws;
@@ -1376,14 +1274,14 @@ void Analyzer::Impl::advance()
     // The block clock sees every block's stamp it can, also between frames.
     pacing.observe(engine.sampleRate());
     const Settings settings = engine.settings().get();
-    if (resumeAt) {
+    if (freeze.resuming()) {
         // Unfreezes through setFrozen, whose command the next frame takes.
         Commands untaken;
-        resume(settings, untaken);
+        freeze.resume(settings, untaken);
     }
     const bool synced =
         settings.enumValue<protocol::TimeBase>(SettingId::kTimeBase) == protocol::TimeBase::kBeats;
-    if (isFrozen || !synced) {
+    if (freeze.frozen() || !synced) {
         return; // Frozen sweeps stay as they are; windows are placed when a frame is made.
     }
     const auto beatSpan = settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan);
@@ -1447,7 +1345,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
     double subStart = 0.0;
     double subEnd = 1.0;
     const bool placedBefore = std::exchange(lanesPlaced, false);
-    if (!isFrozen) {
+    if (!freeze.frozen()) {
         fresh = placeLanes(settings, beatSpan) || placedBefore;
         shown = own.window;
     } else if (own.hold.held()) {
@@ -1522,7 +1420,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
     }
 
     // Checked whatever else changed, so that the formats drawn are always the ones remembered.
-    const bool newFormat = !isFrozen && formatsChanged(true);
+    const bool newFormat = !freeze.frozen() && formatsChanged(true);
     const bool inputs = fresh || newFormat || inputsChanged(settings, command, laneSetId);
     resultsOnly = !inputs;
     bool changed = inputs || (comparing && matchesPending && !searchingSerial);
@@ -1548,12 +1446,12 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
                    subStart + command.viewEnd * shownPart, columns, true);
     // The rate of the own lane's audio: frozen, the one it was held at.
     const double sampleRate =
-        isFrozen && own.hold.held() ? own.hold.sampleRate() : engine.sampleRate();
+        freeze.frozen() && own.hold.held() ? own.hold.sampleRate() : engine.sampleRate();
     const std::size_t block = statsBlock(sampleRate);
     body.data.clear();
     FrameHeaderValues header{
         .flags = static_cast<std::uint8_t>(flag(FrameFlag::kSynced) |
-                                           (isFrozen ? flag(FrameFlag::kFrozen) : 0U) |
+                                           (freeze.frozen() ? flag(FrameFlag::kFrozen) : 0U) |
                                            (window.limited ? flag(FrameFlag::kLimited) : 0U)),
         .laneCount = static_cast<std::uint8_t>(laneOrder.size()),
         .startFraction = static_cast<float>(crop.startFraction - static_cast<double>(crop.lead)),
@@ -1749,7 +1647,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
     const ReadoutView zoom{.viewStart = command.viewStart, .viewEnd = command.viewEnd};
     const int ownCaptured = imageChannels(own.image, own.engine->inputChannels());
     const auto [first, last] = meterRange(crop, static_cast<std::size_t>(count));
-    if (!readouts.due(ownEnd, ownView, zoom, frameSettings, isFrozen)) {
+    if (!readouts.due(ownEnd, ownView, zoom, frameSettings, freeze.frozen())) {
         // Measured within the last 100 ms of audio, on this view.
     } else if (!TrackReadouts::metered(frameSettings)) {
         // The own lane's levels, read through the lanes they are kept in.
@@ -1767,17 +1665,17 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
                                      readouts.meterReader(own.image, ownCaptured, ownView, 0)),
                        ownEnd, ownView, zoom);
     }
-    readouts.apply(header, frameSettings, isFrozen);
+    readouts.apply(header, frameSettings, freeze.frozen());
 
     encodeFrame(header, body.data, frame);
     // A Beats sweep was shown: a later Seconds frame has no window of its own to go on, and a
     // later freeze no live one. A freeze made in Trigger or Free keeps its window, as in Single
     // mode.
     lastShown = Window{.synced = true};
-    if (!isFrozen) {
+    if (!freeze.frozen()) {
         lastLive = lastShown;
     }
-    if (!isFrozen) {
+    if (!freeze.frozen()) {
         lastLiveFormats = liveFormats;
         // For benchmarks: where this track's playhead stood.
         engine.recordEdge(
@@ -1796,10 +1694,10 @@ void Analyzer::Impl::catchUpImageToHold()
     }
     // Through the positions not yet reached, as live: audio is placed where it was played.
     const auto placeIn = [&](const SweepWindow& placed) {
-        return image.update(hold, placed, false, engine.inputChannels(), image.length());
+        return image.update(freeze.hold(), placed, false, engine.inputChannels(), image.length());
     };
-    const auto held = placer.windowTo(image, hold, engine.timeline(), frozenEnd, frozenStamp,
-                                      frozenRate, placedSpan, false, placeIn);
+    const auto held = placer.windowTo(image, freeze.hold(), engine.timeline(), freeze.end(),
+                                      freeze.stamp(), freeze.rate(), placedSpan, false, placeIn);
     if (!held) {
         return;
     }
@@ -1876,7 +1774,7 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
     const std::size_t columns = command.columns;
     const double first = std::floor(window.start);
     const auto start = static_cast<std::uint64_t>(std::max(first, 0.0));
-    const MusicalStamp ownClock = isFrozen ? frozenStamp : engine.timeline().latest();
+    const MusicalStamp ownClock = freeze.frozen() ? freeze.stamp() : engine.timeline().latest();
     const double startQuarterNotes = Timeline::quarterNotesAt(ownClock, start, sampleRate);
     // Each lane's neighbours past the window's ends come from the audio around it.
     const auto [crop, factor] = viewCropOf(static_cast<double>(sampleCount), window.start - first,
@@ -1887,7 +1785,7 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
     FrameHeaderValues header{
         .flags =
             static_cast<std::uint8_t>((window.triggered ? flag(FrameFlag::kTriggered) : 0U) |
-                                      (isFrozen ? flag(FrameFlag::kFrozen) : 0U) |
+                                      (freeze.frozen() ? flag(FrameFlag::kFrozen) : 0U) |
                                       (window.freeRunning ? flag(FrameFlag::kFreeRunning) : 0U) |
                                       (window.limited ? flag(FrameFlag::kLimited) : 0U)),
         .laneCount = static_cast<std::uint8_t>(laneOrder.size()),
@@ -1910,16 +1808,17 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
         if (serial == ownLane) {
             return {.source = &ownSource, .start = start, .channels = engine.inputChannels()};
         }
-        const MusicalStamp clock = isFrozen ? lane.hold.clock() : lane.engine->timeline().latest();
-        const SampleSource* source =
-            isFrozen ? static_cast<const SampleSource*>(&lane.hold) : &lane.engine->captureRing();
-        const int channels = isFrozen ? lane.hold.channels() : lane.engine->inputChannels();
+        const MusicalStamp clock =
+            freeze.frozen() ? lane.hold.clock() : lane.engine->timeline().latest();
+        const SampleSource* source = freeze.frozen() ? static_cast<const SampleSource*>(&lane.hold)
+                                                     : &lane.engine->captureRing();
+        const int channels = freeze.frozen() ? lane.hold.channels() : lane.engine->inputChannels();
         // Frozen, a lane held at another rate than this track's audio (first held after the host
         // changed it) holds none of this window's samples, and one held in another channel than
         // the one now chosen none of this channel: it is drawn silent from the end of its hold,
         // as a Beats lane on another sweep length is.
-        if (isFrozen && (lane.hold.sampleRate() != sampleRate ||
-                         !lane.hold.shows(laneView(lane, laneChannel(frameSettings))))) {
+        if (freeze.frozen() && (lane.hold.sampleRate() != sampleRate ||
+                                !lane.hold.shows(laneView(lane, laneChannel(frameSettings))))) {
             return {.source = source,
                     .start = lane.hold.endIndex(),
                     .channels = channels,
@@ -2018,14 +1917,14 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
     const std::uint64_t ownEnd = engine.captureRing().endIndex();
     const ChannelView ownView = ownLaneView(frameSettings);
     const ReadoutView shown{.viewStart = window.viewStart, .viewEnd = window.viewEnd};
-    if (readouts.due(ownEnd, ownView, shown, frameSettings, isFrozen)) {
+    if (readouts.due(ownEnd, ownView, shown, frameSettings, freeze.frozen())) {
         const auto [shownFirst, shownEnd] = meterRange(crop, static_cast<std::size_t>(sampleCount));
         readouts.store(readouts.measureWindow(ownSource, engine.inputChannels(), ownView,
                                               start + shownFirst, start + shownEnd, sampleRate,
                                               frameSettings),
                        ownEnd, ownView, shown);
     }
-    readouts.apply(header, frameSettings, isFrozen);
+    readouts.apply(header, frameSettings, freeze.frozen());
 
     encodeFrame(header, body.data, frame);
     return true;
@@ -2052,7 +1951,7 @@ std::optional<std::size_t> Analyzer::Impl::matchToSearch(std::uint32_t laneSet, 
     // the view, and stays through any zoom or pan: only the lanes, a freeze, the channel or the
     // kind of search make it due again.
     const bool aligning = differenceShown();
-    const bool sameSearch = laneSet == matchLaneSet && isFrozen == matchFrozen &&
+    const bool sameSearch = laneSet == matchLaneSet && freeze.frozen() == matchFrozen &&
                             channel == matchLaneChannel && aligning == matchAligning;
     const bool sameView = sameSearch && first == matchFirst && end == matchEnd &&
                           length == matchCount && viewStart == matchViewStart &&
@@ -2066,7 +1965,7 @@ std::optional<std::size_t> Analyzer::Impl::matchToSearch(std::uint32_t laneSet, 
         matchLaneChannel = channel;
     }
     // Panned and nothing else: a drag moves the view a little each frame.
-    const bool panned = sameView && isFrozen && shownFrom != matchShownFrom;
+    const bool panned = sameView && freeze.frozen() && shownFrom != matchShownFrom;
     panning = false;
     if (!sameView || panned) {
         if (!aligning || !sameSearch) {
@@ -2074,7 +1973,7 @@ std::optional<std::size_t> Analyzer::Impl::matchToSearch(std::uint32_t laneSet, 
                 state.wait = 0;
                 state.failedReads = 0;
             }
-            searchAtOnce = isFrozen || !engine.timeline().latest().playing;
+            searchAtOnce = freeze.frozen() || !engine.timeline().latest().playing;
             // A search of the audio shown before measures what is no longer shown: forgotten, it
             // is not stepped again, and the next search starts afresh.
             searchingSerial.reset();
@@ -2085,7 +1984,7 @@ std::optional<std::size_t> Analyzer::Impl::matchToSearch(std::uint32_t laneSet, 
         matchFirst = first;
         matchEnd = end;
         matchCount = length;
-        matchFrozen = isFrozen;
+        matchFrozen = freeze.frozen();
         matchAligning = aligning;
         matchShownFrom = shownFrom;
         matchViewStart = viewStart;
@@ -2127,8 +2026,8 @@ std::optional<std::size_t> Analyzer::Impl::matchToSearch(std::uint32_t laneSet, 
                 missing = true;
             }
         } else if (found->second.wait == 0 ||
-                   (!isFrozen && (now < found->second.analysedAt ||
-                                  now - found->second.analysedAt >= found->second.wait))) {
+                   (!freeze.frozen() && (now < found->second.analysedAt ||
+                                         now - found->second.analysedAt >= found->second.wait))) {
             // Made due by a change of view, or by the audio played since its search. Frozen,
             // the audio shown is held and does not change: a match found there stays.
             ++candidates;
@@ -3050,7 +2949,7 @@ bool Analyzer::Impl::gainsDueByTime(std::uint64_t now, std::uint64_t interval) c
 {
     // Frozen, the audio shown is held and does not change: gains measured there stay until the
     // view or the matches change.
-    return !isFrozen && (now < comparisonCache.at || now - comparisonCache.at >= interval);
+    return !freeze.frozen() && (now < comparisonCache.at || now - comparisonCache.at >= interval);
 }
 
 bool Analyzer::Impl::gainAudioReplaced() const
@@ -3260,7 +3159,7 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
             const std::uint64_t newest = lane.source->endIndex();
             // Live, not the oldest eighth a capture holds: the audio thread writes on over it
             // while the search's copy is read.
-            const std::uint64_t spare = isFrozen ? 0 : (newest - oldest) / 8;
+            const std::uint64_t spare = freeze.frozen() ? 0 : (newest - oldest) / 8;
             const auto start = static_cast<std::int64_t>(lane.start);
             from = std::max(from, static_cast<std::int64_t>(oldest + spare) - start);
             to = std::min(to, static_cast<std::int64_t>(newest) - start);
@@ -3299,7 +3198,7 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
             state.wait = static_cast<std::uint64_t>(std::lround(kMatchRetrySeconds * liveRate));
             state.analysedAt = now;
             // Frozen, no audio comes due again by time: due again at once, a few times.
-            if (isFrozen && ++state.failedReads < kFrozenReadTries) {
+            if (freeze.frozen() && ++state.failedReads < kFrozenReadTries) {
                 state.wait = 0;
                 // A frame to try it in, though nothing else is due, and no audio to wait for.
                 matchesPending = true;
@@ -3603,7 +3502,7 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
     const std::uint64_t ownEnd = engine.captureRing().endIndex();
     const ChannelView ownView = ownLaneView(frameSettings);
     const ReadoutView shown{.viewStart = window.viewStart, .viewEnd = window.viewEnd};
-    if (readouts.due(ownEnd, ownView, shown, frameSettings, isFrozen)) {
+    if (readouts.due(ownEnd, ownView, shown, frameSettings, freeze.frozen())) {
         const auto [visibleFirst, visibleEnd] =
             meterRange(crop, static_cast<std::size_t>(sampleCount));
         readouts.store(readouts.measureWindow(
@@ -3611,7 +3510,7 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
                            start + visibleFirst, start + visibleEnd, sampleRate, frameSettings),
                        ownEnd, ownView, shown);
     }
-    readouts.apply(header, frameSettings, isFrozen);
+    readouts.apply(header, frameSettings, freeze.frozen());
 
     encodeFrame(header, body.data, frame);
 }
