@@ -51,19 +51,7 @@ using protocol::ChannelView;
 using protocol::FrameFlag;
 using protocol::SettingId;
 
-namespace {
-
-TriggerParameters triggerParameters(const Settings& settings, double sampleRate)
-{
-    return {.level = settings.value(SettingId::kTriggerLevel),
-            .hysteresis = settings.value(SettingId::kTriggerHysteresis),
-            .slope = settings.enumValue<protocol::TriggerSlope>(SettingId::kTriggerSlope),
-            .holdOffSamples = settings.value(SettingId::kTriggerHoldOff) * sampleRate,
-            .position = settings.value(SettingId::kTriggerPosition),
-            .followingSamples = static_cast<double>(kReconstructionReach)};
-}
-
-} // namespace
+namespace {} // namespace
 
 Analyzer::Impl::Impl(Engine& engine, const InstanceRegistry& registry)
     : engine(engine), readouts(engine, counted), pacing(engine), placer(counted.work),
@@ -71,7 +59,8 @@ Analyzer::Impl::Impl(Engine& engine, const InstanceRegistry& registry)
       lanes(engine, registry, freeze, pacing, placer, placedSpan),
       compare(engine, lanes, freeze, counted, body, readouts, frameSettings),
       laneFrames(engine, counted, body, readouts, freeze, lanes, compare),
-      single(engine, counted, body, readouts, freeze, placer, placedSpan)
+      single(engine, counted, body, readouts, freeze, placer, placedSpan),
+      placement(engine, counted, freeze)
 {}
 
 bool Analyzer::Impl::produce(std::vector<std::byte>& frame)
@@ -105,7 +94,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     freeze.followTransport(settings, command);
     const double liveRate = engine.sampleRate();
     if (command.armRequested) {
-        trigger.arm();
+        placement.arm();
     }
     const bool synced =
         settings.enumValue<protocol::TimeBase>(SettingId::kTimeBase) == protocol::TimeBase::kBeats;
@@ -161,7 +150,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
             lastLiveFormats = liveFormats;
         }
         // Shown in Beats: switched to Seconds, the newest span is shown at once, as after a sweep.
-        lastShown = Window{.synced = true};
+        placement.showedSweep(false);
         const FrameHeaderValues header{
             .flags = static_cast<std::uint8_t>(static_cast<unsigned>(flag(FrameFlag::kSynced)) |
                                                flag(FrameFlag::kNoTempo) |
@@ -242,7 +231,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     const bool followsEdge =
         freeRunning || (settings.enumValue<protocol::TriggerMode>(SettingId::kTriggerMode) ==
                             protocol::TriggerMode::kAuto &&
-                        lastShown && !lastShown->triggered && !lastShown->synced);
+                        placement.lastWasUntriggeredWindow());
     if (liveSeconds) {
         liveEnds.clear();
         liveEnds.push_back(followsEdge ? edge : newest);
@@ -267,7 +256,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     if (!changed && compare.comparing() && compare.working()) {
         changed = compare.stepSpreadWork(liveRate);
     }
-    if (liveSeconds && !changed && !newAudio && lastShown && !lastShown->synced) {
+    if (liveSeconds && !changed && !newAudio && placement.lastWasWindow()) {
         return false;
     }
 
@@ -318,132 +307,19 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         if (!changed) {
             return false;
         }
-        // Keep the trigger point (triggered) or the right edge (free-running) of the last live
-        // window where it was, so changing the scale while frozen zooms around it. A free-running
-        // live window has no trigger point: Trigger chosen while frozen shows its span ending at
-        // that window's right edge, as a live switch shows the newest span. A Beats sweep's
-        // window is a place in the sweep, not in the capture: frozen from Beats, the view ends at
-        // the newest audio held, as when frozen before any live frame. The trigger point stays
-        // where the Position puts it, unless too little is held after it; an untriggered view
-        // counts time from the Position, wherever that leaves it.
-        const double position = settings.value(SettingId::kTriggerPosition);
-        const auto held = static_cast<double>(freeze.hold().endIndex());
-        const std::optional<Window> live =
-            lastLive && !lastLive->synced ? lastLive : std::optional<Window>{};
-        const double rightEdge = live && live->freeRunning ? live->edge
-                                 : live                    ? live->start + live->span
-                                                           : held;
-        const bool fromEdge = !live || freeRunning || live->freeRunning;
-        const double anchor = fromEdge ? rightEdge : live->zero;
-        const double anchorOffset = fromEdge ? span : position * span;
-        const double latestStart = held - span;
-        // A view pans back through the newest frozenHoldSeconds held. The hold reaches a little
-        // further (kSecondsFreezeSeconds), so the unpanned window, which may end a paced delay
-        // before the newest audio, is never moved forward to fit.
-        const auto heldStart = static_cast<double>(freeze.hold().beginIndex());
-        const double earliestStart = std::max(
-            heldStart,
-            held - static_cast<double>(std::llround(protocol::kFrozenHoldSeconds * sampleRate)));
-        const double unpanned = anchor - anchorOffset;
-        const double lowest = std::max(heldStart, std::min(earliestStart, unpanned));
-        const double highest = std::max(lowest, latestStart);
-        // The pan counts back from where the span is placed, so all of its reach moves the view.
-        window.placedStart = std::clamp(unpanned, lowest, highest);
-        window.start =
-            std::clamp(window.placedStart - command.panSeconds * sampleRate, lowest, highest);
-        // The UI keeps its pan within this, so it never asks for more than is held.
-        window.panReach = std::max(0.0, (window.placedStart - earliestStart) / sampleRate);
-        window.triggered = live && live->triggered;
-        window.zero = freeRunning        ? std::numeric_limits<double>::quiet_NaN()
-                      : window.triggered ? anchor
-                                         : window.placedStart + position * span;
+        window = placement.placeFrozen(window, settings, command, sampleRate);
     } else if (freeRunning) {
-        const std::uint64_t end = edge;
-        const auto spanSamples = static_cast<std::uint64_t>(std::llround(span));
-        const auto visibleSamples = std::max<std::uint64_t>(
-            1,
-            static_cast<std::uint64_t>(std::llround((command.viewEnd - command.viewStart) * span)));
-        window.edge = static_cast<double>(end);
-        if (visibleSamples <= command.columns) {
-            // Raw samples: the view of the whole span, as a triggered window crops it, read with
-            // a sample beyond each edge so the trace reaches past the screen's edges. Only those
-            // are read: the edge moves every frame, and the span may be seconds long.
-            const std::uint64_t count = std::min(spanSamples, end);
-            const auto wholeStart = static_cast<double>(end - count);
-            const double from = wholeStart + command.viewStart * static_cast<double>(count);
-            const double to = wholeStart + command.viewEnd * static_cast<double>(count);
-            // The neighbours for the wave between the samples are read past these, from the
-            // audio around the window, as for any window (cropOf): before the span's start, and
-            // past the paced edge as far as the capture (or the hold) has the audio.
-            const double first = std::max(wholeStart, std::floor(from) - 1.0);
-            const std::uint64_t held = std::max(end, source->endIndex());
-            const double last = std::min(static_cast<double>(held), std::ceil(to) + 2.0);
-            sampleCount = static_cast<std::uint64_t>(std::max(0.0, last - first));
-            window.start = first;
-            if (sampleCount > 0) {
-                window.cropStart = (from - first) / static_cast<double>(sampleCount);
-                window.cropEnd = (to - first) / static_cast<double>(sampleCount);
-            }
-            window.visiblePart = true;
-        } else {
-            // Columns: the window covers only the visible part, on a grid of its own, so its
-            // columns keep fixed sample boundaries and do not shimmer; readouts still cover the
-            // whole span.
-            const std::uint64_t hidden = std::min<std::uint64_t>(
-                end, static_cast<std::uint64_t>(std::llround((1.0 - command.viewEnd) * span)));
-            const FreeWindow shown = freeWindow(end - hidden, visibleSamples, command.columns);
-            window.start = static_cast<double>(shown.start);
-            window.visiblePart = true;
-            window.onGrid = shown.onGrid;
-            window.grid = {.spanSamples = visibleSamples, .columns = command.columns};
-            window.firstColumn = shown.firstColumn;
-            window.cropStart = 0.0;
-            window.cropEnd = 1.0;
-            sampleCount = shown.sampleCount;
-        }
+        const auto placed = placement.placeFreeRunning(window, command, edge, *source);
+        window = placed.window;
+        sampleCount = placed.sampleCount;
     } else {
-        const CaptureRing& ring = engine.captureRing();
-        const double timeout = kAutoTimeoutSeconds * sampleRate;
-        const auto [first, end] =
-            TriggerState::searchRegion(ring.beginIndex(), ring.endIndex(), span, timeout);
-        triggerSamples.resize(static_cast<std::size_t>(end - first));
-        scratch.resize(std::max(scratch.size(), triggerSamples.size()));
-        const ChannelView triggerView = triggerViewFor(settings, multi);
-        if (!counted.readSamples(ring, engine.inputChannels(), triggerView, first, triggerSamples,
-                                 scratch)) {
+        const auto placed = placement.placeTriggered(window, settings, sampleRate, edge,
+                                                     triggerViewFor(settings, multi), changed);
+        if (!placed) {
             return false;
         }
-        const TriggerDecision decision = trigger.decide(
-            triggerSamples, first, span, timeout, triggerParameters(settings, sampleRate),
-            settings.enumValue<protocol::TriggerMode>(SettingId::kTriggerMode));
-        if (decision.action == TriggerDecision::Action::kHold && lastShown &&
-            (lastShown->synced || lastShown->freeRunning)) {
-            // Just switched from Beats, or from a free-running window: the last window was a
-            // place in a sweep, or another kind of window. Show the newest span, untriggered,
-            // then wait for a trigger from there.
-            window.start = static_cast<double>(end) - span;
-        } else if (decision.action == TriggerDecision::Action::kHold) {
-            if (!changed || !lastShown) {
-                return false;
-            }
-            // A held trace keeps its trigger point; a new Position applies from the next trigger.
-            window.start = lastShown->start;
-            window.triggered = lastShown->triggered;
-            window.zero = lastShown->zero;
-        } else {
-            // Auto drawing untriggered shows the newest span, ending at the paced edge.
-            window.start =
-                decision.triggered ? decision.windowStart : static_cast<double>(edge) - span;
-            window.triggered = decision.triggered;
-            window.zero =
-                decision.triggered ? decision.trigger : std::numeric_limits<double>::quiet_NaN();
-            freezeAfterRender = decision.freeze;
-        }
-        // An untriggered window counts time from the Position, whatever it and the span are now.
-        if (!window.triggered) {
-            window.zero = window.start + settings.value(SettingId::kTriggerPosition) * span;
-        }
-        window.placedStart = window.start;
+        window = placed->window;
+        freezeAfterRender = placed->freezeAfter;
     }
 
     window.viewStart = command.viewStart;
@@ -460,7 +336,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         return false;
     }
     if (!freeze.frozen()) {
-        lastLive = window;
+        placement.showedLive(window);
         lastLiveEnds = liveEnds;
         lastLiveFormats = liveFormats;
         // For benchmarks: where a moving frame's right edge stood (a sweep's playhead in Beats).
@@ -470,7 +346,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
                                .newest = engine.captureRing().endIndex()});
         }
     }
-    lastShown = window;
+    placement.showed(window);
     rememberInputs(settings, command, laneSetId);
     if (freezeAfterRender) {
         freeze.capture(sampleRate);
@@ -712,10 +588,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
     // A Beats sweep was shown: a later Seconds frame has no window of its own to go on, and a
     // later freeze no live one. A freeze made in Trigger or Free keeps its window, as in Single
     // mode.
-    lastShown = Window{.synced = true};
-    if (!freeze.frozen()) {
-        lastLive = lastShown;
-    }
+    placement.showedSweep(!freeze.frozen());
     if (!freeze.frozen()) {
         lastLiveFormats = liveFormats;
         // For benchmarks: where this track's playhead stood.

@@ -13,6 +13,7 @@ add_library(engine STATIC
     src/analyzer/Readouts.cpp
     src/analyzer/SingleView.cpp
     src/analyzer/SweepPlacer.cpp
+    src/analyzer/WindowPlacement.cpp
     src/analyzer/Reads.cpp
     src/BlockClock.cpp
     src/BlockStats.cpp
