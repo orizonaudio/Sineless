@@ -20,7 +20,6 @@ import {
 } from "../../protocol/src/limits.ts";
 import type {
   ErrorMessage,
-  LaneLabel,
   SettingValue,
   TraceViewMessage,
   TrackEntry,
@@ -102,12 +101,18 @@ import {
   type HoverTrace,
 } from "./view/hover.ts";
 import {
+  LaneSets,
+  sumLaneId,
+  viewColorTokens,
+  viewLabelId,
+  type LabelStyle,
+} from "./view/lane-sets.ts";
+import {
   cssColour,
   fallbackPalette,
   laneName,
   laneStyles,
   sumLaneColour,
-  type LaneStyle,
 } from "./view/lanes.ts";
 import { isMac, type HelpTopic, triggerModeHelp } from "./view/help.ts";
 import { brand } from "@brand/brand.ts";
@@ -175,24 +180,11 @@ const viewLabels: Record<ViewName, string> = {
   mid: "M",
   side: "S",
 };
-const viewColorTokens: Record<ViewName, string> = {
-  left: "--sl-left",
-  right: "--sl-right",
-  mid: "--sl-mid",
-  side: "--sl-side",
-};
 // How fast ⌘ + scroll and pinch zoom, per wheel delta unit.
 const wheelZoomRate = 0.01;
 // The most one wheel event zooms by, in wheel delta units: about 1.3×, which is also what a lone
 // mouse-wheel notch zooms by on every system. A trackpad's events are a few units each.
 const maxWheelZoomDelta = 25;
-// The Compare view's sum lane: an id no track has, and a neutral colour.
-const sumLaneId = -100;
-// A Single view's label, below any lane's id: this less the view's number.
-const viewLabelId = -200;
-
-// A lane label: a track's lane, or a view of this track, with its swatch's colour as CSS.
-type LabelStyle = LaneStyle & { readonly swatch: string };
 // Cursors snap to a target within this distance (CSS px) unless Option is held.
 const snapRadius = 10;
 // A drag shorter than this (CSS px) is a click, not a zoom selection.
@@ -426,11 +418,8 @@ export class OscilloscopeApp {
   private laneNameNodes: HTMLElement[] = [];
   private sumNode: HTMLElement | undefined;
   private laneLabelsKey = "";
-  // Multi-track lanes by lane set, as the lanes messages describe them, and as they are named
-  // and coloured; a few are kept, so a frame drawn just before or after a change finds its own.
-  private readonly laneLabelSets = new Map<number, readonly LaneLabel[]>();
-  private readonly laneSets = new Map<number, LaneStyle[]>();
-  private latestLaneSet = 0;
+  // Multi-track lanes by lane set, as they are named and coloured, and the lane labels.
+  private readonly laneSets = new LaneSets();
   // Every Sineless instance in the host, as the tracks message lists them, and which Multi shows:
   // the Views popover's Channels list in Multi, and its count in the Views field.
   private tracks: readonly TrackEntry[] = [];
@@ -480,13 +469,13 @@ export class OscilloscopeApp {
     const style: TraceStyle = {
       colors: resolveColors,
       laneColors: () =>
-        this.lanesOf(this.lastFrame).map((lane) =>
-          rgba(cssColour(lane.colour)),
-        ),
+        this.laneSets
+          .lanesOf(this.lastFrame)
+          .map((lane) => rgba(cssColour(lane.colour))),
       ownLane: () =>
         Math.max(
           0,
-          this.lanesOf(this.lastFrame).findIndex((lane) => lane.own),
+          this.laneSets.lanesOf(this.lastFrame).findIndex((lane) => lane.own),
         ),
       differenceColors: () => ({
         gained: rgba(token("--sl-gained")),
@@ -1429,84 +1418,10 @@ export class OscilloscopeApp {
     );
   }
 
-  // Names and colours every kept lane set again: a lane with no host name or colour takes those
-  // of its place in the list of tracks, which a new list may have moved.
-  private styleLanes(): void {
-    const places = new Map(
-      this.tracks.map((track, index) => [track.id, index]),
-    );
-    for (const [laneSet, labels] of this.laneLabelSets) {
-      this.laneSets.set(laneSet, laneStyles(labels, places));
-    }
-  }
-
   // Whether the lane labels show, in Single and in Multi: as Labels says. Compare's own lane
   // keeps its label whatever it says (placeLaneLabels).
   private labelsShown(): boolean {
     return this.store.get("laneLabels") !== "off";
-  }
-
-  // What the lane labels name: a multi-track frame's lanes, or a Single frame's views, each view
-  // by its name in its trace's colour, in the order drawn (the frame's, not the setting's, so the
-  // labels never disagree with the traces).
-  private labelsOf(frame: Frame | undefined): LabelStyle[] {
-    if (frame !== undefined && frame.lanes.length === 0) {
-      return viewOrder
-        .filter((view) => frame.views.has(ChannelView[view]))
-        .map((view) => ({
-          id: viewLabelId - ChannelView[view],
-          name: viewNames[ChannelView[view]],
-          colour: 0,
-          swatch: `var(${viewColorTokens[view]})`,
-          own: false,
-          instance: 0,
-        }));
-    }
-    return this.lanesOf(frame).map((lane) => ({
-      ...lane,
-      swatch: cssColour(lane.colour),
-    }));
-  }
-
-  // The names and colours of a multi-track frame's lanes: its own lane set, or the latest.
-  private lanesOf(frame: Frame | undefined): LaneStyle[] {
-    const count = frame?.lanes.length ?? 0;
-    if (count === 0) {
-      return [];
-    }
-    let styles =
-      this.laneSets.get(frame?.laneSet ?? 0) ??
-      this.laneSets.get(this.latestLaneSet) ??
-      [];
-    // A Compare frame's last lane is the sum of the compared tracks, or their difference, as the
-    // frame says.
-    if (frame?.comparison !== undefined && styles.length > 0) {
-      styles = [
-        ...styles,
-        {
-          id: sumLaneId,
-          name:
-            frame.comparison.lane === CompareLane.difference
-              ? "Difference"
-              : "Sum",
-          colour: sumLaneColour,
-          own: false,
-          instance: 0,
-        },
-      ];
-    }
-    // A set that does not match the frame's lanes yet: fallback names and colours by position.
-    return styles.length === count
-      ? styles
-      : laneStyles(
-          Array.from({ length: count }, (_, index) => ({
-            id: -1 - index,
-            name: "",
-            colour: null,
-            own: false,
-            instance: 0,
-          })),
-        );
   }
 
   // Lane names: at the top of each stacked lane, or as a legend when overlaid, after the top
@@ -1514,7 +1429,7 @@ export class OscilloscopeApp {
   private placeLaneLabels(): void {
     const container = element("lane-labels");
     const frame = this.lastFrame;
-    const styles = this.labelsOf(frame);
+    const styles = this.laneSets.labelsOf(frame);
     const height = this.screen.clientHeight;
     const comparing = frame?.comparison !== undefined;
     const shown = this.labelsShown();
@@ -1934,7 +1849,7 @@ export class OscilloscopeApp {
     const source = this.triggerView();
     const ownLane = Math.max(
       0,
-      this.lanesOf(this.lastFrame).findIndex((style) => style.own),
+      this.laneSets.lanesOf(this.lastFrame).findIndex((style) => style.own),
     );
     const index = markerLane(
       this.layout(),
@@ -1974,7 +1889,9 @@ export class OscilloscopeApp {
       this.store.number("triggerLevel") /
       fullScale(this.store.number("verticalScale"));
     marker.style.top = `${String(center - Math.max(-1, Math.min(1, level)) * halfHeight)}px`;
-    const ownStyle = this.lanesOf(this.lastFrame).find((style) => style.own);
+    const ownStyle = this.laneSets
+      .lanesOf(this.lastFrame)
+      .find((style) => style.own);
     marker.style.setProperty(
       "--marker",
       ownStyle !== undefined
@@ -2078,7 +1995,7 @@ export class OscilloscopeApp {
     if (frame.lanes.length > 0) {
       const own = Math.max(
         0,
-        this.lanesOf(frame).findIndex((style) => style.own),
+        this.laneSets.lanesOf(frame).findIndex((style) => style.own),
       );
       // The lane's own trace, or in the lane the tracks share, this track's (traceInScreenLane).
       return frame.lanes[
@@ -2106,7 +2023,7 @@ export class OscilloscopeApp {
     let traces: HoverTrace[];
     let overlaid = 0;
     if (frame.lanes.length > 0) {
-      const styles = this.lanesOf(frame);
+      const styles = this.laneSets.lanesOf(frame);
       traces = frame.lanes.map((values, index) => ({
         name: styles[index]?.name ?? `Track ${String(index + 1)}`,
         instance: styles[index]?.instance ?? 0,
@@ -2144,7 +2061,7 @@ export class OscilloscopeApp {
   // tells the editor when it changes, live or frozen.
   private updateHighlight(): void {
     const frame = this.lastFrame;
-    const labels = this.labelsOf(frame);
+    const labels = this.laneSets.labelsOf(frame);
     const id =
       this.labelUnderPointer ??
       (this.readoutTrace === undefined
@@ -2173,9 +2090,9 @@ export class OscilloscopeApp {
 
   // The highlighted trace's index in the last frame, as the page's renderer takes it.
   private highlightIndex(): { highlight?: number } {
-    const index = this.labelsOf(this.lastFrame).findIndex(
-      (label) => label.id === this.highlight,
-    );
+    const index = this.laneSets
+      .labelsOf(this.lastFrame)
+      .findIndex((label) => label.id === this.highlight);
     return this.highlight === undefined || index < 0
       ? {}
       : { highlight: index };
@@ -2700,7 +2617,7 @@ export class OscilloscopeApp {
       viewColours: viewOrder.map(
         (name) => views.get(ChannelView[name]) ?? white,
       ),
-      laneSets: [...this.laneSets].map(([laneSet, lanes]) => ({
+      laneSets: this.laneSets.sets().map(([laneSet, lanes]) => ({
         laneSet,
         lanes: lanes.map((lane) => ({
           id: lane.id,
@@ -2810,7 +2727,7 @@ export class OscilloscopeApp {
     });
     this.backend.on("tracks", (message) => {
       this.tracks = message.tracks;
-      this.styleLanes();
+      this.laneSets.setTracks(message.tracks);
       this.updateTrackList();
       this.updateGroupSummary();
       this.drawScreen();
@@ -2818,15 +2735,7 @@ export class OscilloscopeApp {
       this.queueTraceView();
     });
     this.backend.on("lanes", (message) => {
-      this.laneLabelSets.set(message.laneSet, message.lanes);
-      for (const old of [...this.laneLabelSets.keys()]) {
-        if (old < message.laneSet - 3) {
-          this.laneLabelSets.delete(old);
-          this.laneSets.delete(old);
-        }
-      }
-      this.styleLanes();
-      this.latestLaneSet = message.laneSet;
+      this.laneSets.describe(message.laneSet, message.lanes);
       this.drawScreen();
       this.loop.invalidate();
       this.queueTraceView();

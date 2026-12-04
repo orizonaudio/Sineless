@@ -816,8 +816,8 @@ scenes.push(
   withBarcode(unsynced, 16_384.75, { name: "a wide screen", width: 1000 }),
 );
 
-// The page's lane colours for a frame whose lane set the view holds (app.ts, lanesOf and
-// laneColors): the Sum last in Compare.
+// The page's lane colours for a frame whose lane set the view holds (lane-sets.ts, lanesOf;
+// app.ts, laneColors): the Sum last in Compare.
 function laneStyle(
   frame: FrameContent,
   view: TraceViewMessage,
