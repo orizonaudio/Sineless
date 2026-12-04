@@ -3,6 +3,7 @@
 #include "analyzer/CommandInbox.h"
 #include "analyzer/Crop.h"
 #include "analyzer/FrameBody.h"
+#include "analyzer/Readouts.h"
 #include "analyzer/Reads.h"
 #include "engine/Analyzer.h"
 
@@ -58,6 +59,7 @@ public:
 private:
     using Commands = analysis::Commands;
     using Crop = analysis::Crop;
+    using ReadoutView = analysis::ReadoutView;
 
     // The last window shown while live, which a freeze holds on to.
     struct Window
@@ -267,51 +269,6 @@ private:
                                              std::uint64_t shownFrom, double viewStart,
                                              double viewEnd);
     void publishLanes(std::vector<LaneLabel> labels, std::vector<TrackEntry> tracks);
-    // What the Meter's readouts were measured over: the zoom, which changes the visible part
-    // without new audio (a pan does so only while frozen, when they are always measured).
-    struct ReadoutView
-    {
-        double viewStart = 0.0;
-        double viewEnd = 1.0;
-        bool operator==(const ReadoutView&) const = default;
-    };
-    [[nodiscard]] bool readoutsDue(std::uint64_t end, protocol::ChannelView view,
-                                   const ReadoutView& shown) const;
-    // Keeps `values`, measured on `view` up to the capture end `end`, for this and later frames.
-    // Nothing where a read failed: the readouts stay as they were, and the next frame measures
-    // again.
-    void storeReadouts(const std::optional<Readouts>& values, std::uint64_t end,
-                       protocol::ChannelView view, const ReadoutView& shown);
-    // The Meter's readouts over samples [first, end) of `source` (a window's visible part, of this
-    // track's capture or its hold, by capture index): the readout channel `view`, and Left and
-    // Right, of `channels` captured channels, at `sampleRate`. With the Meter on, from statistics
-    // per block that follow the audio; off, the levels alone, from the samples. Nothing if the
-    // source does not hold the samples or a read fails.
-    [[nodiscard]] std::optional<Readouts> measureWindow(const SampleSource& source, int channels,
-                                                        protocol::ChannelView view,
-                                                        std::uint64_t first, std::uint64_t end,
-                                                        double sampleRate);
-    [[nodiscard]] bool metered() const;
-    // Reads `view` of `source` for a span's levels per block.
-    BlockStats::Reader statsReader(const SampleSource& source, int channels,
-                                   protocol::ChannelView view);
-    [[nodiscard]] static std::optional<Readouts>
-    levelsOf(BlockStats& stats, std::size_t first, std::size_t end, const BlockStats::Reader& read);
-    // Keeps `meter`, the Meter's statistics of `image` per block, in step with the samples placed
-    // since the last frame; all of them when `fresh`. False if the image could not be read.
-    bool updateMeter(MeterBlocks& meter, const SweepImage& image, protocol::ChannelView view,
-                     int channels, bool fresh, std::size_t block, double sampleRate);
-    // The Meter's reader of `image` (or a window's `source` from `origin`), as MeterBlocks reads.
-    MeterBlocks::Reader meterReader(const SampleSource& source, int channels,
-                                    protocol::ChannelView view, std::int64_t origin);
-    // Puts the latest readouts, and the view they measured, in `header`, and notes what they were
-    // measured under.
-    void applyReadouts(FrameHeaderValues& header);
-    // Keeps `stats`, the levels of `view` of `image` per block, in step with the samples placed
-    // since the last frame; all of them, in blocks of `block` samples, when `fresh`. False if the
-    // image could not be read.
-    bool updateStats(BlockStats& stats, const SweepImage& image, protocol::ChannelView view,
-                     int channels, bool fresh, std::size_t block);
     // Tempo-synced Compare frames, over screen positions of the sweep of `length` samples: lane
     // `index`'s lane channel from `from` (silent while the lane is not on that length), and the sum
     // of `parts` from `position`.
@@ -359,6 +316,7 @@ private:
     const InstanceRegistry& registry;
     analysis::Reads counted;
     analysis::FrameBody body;
+    analysis::TrackReadouts readouts;
     HoldBuffer hold;
     SweepImage image;
     std::optional<SweepWindow> imageWindow; // The window `image` was built for.
@@ -706,19 +664,6 @@ private:
     mutable std::mutex laneMutex;
     LaneSet published;
     TrackList publishedTracks;
-    // The last readouts of the multi-track view and the capture end they were measured at.
-    struct ReadoutCache
-    {
-        Readouts values;
-        std::uint64_t end = 0;
-        protocol::ChannelView view = protocol::ChannelView::kMid;
-        bool valid = false;
-        ReadoutView shown;
-        // What they were measured under: frames with other settings or freezing measure again.
-        std::optional<Settings> settings;
-        bool frozen = false;
-    };
-    ReadoutCache readoutCache;
     // Single mode: each view's columns (tempo-synced sweep, or roll), and what they reduce.
     std::array<ColumnReduction, protocol::kChannelViewCount> viewReductions;
     std::array<RollColumns, protocol::kChannelViewCount> viewRolls;
@@ -735,17 +680,6 @@ private:
     int sweepStatsChannels = 0;
     protocol::ChannelView sweepStatsView = protocol::ChannelView::kMid;
     MeterBlocks sweepMeter;
-    // Trigger and Free, with the Meter on: its statistics per block of this track's audio, which
-    // follow it (position 0 is capture index `streamOrigin`), and the readout view and channel
-    // count they were measured for; and those of a trace held from before what they keep,
-    // measured afresh on the readout schedule.
-    MeterBlocks streamMeter;
-    std::uint64_t streamOrigin = 0;
-    protocol::ChannelView streamView = protocol::ChannelView::kMid;
-    int streamChannels = 0;
-    MeterBlocks spotMeter;
-    std::vector<float> meterView;
-    std::vector<std::size_t> meterJoins;
     // Reading a lane's image of two channels as its lane channel, which may be Mid or Side.
     std::vector<float> laneScratch;
     Settings frameSettings; // The settings of the frame being produced.
