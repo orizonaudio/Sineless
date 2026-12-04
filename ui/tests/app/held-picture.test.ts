@@ -348,6 +348,28 @@ describe("a held picture follows each setting at once", () => {
     });
   });
 
+  // The view is the user's, not a setting. Zoomed with the frames held, the picture on screen is
+  // drawn into the new view at once: the frame the engine makes for it may be long in coming.
+  test("a zoom: the traces, drawn again", async () => {
+    await whileWaiting(app, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const drawn = draws;
+      const trace = byId("trace");
+      const box = trace.getBoundingClientRect();
+      trace.dispatchEvent(
+        new WheelEvent("wheel", {
+          deltaY: -400,
+          metaKey: true,
+          clientX: box.left + box.width / 2,
+          clientY: box.top + box.height / 2,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await expect.poll(() => draws).toBeGreaterThan(drawn);
+    });
+  });
+
   // Before the engine's first frame the screen is laid out for the views asked for.
   test("channelViews, before any frame: the lanes of the empty screen", async () => {
     const early = await startBeforeFrames();

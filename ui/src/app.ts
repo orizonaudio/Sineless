@@ -967,7 +967,7 @@ export class OscilloscopeApp {
         "aria-pressed",
         String(this.timeCursors !== undefined),
       );
-      this.placeCursors();
+      this.refresh();
     });
     element("level-cursors").addEventListener("click", () => {
       this.levelCursors =
@@ -978,7 +978,7 @@ export class OscilloscopeApp {
         "aria-pressed",
         String(this.levelCursors !== undefined),
       );
-      this.placeCursors();
+      this.refresh();
     });
     element("hover-toggle").addEventListener("click", () => {
       this.request(
@@ -1339,16 +1339,16 @@ export class OscilloscopeApp {
     const height = this.screen.clientHeight;
     const ratio = window.devicePixelRatio;
     this.sized = { width, height, ratio };
-    this.placeCursors();
     for (const canvas of [this.gridCanvas, this.traceCanvas]) {
       canvas.width = Math.round(width * ratio);
       canvas.height = Math.round(height * ratio);
     }
     this.backend.setViewport(width, ratio);
     this.drawScreen();
-    this.loop.invalidate();
-    // The line width is in device pixels: a move to a display of another ratio changes it.
-    this.queueTraceView();
+    // What is placed in pixels follows the size; the cleared canvases are drawn again; and the
+    // editor is told the line width, which is in device pixels: a move to a display of another
+    // ratio changes it.
+    this.refresh();
   }
 
   // Multi shows lanes of the tracks ticked, with or without Compare.
@@ -1510,7 +1510,7 @@ export class OscilloscopeApp {
           const preview = button("Preview fix", "previewFix", () => {
             this.previewFix = !this.previewFix;
             this.backend.previewFix(this.previewFix);
-            this.placeLaneLabels();
+            this.refresh();
           });
           preview.className = "preview-fix";
           preview.setAttribute("aria-pressed", String(this.previewFix));
@@ -2307,7 +2307,7 @@ export class OscilloscopeApp {
           : null;
       const trace = Number(chip?.dataset["trace"]);
       this.labelUnderPointer = Number.isFinite(trace) ? trace : undefined;
-      this.updateHover();
+      this.refresh();
     });
     for (const type of ["pointerleave", "pointerdown", "wheel"] as const) {
       this.screen.addEventListener(
@@ -2315,7 +2315,7 @@ export class OscilloscopeApp {
         () => {
           this.hover = undefined;
           this.labelUnderPointer = undefined;
-          this.updateHover();
+          this.refresh();
         },
         { passive: true },
       );
@@ -2372,7 +2372,7 @@ export class OscilloscopeApp {
             );
           }
           this.timeCursors = { ...this.timeCursors, [key]: position };
-          this.placeCursors();
+          this.refresh();
         });
       });
       // A double-click on a cursor must not reset the zoom.
@@ -2415,7 +2415,7 @@ export class OscilloscopeApp {
           );
         }
         this.levelCursors = { ...this.levelCursors, [key]: level };
-        this.placeCursors();
+        this.refresh();
       });
     });
     levelLines.addEventListener("dblclick", (event) => {
@@ -2564,13 +2564,10 @@ export class OscilloscopeApp {
     // last one is stretched into place.
     this.backend.setView(view.start, view.end);
     this.drawScreen();
-    this.loop.invalidate();
     if (this.shown.frame !== undefined) {
       this.showSweep(this.shown.frame);
     }
-    this.placeCursors();
-    this.updateStatus();
-    this.queueTraceView();
+    this.refresh();
   }
 
   // Sends the trace view at the next animation frame if it changed. Native mode only.

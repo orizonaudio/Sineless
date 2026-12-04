@@ -2,10 +2,11 @@
 // its first measurement, with the window already at its size. The page sizes its canvases, tells
 // the engine its width and places what it draws in pixels from the screen itself, so the traces
 // are drawn at the screen's size, never stretched, blurred or blank, whatever changed it.
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { MockTransport } from "../../src/bridge/mock-transport.ts";
 import type { ControlMessage } from "../../src/bridge/transport.ts";
+import { TraceRenderer } from "../../src/render/trace-renderer.ts";
 import {
   byId,
   inTimeBase,
@@ -209,5 +210,43 @@ describe("the screen changing size with no window resize", () => {
     expect(top(marker()) / screen().clientHeight).toBeCloseTo(markerShare, 6);
     expect(top(lastLabel())).toBeLessThan(labelTop);
     expect(top(lastLabel())).toBeLessThan(screen().clientHeight);
+  });
+
+  // Sizing a canvas clears it. With the picture held (frozen, or waiting for a trigger) no frame
+  // comes to draw it again: after a window resize, which sizes the canvases before the screen's
+  // own change is seen, the page draws the traces at the new size itself.
+  test("draws a held picture again at the new size when the window is resized", async () => {
+    const app = await startApp();
+    // A time base whose picture stands still between frames.
+    await inTimeBase("Trig");
+    await settle();
+    let draws = 0;
+    const draw = Object.getOwnPropertyDescriptor(
+      TraceRenderer.prototype,
+      "draw",
+    )?.value as (this: TraceRenderer, ...rest: unknown[]) => void;
+    const spy = vi
+      .spyOn(TraceRenderer.prototype, "draw")
+      .mockImplementation(function (this: TraceRenderer, ...rest: unknown[]) {
+        draws++;
+        draw.apply(this, rest);
+      });
+    app.holdFrames(true);
+    try {
+      // The frames on their way are drawn; nothing draws after them.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const drawn = draws;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(draws, "nothing draws while the picture is held").toBe(drawn);
+      const width = screen().clientWidth;
+      screen().style.width = `${String(width - 120)}px`;
+      window.dispatchEvent(new Event("resize"));
+      await expect.poll(() => draws).toBeGreaterThan(drawn);
+      expectCanvasesAtScreenSize();
+    } finally {
+      spy.mockRestore();
+      screen().style.width = "";
+      app.holdFrames(false);
+    }
   });
 });
