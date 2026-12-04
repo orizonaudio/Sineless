@@ -19,6 +19,18 @@
 
 namespace orizon::engine {
 
+using analysis::addJoins;
+using analysis::addPlayhead;
+using analysis::addSeam;
+using analysis::blockStart;
+using analysis::Crop;
+using analysis::cropOf;
+using analysis::fillBlock;
+using analysis::forEachInBlock;
+using analysis::readWrapped;
+using analysis::shownPart;
+using analysis::viewCropOf;
+using analysis::wrapped;
 using protocol::ChannelView;
 using protocol::FrameFlag;
 using protocol::SettingId;
@@ -63,209 +75,6 @@ std::uint64_t frozenLength(const CaptureRing& ring, double sampleRate, bool sync
 constexpr std::uint8_t flag(FrameFlag value)
 {
     return static_cast<std::uint8_t>(value);
-}
-
-// The part of a window of `count` samples that the screen shows (Crop). The window starts
-// `fraction` of a sample after its first sample. A window of no samples (a failed read, or a
-// free-running span before its first column of audio) shows none. With a `margin`, up to that many
-// more samples each side are read as neighbours for reconstructing the wave between the samples:
-// within the window, or with `pastWindow` beyond its ends too, the block then starting `margin`
-// samples before the window (Crop::offset), so its neighbours come from the audio around it.
-Crop cropOf(double count, double fraction, double cropStart, double cropEnd, std::size_t margin = 0,
-            bool pastWindow = false)
-{
-    if (count < 1.0) {
-        return {};
-    }
-    const double visibleFrom = fraction + cropStart * count;
-    const double visibleTo = fraction + cropEnd * count;
-    const auto first = static_cast<std::size_t>(
-        std::clamp(std::floor(visibleFrom), 0.0, std::max(count - 1.0, 0.0)));
-    const auto end = static_cast<std::size_t>(
-        std::clamp(std::ceil(visibleTo) + 1.0, static_cast<double>(first) + 1.0, count));
-    const std::size_t offset = pastWindow ? margin : 0;
-    const std::size_t lead = std::min(margin, first + offset);
-    const std::size_t trail = std::min(margin, static_cast<std::size_t>(count) - end + offset);
-    const std::size_t blockFirst = first + offset - lead;
-    return {.first = blockFirst,
-            .end = end + offset + trail,
-            .startFraction =
-                visibleFrom + static_cast<double>(offset) - static_cast<double>(blockFirst),
-            .visibleSamples = (cropEnd - cropStart) * count,
-            .lead = lead,
-            .trail = trail,
-            .offset = offset};
-}
-
-// Fills `block` with window positions from `position` (a crop's first, less its offset) of a
-// window of `count` samples that starts at `windowStart` in `source`: the window's own positions
-// through `readWindow(from, destination)` (from a window position), and the neighbours past its
-// ends as `source` holds them, NaN where it does not. A source that `holdsNone` of this window (a
-// lane frozen at another rate or channel, placed past its hold) has no neighbours either, though it
-// holds audio there. `scratch` holds at least the block. What `readWindow` returns (true when the
-// block holds none of the window).
-template <typename ReadWindow>
-bool fillBlock(const SampleSource& source, int channels, protocol::ChannelView view,
-               std::int64_t windowStart, std::int64_t count, std::int64_t position,
-               std::span<float> block, std::span<float> scratch, const ReadWindow& readWindow,
-               bool holdsNone = false)
-{
-    const auto size = static_cast<std::int64_t>(block.size());
-    const std::int64_t inFirst = std::clamp<std::int64_t>(-position, 0, size);
-    const std::int64_t inEnd = std::clamp<std::int64_t>(count - position, inFirst, size);
-    const auto readMargin = [&](std::int64_t from, std::span<float> margin) {
-        if (holdsNone) {
-            std::ranges::fill(margin, std::numeric_limits<float>::quiet_NaN());
-        } else {
-            readViewHeldOrNaN(source, channels, view, windowStart + from, margin, scratch);
-        }
-    };
-    if (inFirst > 0) {
-        readMargin(position, block.first(static_cast<std::size_t>(inFirst)));
-    }
-    if (inEnd < size) {
-        readMargin(position + inEnd, block.subspan(static_cast<std::size_t>(inEnd)));
-    }
-    if (inFirst == inEnd) {
-        return true;
-    }
-    return readWindow(position + inFirst, block.subspan(static_cast<std::size_t>(inFirst),
-                                                        static_cast<std::size_t>(inEnd - inFirst)));
-}
-
-// The samples of a block read with `crop`'s margins that the screen shows.
-std::span<const float> shownPart(std::span<const float> block, const Crop& crop)
-{
-    const std::size_t lead = std::min(crop.lead, block.size());
-    return block.subspan(lead, block.size() - lead - std::min(crop.trail, block.size() - lead));
-}
-
-// What a view shows of a window (cropOf's arguments) across `columns`, and its points per sample.
-// One number decides the frame's mode, the samples shown: raw while there are at most as many as
-// columns, drawn as the wave between them (at least kMinPointsPerSample points a sample, never
-// straight) and read with the raw view's reach of neighbours each side; min/max columns otherwise,
-// read with the columns' reach (kColumnReach) for the wave around their extreme samples. The
-// neighbours decide what is read, never the mode. With `pastWindow`, they are read past the
-// window's ends too (cropOf).
-struct ViewCrop
-{
-    Crop crop;
-    std::size_t factor = 1;
-};
-
-ViewCrop viewCropOf(double count, double fraction, double cropStart, double cropEnd,
-                    std::size_t columns, bool pastWindow = false)
-{
-    const Crop shown = cropOf(count, fraction, cropStart, cropEnd);
-    if (shown.end - shown.first > columns) {
-        return {.crop = cropOf(count, fraction, cropStart, cropEnd, kColumnReach, pastWindow),
-                .factor = 1};
-    }
-    return {.crop = cropOf(count, fraction, cropStart, cropEnd, kReconstructionReach, pastWindow),
-            .factor = Reconstruction::pointsPerSample(shown.visibleSamples, columns)};
-}
-
-// The image position of a block's first sample, read with `crop` from a sweep image: before the
-// image's first position when its neighbours are read across the wrap (Crop::offset).
-std::int64_t blockStart(const Crop& crop)
-{
-    return static_cast<std::int64_t>(crop.first) - static_cast<std::int64_t>(crop.offset);
-}
-
-// `position` taken round an image of `count` samples, into [0, count).
-std::int64_t wrapped(std::int64_t position, std::int64_t count)
-{
-    const std::int64_t rest = position % count;
-    return rest < 0 ? rest + count : rest;
-}
-
-// Reads image positions from `position` into `into` through `read(first, destination)`, which
-// reads within the image, going round its wrap: a sweep's screen is written cyclically, the
-// position after its last the next sample of the audio (the next pass's first) unless a join lies
-// there, which the seams mark. False if a read fails or the image is empty.
-template <typename Read>
-bool readWrapped(const Read& read, std::uint64_t count, std::int64_t position,
-                 std::span<float> into)
-{
-    if (count == 0) {
-        return into.empty();
-    }
-    std::size_t done = 0;
-    auto from = static_cast<std::uint64_t>(wrapped(position, static_cast<std::int64_t>(count)));
-    while (done < into.size()) {
-        const std::size_t length =
-            std::min<std::size_t>(into.size() - done, static_cast<std::size_t>(count - from));
-        if (!read(from, into.subspan(done, length))) {
-            return false;
-        }
-        done += length;
-        from = 0;
-    }
-    return true;
-}
-
-// Calls `apply(from, end)` with the block indices that image positions [first, end) of an image of
-// `count` samples fall on, in a block of `size` read with `crop`, round the wrap. The positions
-// may reach a little past the image's ends (a change widened by what it reaches).
-template <typename Apply>
-void forEachInBlock(std::int64_t first, std::int64_t end, const Crop& crop, std::size_t size,
-                    std::uint64_t count, const Apply& apply)
-{
-    const auto length = static_cast<std::int64_t>(count);
-    for (const std::int64_t turn : {-length, std::int64_t{0}, length}) {
-        const std::int64_t from = std::max<std::int64_t>(first + turn - blockStart(crop), 0);
-        const std::int64_t to =
-            std::min<std::int64_t>(end + turn - blockStart(crop), static_cast<std::int64_t>(size));
-        if (from < to) {
-            apply(static_cast<std::size_t>(from), static_cast<std::size_t>(to));
-        }
-    }
-}
-
-// Adds to `seams` the block indices that image position `join` (the first after a join) falls on,
-// in a block read with `crop` from an image of `count` samples, round the wrap: a join at a
-// block's first sample has nothing before it to join.
-void addSeam(std::int64_t join, const Crop& crop, std::uint64_t count,
-             std::vector<std::size_t>& seams)
-{
-    if (count == 0) {
-        return;
-    }
-    const auto length = static_cast<std::int64_t>(count);
-    const auto size = static_cast<std::int64_t>(crop.end - crop.first);
-    for (std::int64_t index = wrapped(join - blockStart(crop), length); index < size;
-         index += length) {
-        if (index > 0) {
-            seams.push_back(static_cast<std::size_t>(index));
-        }
-    }
-}
-
-// Adds to `seams` where a sweep's playhead, at `position` (0 to 1) of an image of `count` samples,
-// falls in a block read with `crop`: the first sample of the previous pass. None with no playhead
-// (a negative position).
-void addPlayhead(double position, std::uint64_t count, const Crop& crop,
-                 std::vector<std::size_t>& seams)
-{
-    if (position >= 0.0) {
-        addSeam(std::llround(position * static_cast<double>(count)), crop, count, seams);
-    }
-}
-
-// Adds to `seams` an image's joins (SweepImage::joins) that lie in `crop`, as indices into it,
-// round the wrap; and, while it shows a part (a frozen shorter span rebuilt from the held audio),
-// that part's two edges, beside which the image's own samples are of another layout. For a lane
-// drawn lined up, each lies `shift` samples before where the image has it.
-void addJoins(const SweepImage& image, const Crop& crop, std::vector<std::size_t>& seams,
-              std::ptrdiff_t shift = 0)
-{
-    for (const std::uint64_t join : image.joins()) {
-        addSeam(static_cast<std::int64_t>(join) - shift, crop, image.length(), seams);
-    }
-    if (const auto part = image.shownPart()) {
-        addSeam(static_cast<std::int64_t>(part->first) - shift, crop, image.length(), seams);
-        addSeam(static_cast<std::int64_t>(part->end) - shift, crop, image.length(), seams);
-    }
 }
 
 bool contains(const std::vector<std::uint64_t>& ids, std::uint64_t id)
@@ -1107,32 +916,6 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     return true;
 }
 
-void Analyzer::Impl::reconstruct(
-    FrameHeaderValues& header, std::size_t blocks, const Crop& crop, std::size_t factor,
-    const std::function<std::span<const std::size_t>(std::size_t)>& seams)
-{
-    const std::size_t points = header.pointCount;
-    if (header.mode != protocol::FrameMode::kRaw || points == 0 ||
-        (factor <= 1 && crop.lead + crop.trail == 0)) {
-        return;
-    }
-    blocks = std::min(blocks, frameData.size() / points);
-    reconstructed.clear();
-    for (std::size_t block = 0; block < blocks; ++block) {
-        reconstruction.upsample(std::span(frameData).subspan(block * points, points), crop.lead,
-                                crop.trail, factor, upsampled, seams(block));
-        reconstructed.insert(reconstructed.end(), upsampled.begin(), upsampled.end());
-    }
-    // Data after the blocks (a Compare frame's matches) is kept as it is.
-    reconstructed.insert(reconstructed.end(),
-                         frameData.begin() + static_cast<std::ptrdiff_t>(blocks * points),
-                         frameData.end());
-    std::swap(frameData, reconstructed);
-    header.pointCount = static_cast<std::uint32_t>(upsampled.size());
-    header.startFraction = static_cast<float>(crop.startFraction - static_cast<double>(crop.lead));
-    header.pointsPerSample = static_cast<std::uint32_t>(std::max<std::size_t>(factor, 1));
-}
-
 bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings, double sampleRate,
                             const Window& window, std::uint64_t sampleCount, std::size_t columns,
                             std::vector<std::byte>& frame)
@@ -1171,7 +954,7 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
         .sampleRate = static_cast<float>(sampleRate),
         .spanSeconds = window.synced ? 0.0f : static_cast<float>(window.span / sampleRate),
         .triggerPosition = triggerPositionOf(window)};
-    frameData.clear();
+    body.data.clear();
     std::size_t pointCount = 0;
     // Each view keeps its columns from frame to frame where it can: a tempo-synced sweep reduces
     // again only the columns its newest samples landed in, a free-running window only the columns
@@ -1254,7 +1037,7 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
                     : 0U;
             header.mode = reduction.mode();
             pointCount = header.mode == protocol::FrameMode::kMinMax ? columns : visibleCount;
-            frameData.insert(frameData.end(), reduction.values().begin(), reduction.values().end());
+            body.data.insert(body.data.end(), reduction.values().begin(), reduction.values().end());
             continue;
         }
         if (rolling) {
@@ -1263,7 +1046,7 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
             header.invalidLanes |= viewRolls.at(index).holdsInvalid() ? 1U : 0U;
             header.mode = protocol::FrameMode::kMinMax;
             pointCount = columns;
-            frameData.insert(frameData.end(), values.begin(), values.end());
+            body.data.insert(body.data.end(), values.begin(), values.end());
             continue;
         }
         // The window's part of the crop, which must all be held, and its neighbours past the
@@ -1288,10 +1071,8 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
         const std::span<const float> visible = viewSamples;
         header.invalidLanes |= holdsInvalid(shownPart(visible, crop)) ? 1U : 0U;
         counted.work.samplesReduced += visible.size();
-        header.mode = reduceToColumns(visible, crop.lead, crop.trail, columns, reduced, kNoSeam,
-                                      &columnPeaks);
+        header.mode = body.appendAfresh(visible, crop, columns);
         pointCount = header.mode == protocol::FrameMode::kMinMax ? columns : visible.size();
-        frameData.insert(frameData.end(), reduced.begin(), reduced.end());
     }
     if (synced) {
         // The levels per block, kept in step with the sweep on every frame, and measured afresh
@@ -1323,8 +1104,8 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
         viewReduction.channels = inputChannels;
     }
     header.pointCount = static_cast<std::uint32_t>(pointCount);
-    reconstruct(header, frameData.size(), crop, factor,
-                [&](std::size_t) { return std::span<const std::size_t>(viewSeams); });
+    body.reconstruct(header, body.data.size(), crop, factor,
+                     [&](std::size_t) { return std::span<const std::size_t>(viewSeams); });
 
     // Readouts cover the visible part, at most every 100 ms of audio and whenever the zoom
     // changes: a sweep's from its statistics per block, a window's from its samples.
@@ -1350,7 +1131,7 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
     }
     applyReadouts(header);
 
-    encodeFrame(header, frameData, frame);
+    encodeFrame(header, body.data, frame);
     return true;
 }
 
@@ -2122,7 +1903,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
     const double sampleRate =
         isFrozen && own.hold.held() ? own.hold.sampleRate() : engine.sampleRate();
     const std::size_t block = statsBlock(sampleRate);
-    frameData.clear();
+    body.data.clear();
     FrameHeaderValues header{
         .flags = static_cast<std::uint8_t>(flag(FrameFlag::kSynced) |
                                            (isFrozen ? flag(FrameFlag::kFrozen) : 0U) |
@@ -2294,7 +2075,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
         }
         header.mode = reduction.mode();
         pointCount = header.mode == protocol::FrameMode::kMinMax ? columns : visibleCount;
-        frameData.insert(frameData.end(), reduction.values().begin(), reduction.values().end());
+        body.data.insert(body.data.end(), reduction.values().begin(), reduction.values().end());
     }
     header.pointCount = static_cast<std::uint32_t>(pointCount);
     mergeRanges(frameChanges);
@@ -2308,7 +2089,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
                          sampleRate);
     }
     // Each lane's joins, and the sum's (appendComparison).
-    reconstruct(header, header.laneCount, crop, factor, [&](std::size_t block) {
+    body.reconstruct(header, header.laneCount, crop, factor, [&](std::size_t block) {
         return block < lanesSeams.size() ? std::span<const std::size_t>(lanesSeams[block])
                                          : std::span<const std::size_t>(sumSeams);
     });
@@ -2341,7 +2122,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
     }
     applyReadouts(header);
 
-    encodeFrame(header, frameData, frame);
+    encodeFrame(header, body.data, frame);
     // A Beats sweep was shown: a later Seconds frame has no window of its own to go on, and a
     // later freeze no live one. A freeze made in Trigger or Free keeps its window, as in Single
     // mode.
@@ -2542,7 +2323,7 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
                       command, frame);
         return true;
     }
-    frameData.clear();
+    body.data.clear();
     std::size_t pointCount = 0;
     for (std::size_t index = 0; index < laneOrder.size(); ++index) {
         const std::uint64_t serial = laneOrder[index];
@@ -2567,7 +2348,7 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
                 });
             header.mode = protocol::FrameMode::kMinMax;
             pointCount = columns;
-            frameData.insert(frameData.end(), values.begin(), values.end());
+            body.data.insert(body.data.end(), values.begin(), values.end());
             header.invalidLanes |= lane.roll.holdsInvalid() ? laneBit(index) : 0U;
             continue;
         }
@@ -2590,14 +2371,12 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
         const std::span<const float> visible = viewSamples;
         header.invalidLanes |= holdsInvalid(shownPart(visible, crop)) ? laneBit(index) : 0U;
         counted.work.samplesReduced += visible.size();
-        header.mode = reduceToColumns(visible, crop.lead, crop.trail, columns, reduced, kNoSeam,
-                                      &columnPeaks);
+        header.mode = body.appendAfresh(visible, crop, columns);
         pointCount = header.mode == protocol::FrameMode::kMinMax ? columns : visible.size();
-        frameData.insert(frameData.end(), reduced.begin(), reduced.end());
     }
     header.pointCount = static_cast<std::uint32_t>(pointCount);
-    reconstruct(header, laneOrder.size(), crop, factor,
-                [](std::size_t) { return std::span<const std::size_t>(); });
+    body.reconstruct(header, laneOrder.size(), crop, factor,
+                     [](std::size_t) { return std::span<const std::size_t>(); });
 
     // Readouts measure this track's lane channel over the visible part, at most every 100 ms of
     // audio and whenever the zoom changes.
@@ -2612,7 +2391,7 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
     }
     applyReadouts(header);
 
-    encodeFrame(header, frameData, frame);
+    encodeFrame(header, body.data, frame);
     return true;
 }
 
@@ -3325,7 +3104,7 @@ void Analyzer::Impl::collectEnergies(std::span<const Positions> ranges, std::siz
     }
 }
 
-// The Compare part of a tempo-synced frame whose track lanes are already in `frameData`: the sum
+// The Compare part of a tempo-synced frame whose track lanes are already in `body.data`: the sum
 // of the compared tracks as one more lane, then each track's match. Like the track lanes, the sum
 // lane keeps its columns, and only those where compared tracks changed (moved by the largest
 // correction while the fix is previewed) are summed again; all of them when a correction
@@ -3598,8 +3377,8 @@ void Analyzer::Impl::appendComparison(FrameHeaderValues& header, const Crop& cro
                             sumReduction.update(from, to, readVisibleSum, sumSeams);
                         });
     }
-    frameData.insert(frameData.end(), sumReduction.values().begin(), sumReduction.values().end());
-    frameData.insert(frameData.end(), comparisonCache.matches.begin(),
+    body.data.insert(body.data.end(), sumReduction.values().begin(), sumReduction.values().end());
+    body.data.insert(body.data.end(), comparisonCache.matches.begin(),
                      comparisonCache.matches.end());
     header.laneCount = static_cast<std::uint8_t>(laneOrder.size() + 1);
     header.flags = static_cast<std::uint8_t>(header.flags | flag(FrameFlag::kCompared));
@@ -3966,19 +3745,17 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
 
     // The lanes' columns: rolling, each lane keeps its columns and reduces only those that
     // scrolled in, as in the multi-track view; otherwise the visible part is reduced afresh.
-    frameData.clear();
+    body.data.clear();
     std::size_t pointCount = 0;
     const auto addColumns = [&](std::span<const float> values) {
         header.mode = protocol::FrameMode::kMinMax;
         pointCount = columns;
-        frameData.insert(frameData.end(), values.begin(), values.end());
+        body.data.insert(body.data.end(), values.begin(), values.end());
     };
     const auto addVisible = [&](std::span<const float> samples) {
         counted.work.samplesReduced += samples.size();
-        header.mode = reduceToColumns(samples, crop.lead, crop.trail, columns, reduced, kNoSeam,
-                                      &columnPeaks);
+        header.mode = body.appendAfresh(samples, crop, columns);
         pointCount = header.mode == protocol::FrameMode::kMinMax ? columns : samples.size();
-        frameData.insert(frameData.end(), reduced.begin(), reduced.end());
     };
     // The block's samples past the window's ends that lie outside `held` (block indices) are no
     // neighbours: none is held there (the rule above readSumBlock). Those within the window are
@@ -4175,9 +3952,9 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
     }
     header.laneCount = static_cast<std::uint8_t>(laneOrder.size() + 1);
     header.pointCount = static_cast<std::uint32_t>(pointCount);
-    reconstruct(header, header.laneCount, crop, factor,
-                [](std::size_t) { return std::span<const std::size_t>(); });
-    frameData.insert(frameData.end(), comparisonCache.matches.begin(),
+    body.reconstruct(header, header.laneCount, crop, factor,
+                     [](std::size_t) { return std::span<const std::size_t>(); });
+    body.data.insert(body.data.end(), comparisonCache.matches.begin(),
                      comparisonCache.matches.end());
     header.flags = static_cast<std::uint8_t>(header.flags | flag(FrameFlag::kCompared));
     header.sumGain = comparisonCache.sumGain;
@@ -4199,7 +3976,7 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
     }
     applyReadouts(header);
 
-    encodeFrame(header, frameData, frame);
+    encodeFrame(header, body.data, frame);
 }
 
 Analyzer::Analyzer(Engine& engine, const InstanceRegistry& registry)
