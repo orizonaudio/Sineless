@@ -286,7 +286,7 @@ bool showHeldPart(SweepImage& image, const SampleSource& held, const MusicalStam
 } // namespace
 
 Analyzer::Impl::Impl(Engine& engine, const InstanceRegistry& registry)
-    : engine(engine), registry(registry), readouts(engine, counted),
+    : engine(engine), registry(registry), readouts(engine, counted), pacing(engine),
       hold(engine.captureRing().capacity())
 {}
 
@@ -376,8 +376,8 @@ void Analyzer::Impl::resume(const Settings& settings, Commands& command)
     // The edge moves on while frozen only here: once it reaches audio played after the stop, or
     // is not paced (it is then the newest audio, past it), the view goes live.
     const std::uint64_t edge =
-        ownSweepEdge(settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan));
-    if (!pacedEdge.paced() || edge >= until) {
+        pacing.sweepEdge(settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan));
+    if (!pacing.paced() || edge >= until) {
         unfreezeAfterStop(command);
     }
 }
@@ -424,7 +424,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     // The block clock sees every stamp, whichever path returns below: a frame that does not change
     // (frozen in Multi and Beats) keeps the request open, so the worker asks again at each step and
     // never advances, and blocks seen only after a long freeze would fold into one late update.
-    pacedEdge.observe(engine.blockStamp().latest(), engine.sampleRate());
+    pacing.observe(engine.sampleRate());
     Commands command = inbox.take();
     const Settings settings = engine.settings().get();
     frameSettings = settings;
@@ -441,7 +441,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         const bool multiNow = settings.enumValue<protocol::DisplayMode>(SettingId::kDisplayMode) !=
                               protocol::DisplayMode::kSingle;
         const std::optional<std::uint64_t> placed =
-            synced && !multiNow ? std::optional(ownSweepEdge(
+            synced && !multiNow ? std::optional(pacing.sweepEdge(
                                       settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan)))
                                 : std::nullopt;
         if (!freeze(liveRate, frozenLength(engine.captureRing(), liveRate, synced), placed)) {
@@ -552,13 +552,13 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     // moves evenly between blocks, or the newest sample where pacing does not apply (short spans,
     // whose whole trace is new every frame anyway; before the block clock locks; offline).
     const std::uint64_t newest = engine.captureRing().endIndex();
-    pacedEdge.observe(engine.blockStamp().latest(), liveRate);
+    pacing.observe(liveRate);
     const bool paceable = liveSeconds && span >= protocol::kPacedSpanMinimumSeconds * sampleRate;
     std::uint64_t edge = newest;
     if (paceable) {
-        edge = pacedEdge.edge(clockNanos(), newest, protocol::kPacingDelayCapSeconds);
+        edge = pacing.edge(newest);
     } else if (liveSeconds) {
-        edge = pacedEdge.showNewest(clockNanos(), newest);
+        edge = pacing.showNewest(newest);
     }
     // A free-running window, or Auto drawing untriggered, is new when its edge moved; a triggered
     // window only with new audio, so no work is done between blocks.
@@ -610,8 +610,9 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         // Live, the sweep and its playhead reach the paced edge, so they move evenly between
         // blocks and no audio newer than the playhead shows in the dimmed previous cycle.
         const std::uint64_t end =
-            isFrozen ? frozenEnd
-                     : ownSweepEdge(settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan));
+            isFrozen
+                ? frozenEnd
+                : pacing.sweepEdge(settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan));
         if (!changed && end == lastEnd) {
             return false;
         }
@@ -826,7 +827,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         lastLiveFormats = liveFormats;
         // For benchmarks: where a moving frame's right edge stood (a sweep's playhead in Beats).
         if (window.freeRunning || window.synced) {
-            engine.recordEdge({.nanos = clockNanos(),
+            engine.recordEdge({.nanos = pacing.nanos(),
                                .edge = window.synced ? lastEnd : edge,
                                .newest = engine.captureRing().endIndex()});
         }
@@ -1165,9 +1166,8 @@ std::uint64_t Analyzer::Impl::selectLanes(const Settings& settings)
             const bool allChannels = member.serial == ownSerial;
             // A live Beats lane is held where it was placed at the paced playhead (each step
             // places it), as Single's sweep is (freeze); not paced, to its newest audio.
-            const std::optional<std::uint64_t> placed = synced && lane->window && pacedEdge.paced()
-                                                            ? std::optional(lane->end)
-                                                            : std::nullopt;
+            const std::optional<std::uint64_t> placed =
+                synced && lane->window && pacing.paced() ? std::optional(lane->end) : std::nullopt;
             if (lane->hold.capture(*lane->engine, laneView(*lane, laneChannel(settings)),
                                    frozenLength(ring, lane->engine->sampleRate(), synced, true),
                                    scratch, allChannels, placed) &&
@@ -1273,7 +1273,7 @@ bool Analyzer::Impl::placeLanes(const Settings& settings, protocol::BeatSpan spa
         Lane& lane = *lanes.at(serial);
         const CaptureRing& ring = lane.engine->captureRing();
         const std::uint64_t end =
-            serial == ownLane ? ownSweepEdge(span) : laneSweepEdge(lane, *lanes.at(ownLane));
+            serial == ownLane ? pacing.sweepEdge(span) : laneSweepEdge(lane, *lanes.at(ownLane));
         if (end != lane.end || !lane.window || settings != lastSettings) {
             const double rate = lane.engine->sampleRate();
             const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
@@ -1306,23 +1306,6 @@ bool Analyzer::Impl::placeLanes(const Settings& settings, protocol::BeatSpan spa
     return fresh;
 }
 
-// Where this track's live sweep is placed to: its paced edge, which moves evenly between blocks a
-// delay behind the newest audio (the newest sample while pacing does not apply).
-std::uint64_t Analyzer::Impl::ownSweepEdge(protocol::BeatSpan span)
-{
-    pacedEdge.observe(engine.blockStamp().latest(), engine.sampleRate());
-    const std::uint64_t newest = engine.captureRing().endIndex();
-    // A sweep shorter than pacedSpanMinimumSeconds is new across its width every frame: shown at
-    // the newest audio, as a short Seconds span is.
-    const MusicalStamp stamp = engine.timeline().latest();
-    const double seconds =
-        beatSpanQuarterNotes(span, Timeline::barQuarterNotes(stamp)) * 60.0 / stamp.tempo;
-    if (seconds < protocol::kPacedSpanMinimumSeconds) {
-        return pacedEdge.showNewest(clockNanos(), newest);
-    }
-    return pacedEdge.edge(clockNanos(), newest, protocol::kPacingDelayCapSeconds);
-}
-
 // Where another track's lane is placed to: where this track's playhead stands, in the lane's
 // capture, so the lanes' playheads move together though each track's blocks arrive at their own
 // moments; never past the lane's audio, nor back. The two captures started at different moments,
@@ -1348,7 +1331,7 @@ std::uint64_t Analyzer::Impl::laneSweepEdge(Lane& lane, const Lane& own)
     // with a host position: before that, each timeline runs on from where it started, so
     // positions do not say which audio was played together. After it, also while stopped, every
     // clock runs on from the same last position (AD-15).
-    if (pacedEdge.stalled(clockNanos()) || !ownLatest.anchored || !laneLatest.anchored) {
+    if (pacing.stalled() || !ownLatest.anchored || !laneLatest.anchored) {
         lane.indexOffset.reset();
         return newest;
     }
@@ -1372,10 +1355,10 @@ std::uint64_t Analyzer::Impl::laneSweepEdge(Lane& lane, const Lane& own)
     // so the lanes stay together. Not for a track whose blocks stopped (suspended or bypassed): it
     // would hold every lane back by the largest delay.
     const auto laneBlock = lane.engine->blockStamp().latest();
-    if (laneBlock && !pacedEdge.stopped(laneBlock->nanos, clockNanos())) {
+    if (laneBlock && !pacing.stopped(laneBlock->nanos)) {
         // The shortfall in this track's samples, which the delay counts (negative: to spare).
-        pacedEdge.coverShortfall(static_cast<double>(mapped - static_cast<std::int64_t>(newest)) /
-                                 scale);
+        pacing.coverShortfall(static_cast<double>(mapped - static_cast<std::int64_t>(newest)) /
+                              scale);
     }
     const auto edge = static_cast<std::uint64_t>(std::max<std::int64_t>(mapped, 0));
     return std::clamp(edge, std::min(lane.end, newest), newest);
@@ -1438,7 +1421,7 @@ std::uint64_t Analyzer::Impl::sharedLength(std::uint64_t serial, const SweepWind
 void Analyzer::Impl::advance()
 {
     // The block clock sees every block's stamp it can, also between frames.
-    pacedEdge.observe(engine.blockStamp().latest(), engine.sampleRate());
+    pacing.observe(engine.sampleRate());
     const Settings settings = engine.settings().get();
     if (resumeAt) {
         // Unfreezes through setFrozen, whose command the next frame takes.
@@ -1473,7 +1456,7 @@ void Analyzer::Impl::advance()
         return;
     }
     const CaptureRing& ring = engine.captureRing();
-    const std::uint64_t end = ownSweepEdge(beatSpan);
+    const std::uint64_t end = pacing.sweepEdge(beatSpan);
     const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
         if (const auto before =
                 sweepWindow(previous, until, engine.sampleRate(), beatSpan, kMaxSweepSamples)) {
@@ -1851,7 +1834,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
         lastLiveFormats = liveFormats;
         // For benchmarks: where this track's playhead stood.
         engine.recordEdge(
-            {.nanos = clockNanos(), .edge = own.end, .newest = engine.captureRing().endIndex()});
+            {.nanos = pacing.nanos(), .edge = own.end, .newest = engine.captureRing().endIndex()});
     }
     rememberInputs(settings, command, laneSetId);
     return true;
