@@ -7045,6 +7045,84 @@ TEST(CompareSumWork, IsRedoneOverSeveralFramesWhenATrackIsChecked)
     EXPECT_GE(total, whole) << "no recomputation summed the whole sweep";
 }
 
+// Between two frames the analysis worker places audio into the sweeps at every step that finds
+// some (advance), and the frame then reduces what changed. However many steps placed it, a frame
+// reduces the columns its new audio landed in: a page that draws late (a dropped frame, or a slow
+// page with a small host block) must not make the next frame reduce the whole sweep of every lane.
+struct SteppedCase
+{
+    Display mode{};
+    double rate{};
+    int steps{};
+};
+
+class SteppedSweepWork : public ::testing::TestWithParam<SteppedCase>
+{
+};
+
+TEST_P(SteppedSweepWork, ReducesTheNewAudioHoweverManyStepsPlacedIt)
+{
+    const SteppedCase& c = GetParam();
+    // One bar at 120 beats a minute: a sweep of 2 s.
+    constexpr double kSweepSeconds = 2.0;
+    const auto build = [&] {
+        auto session = std::make_unique<Session>(c.rate, 2);
+        const int tracks = c.mode == Display::kSingle ? 1 : 3;
+        for (int track = 0; track < tracks; ++track) {
+            session->join(
+                {.kind = Signal::Kind::kNoise, .seed = static_cast<std::uint64_t>(track + 1)});
+        }
+        configure(session->own(), c.mode, TimeBase::kBeats);
+        session->play(kSweepSeconds + 0.5, 0.1);
+        return session;
+    };
+    const auto stepped = build();
+    const auto atOnce = build();
+    const double blockSeconds = static_cast<double>(kBlock) / c.rate;
+    std::vector<std::byte> frame;
+    // Twice: the second run of steps goes on past the sweep's right edge at the lower rate.
+    for (int round = 0; round < 2; ++round) {
+        const AnalysisWork steppedBefore = stepped->analyzer().work();
+        for (int step = 0; step < c.steps; ++step) {
+            stepped->play(blockSeconds);
+            stepped->analyzer().advance();
+        }
+        ASSERT_TRUE(stepped->analyzer().produce(frame));
+        const std::uint64_t steppedReduced =
+            workSince(steppedBefore, stepped->analyzer().work()).samplesReduced;
+
+        const AnalysisWork onceBefore = atOnce->analyzer().work();
+        atOnce->play(blockSeconds * c.steps);
+        ASSERT_TRUE(atOnce->analyzer().produce(frame));
+        const std::uint64_t onceReduced =
+            workSince(onceBefore, atOnce->analyzer().work()).samplesReduced;
+
+        // A column's width and its neighbours, for each lane or view drawn.
+        const auto columnWidth =
+            static_cast<std::uint64_t>(std::llround(kSweepSeconds * c.rate)) / kColumns + 32;
+        const std::uint64_t drawn = c.mode == Display::kSingle ? 2 : 3;
+        EXPECT_LE(steppedReduced, onceReduced + drawn * columnWidth)
+            << "round " << round << ": " << c.steps << " steps placed the audio that one frame "
+            << "places at once, and the frame reduced " << steppedReduced << " samples against "
+            << onceReduced;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SinglesAndLanes, SteppedSweepWork,
+    ::testing::Values(SteppedCase{.mode = Display::kSingle, .rate = 48000.0, .steps = 9},
+                      SteppedCase{.mode = Display::kSingle, .rate = 48000.0, .steps = 64},
+                      SteppedCase{.mode = Display::kSingle, .rate = 384000.0, .steps = 9},
+                      SteppedCase{.mode = Display::kMulti, .rate = 48000.0, .steps = 9},
+                      SteppedCase{.mode = Display::kMulti, .rate = 48000.0, .steps = 64},
+                      SteppedCase{.mode = Display::kMulti, .rate = 384000.0, .steps = 9},
+                      SteppedCase{.mode = Display::kMulti, .rate = 384000.0, .steps = 64}),
+    [](const ::testing::TestParamInfo<SteppedCase>& info) {
+        return std::string(info.param.mode == Display::kSingle ? "Single" : "Multi") + "At" +
+               std::to_string(static_cast<int>(info.param.rate)) + "After" +
+               std::to_string(info.param.steps) + "Steps";
+    });
+
 // Every mode at the lowest and highest rates, mono and stereo, in every time base.
 std::vector<ModeCase> everyWorkCase()
 {

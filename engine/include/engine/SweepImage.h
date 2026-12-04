@@ -76,7 +76,8 @@ public:
     [[nodiscard]] bool complete() const { return placedSinceBuild >= count; }
 
     // Screen positions [first, end) written since the last clearChanges(), so that only those
-    // need reducing again. Everything after a rebuild.
+    // need reducing again: one range for a run of placements that follow each other (two when it
+    // passes the right edge). Everything after a rebuild.
     struct Range
     {
         std::uint64_t first = 0;
