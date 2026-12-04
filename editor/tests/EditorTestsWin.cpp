@@ -498,15 +498,31 @@ TEST_F(EditorTest, FitsTheMinimumAndDefaultSizesInEveryState)
     ASSERT_EQ(attach(window, *editor), kResultTrue);
     WebView& view = *editor->webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
+    const double scale = editor->scaleFactor();
+    std::cout << "display scale " << scale << "\n";
+    // The host gives a size in window units, and the page is as wide in CSS pixels: the two
+    // differ on a display scaled above 100 %.
+    struct Size
+    {
+        std::string_view name;
+        ViewRect window;
+        int cssWidth;
+    };
     ViewRect minimum(0, 0, 0, 0);
     editor->checkSizeConstraint(&minimum);
-    for (ViewRect size : {minimum, ViewRect(0, 0, Editor::kDefaultWidth, Editor::kDefaultHeight)}) {
-        ASSERT_EQ(editor->onSize(&size), kResultTrue);
+    const ViewRect standard(0, 0, toWindowUnits(Editor::kDefaultWidth, scale),
+                            toWindowUnits(Editor::kDefaultHeight, scale));
+    const std::array sizes{
+        Size{.name = "the minimum size", .window = minimum, .cssWidth = Editor::kMinimumWidth},
+        Size{.name = "the default size", .window = standard, .cssWidth = Editor::kDefaultWidth},
+    };
+    for (Size size : sizes) {
+        ASSERT_EQ(editor->onSize(&size.window), kResultTrue);
         ASSERT_TRUE(pumpUntil(
-            [&] { return evaluate(view, "String(innerWidth)") == std::to_string(size.getWidth()); },
-            std::chrono::seconds(5)));
-        EXPECT_EQ(evaluate(view, fit::kWordmarkScript), "shown")
-            << "the wordmark at " << size.getWidth();
+            [&] { return evaluate(view, "String(innerWidth)") == std::to_string(size.cssWidth); },
+            std::chrono::seconds(5)))
+            << size.name;
+        EXPECT_EQ(evaluate(view, fit::kWordmarkScript), "shown") << "the wordmark at " << size.name;
         for (const fit::State& state : fit::states()) {
             engine::Settings settings;
             for (const auto& [id, value] : state.settings) {
@@ -520,9 +536,9 @@ TEST_F(EditorTest, FitsTheMinimumAndDefaultSizesInEveryState)
                 pumpUntil([] { return false; }, std::chrono::milliseconds(200));
             }
             EXPECT_EQ(evaluate(view, fit::kOverflowScript), "")
-                << state.name << " at " << size.getWidth();
+                << state.name << " at " << size.name;
             EXPECT_LE(std::stoi(evaluate(view, fit::kChromeScript)), Editor::kChromeHeight)
-                << state.name << " at " << size.getWidth();
+                << state.name << " at " << size.name;
         }
     }
     EXPECT_EQ(editor->removed(), kResultOk);
