@@ -21,6 +21,16 @@ bool contains(const std::vector<std::uint64_t>& ids, std::uint64_t id)
     return std::ranges::find(ids, id) != ids.end();
 }
 
+// The channels a lane's image holds. This track's holds its captured channels, which the Meter
+// reads Left and Right from: both of a stereo track, whether or not the Meter shows, so that
+// switching it on reads the sweep as drawn (an image built for it then would hold only what the
+// capture still has); a mono track's one, as its held audio has no other. Another track's holds
+// its lane channel alone.
+int imageChannelsOf(const Engine& engine, bool own)
+{
+    return own && engine.inputChannels() > 1 ? CaptureRing::kMaxChannels : 1;
+}
+
 } // namespace
 
 Lanes::Lanes(Engine& engine, const InstanceRegistry& registry, const Freeze& freeze, Pacing& pacing,
@@ -47,6 +57,7 @@ void Lanes::publishLanes(std::vector<LaneLabel> labels, std::vector<TrackEntry> 
     if (published.id == 0 || published.lanes != labels) {
         published = {.id = published.id + 1, .lanes = std::move(labels)};
     }
+    setId = published.id;
     if (publishedTracks.id == 0 || publishedTracks.tracks != tracks) {
         publishedTracks = {.id = publishedTracks.id + 1, .tracks = std::move(tracks)};
     }
@@ -73,8 +84,20 @@ void Lanes::setShown(const std::vector<std::uint64_t>& ids)
 // Returns the own lane's serial.
 std::uint64_t Lanes::select(const Settings& settings)
 {
-    const bool synced =
-        settings.enumValue<protocol::TimeBase>(SettingId::kTimeBase) == protocol::TimeBase::kBeats;
+    // The counts are read before what they count, so that a change landing between the two is
+    // seen at the next step (Engine::trackInfoVersion).
+    const ChosenFrom from{.instances = registry.stamp(),
+                          .ownTrack = engine.trackInfoVersion(),
+                          .shown = engine.shownVersion()};
+    if (chosenFrom != from) {
+        choose(from);
+    }
+    keepUp(settings);
+    return ownLane;
+}
+
+void Lanes::choose(ChosenFrom from)
+{
     std::vector<Member> members = registry.members();
     auto own = std::ranges::find_if(
         members, [&](const Member& member) { return member.engine.get() == &engine; });
@@ -99,6 +122,8 @@ std::uint64_t Lanes::select(const Settings& settings)
         live.push_back(member.serial);
     }
     engine.keepShown(live);
+    // What keepShown forgot is this choice's own doing, not a reason to choose again.
+    from.shown = engine.shownVersion();
     const std::vector<std::uint64_t> asked = engine.shown();
     std::vector<TrackEntry> tracks;
     tracks.reserve(members.size());
@@ -137,26 +162,42 @@ std::uint64_t Lanes::select(const Settings& settings)
             continue;
         }
         const auto found = lanes.find(member.serial);
-        // This track's image holds its captured channels, which the Meter reads Left and Right
-        // from: both of a stereo track, whether or not the Meter shows, so that switching it on
-        // reads the sweep as drawn (an image built for it then would hold only what the capture
-        // still has); a mono track's one, as its held audio has no other. A lane whose image
-        // holds another count (the track's channels changed) starts over, once live: frozen, it
-        // keeps showing the audio held.
-        const int ownChannels = member.serial == ownSerial && member.engine->inputChannels() > 1
-                                    ? CaptureRing::kMaxChannels
-                                    : 1;
-        const bool isNew = found == lanes.end() ||
-                           (!freeze.frozen() && found->second->image.channels() != ownChannels);
-        auto lane = isNew ? std::make_unique<Lane>(ownChannels) : std::move(found->second);
+        const bool isNew = found == lanes.end();
+        auto lane = isNew ? std::make_unique<Lane>(
+                                imageChannelsOf(*member.engine, member.serial == ownSerial))
+                          : std::move(found->second);
         lane->engine = std::move(member.engine);
-        const CaptureRing& ring = lane->engine->captureRing();
-        if (!freeze.frozen()) {
-            lane->heldNothing = false;
-        } else if (isNew && hadLanes && member.serial != ownSerial) {
+        if (freeze.frozen() && isNew && hadLanes && member.serial != ownSerial) {
             // Shown while frozen: its audio was not held at the freeze, and what it has now is
             // from later, so its lane stays empty until the display resumes (FR-6).
             lane->heldNothing = true;
+        }
+        laneOrder.push_back(member.serial);
+        next.insert_or_assign(member.serial, std::move(lane));
+    }
+    lanes = std::move(next);
+    ownLane = ownSerial;
+    chosenFrom = from;
+}
+
+void Lanes::keepUp(const Settings& settings)
+{
+    const bool synced =
+        settings.enumValue<protocol::TimeBase>(SettingId::kTimeBase) == protocol::TimeBase::kBeats;
+    for (const std::uint64_t serial : laneOrder) {
+        std::unique_ptr<Lane>& lane = lanes.at(serial);
+        const bool isOwn = serial == ownLane;
+        // A lane whose image holds another channel count (the track's channels changed) starts
+        // over, once live: frozen, it keeps showing the audio held.
+        if (const int channels = imageChannelsOf(*lane->engine, isOwn);
+            !freeze.frozen() && lane->image.channels() != channels) {
+            auto fresh = std::make_unique<Lane>(channels);
+            fresh->engine = std::move(lane->engine);
+            lane = std::move(fresh);
+        }
+        const CaptureRing& ring = lane->engine->captureRing();
+        if (!freeze.frozen()) {
+            lane->heldNothing = false;
         }
         if (freeze.frozen() && !lane->hold.held() && !lane->heldNothing) {
             // This track's holds every channel, so that a channel chosen while frozen is drawn
@@ -164,7 +205,7 @@ std::uint64_t Lanes::select(const Settings& settings)
             // built from it: in Beats, and in Trigger and Free too (where its lane reads the
             // HoldBuffer), for Beats chosen while frozen. Another track's holds its lane channel
             // alone.
-            const bool allChannels = member.serial == ownSerial;
+            const bool allChannels = isOwn;
             // A live Beats lane is held where it was placed at the paced playhead (each step
             // places it), as Single's sweep is (freeze); not paced, to its newest audio.
             const std::optional<std::uint64_t> placed =
@@ -180,12 +221,7 @@ std::uint64_t Lanes::select(const Settings& settings)
         } else if (!freeze.frozen() && lane->hold.held()) {
             lane->hold.release();
         }
-        laneOrder.push_back(member.serial);
-        next.insert_or_assign(member.serial, std::move(lane));
     }
-    lanes = std::move(next);
-    ownLane = ownSerial;
-    return ownSerial;
 }
 
 ChannelView Lanes::laneChannel(const Settings& settings)

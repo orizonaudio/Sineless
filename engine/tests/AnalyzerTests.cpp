@@ -1,3 +1,4 @@
+#include "AllocationCounter.h"
 #include "Display.h"
 #include "FrameDecoding.h"
 #include "engine/Analyzer.h"
@@ -2256,7 +2257,124 @@ TEST_F(MultiTrackTest, ShowsTheOwnTrackAloneWhenNotRegistered)
     ASSERT_TRUE(alone.produce(bytes));
     EXPECT_EQ(decodeSamples(bytes).laneCount, 1);
     EXPECT_TRUE(alone.laneSet().lanes.front().own);
+
+    // Renamed in the host, its lane is named again, though no list of instances changed.
+    own->setTrackInfo({.name = "Lead", .colour = std::nullopt, .index = std::nullopt});
+    play(480);
+    ASSERT_TRUE(alone.produce(bytes));
+    EXPECT_EQ(alone.laneSet().lanes.front().name, "Lead");
 }
+
+// A track the host moves (its position in the host's track order changes, with frames already
+// drawn) moves its lane: the lanes are chosen again when a track's details change, not once.
+TEST_F(MultiTrackTest, MovesALaneWhenTheHostMovesItsTrack)
+{
+    const auto other = join(2.0f);
+    own->setTrackInfo({.name = "Own", .colour = std::nullopt, .index = 1});
+    other->setTrackInfo({.name = "Other", .colour = std::nullopt, .index = 2});
+    play(9600);
+    auto frame = produce();
+    ASSERT_TRUE(frame);
+    ASSERT_EQ(frame->laneCount, 2);
+    ASSERT_TRUE(analyzer->laneSet().lanes[0].own);
+    const std::uint32_t before = analyzer->laneSet().id;
+
+    other->setTrackInfo({.name = "Other", .colour = std::nullopt, .index = 0});
+    play(480);
+    frame = produce();
+    ASSERT_TRUE(frame);
+    const LaneSet lanes = analyzer->laneSet();
+    EXPECT_NE(lanes.id, before) << "the page is told the lanes changed";
+    ASSERT_EQ(lanes.lanes.size(), 2u);
+    EXPECT_EQ(lanes.lanes[0].name, "Other") << "the moved track's lane is first now";
+    EXPECT_TRUE(lanes.lanes[1].own);
+    EXPECT_EQ(lane(*frame, 0).front(), 2.0f);
+    EXPECT_EQ(lane(*frame, 1).front(), 1.0f);
+}
+
+// An instance that ends without being removed from the registry (its plugin went away) leaves
+// the track list at the next frame, as one removed does.
+TEST_F(MultiTrackTest, DropsAnInstanceThatEndedFromTheList)
+{
+    join(2.0f);
+    auto ended = join(3.0f, false);
+    play(9600);
+    ASSERT_TRUE(produce());
+    ASSERT_EQ(analyzer->trackList().tracks.size(), 3u);
+    const std::uint32_t before = analyzer->trackList().id;
+
+    tracks.pop_back(); // The host no longer plays it...
+    ended.reset();     // ...and nothing holds it: it was listed, not shown.
+    play(480);
+    ASSERT_TRUE(produce());
+    const TrackList list = analyzer->trackList();
+    EXPECT_NE(list.id, before) << "the list changed, so the editor is told";
+    EXPECT_EQ(list.tracks.size(), 2u);
+}
+
+// A track unticked leaves the lanes at the next frame, and ticked again comes back.
+TEST_F(MultiTrackTest, FollowsATrackUntickedAndTickedAgain)
+{
+    const auto other = join(2.0f);
+    play(9600);
+    auto frame = produce();
+    ASSERT_TRUE(frame);
+    ASSERT_EQ(frame->laneCount, 2);
+
+    analyzer->setShown({});
+    play(480);
+    frame = produce();
+    ASSERT_TRUE(frame);
+    EXPECT_EQ(frame->laneCount, 1);
+
+    analyzer->setShown({idOf(other)});
+    play(480);
+    frame = produce();
+    ASSERT_TRUE(frame);
+    EXPECT_EQ(frame->laneCount, 2);
+}
+
+// Between frames the worker steps the analyzer every 2 ms. While nothing changes (no audio, no
+// instance added or gone, no track renamed, moved or ticked) a step does not choose the lanes
+// again: choosing them copies every instance's name and builds the lists anew, so a project with
+// many instances would spend the analysis thread on it, the display stalling. The first value is
+// the instances in the project; three of them are shown.
+class SteadyLaneSteps : public MultiTrackTest, public ::testing::WithParamInterface<int>
+{
+};
+
+TEST_P(SteadyLaneSteps, AllocateNothingWhileNothingChanges)
+{
+    if (!testing::kCountsAllocations) {
+        GTEST_SKIP() << "ThreadSanitizer's build counts no allocations (AllocationCounter.h)";
+    }
+    for (int instance = 1; instance < GetParam(); ++instance) {
+        join(static_cast<float>(instance + 1), instance < 3);
+    }
+    play(9600);
+    ASSERT_TRUE(produce());
+    analyzer->advance(); // The step after a frame may still settle what the frame chose.
+    std::size_t allocations = 0;
+    {
+        const testing::AllocationCounter counter;
+        for (int step = 0; step < 50; ++step) {
+            analyzer->advance();
+        }
+        allocations = counter.allocations();
+    }
+    EXPECT_EQ(allocations, 0u);
+    // And the lanes are still chosen again when something does change.
+    join(99.0f);
+    play(480);
+    const auto frame = produce();
+    ASSERT_TRUE(frame);
+    EXPECT_EQ(frame->laneCount, 4);
+}
+
+INSTANTIATE_TEST_SUITE_P(Instances, SteadyLaneSteps, ::testing::Values(3, 64),
+                         [](const ::testing::TestParamInfo<int>& info) {
+                             return std::to_string(info.param) + "Instances";
+                         });
 
 TEST_F(MultiTrackTest, DrawsChannelViewsInSingleMode)
 {

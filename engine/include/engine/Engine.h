@@ -92,12 +92,23 @@ public:
     void setTrackInfo(TrackInfo info)
     {
         const std::scoped_lock lock(trackMutex);
-        track = std::move(info);
+        if (info != track) {
+            track = std::move(info);
+            trackVersion.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     [[nodiscard]] TrackInfo trackInfo() const
     {
         const std::scoped_lock lock(trackMutex);
         return track;
+    }
+    // Counts the changes of the track info, so that a reader that keeps what it made of it (the
+    // multi-track view's lanes) knows when to read it again without copying it to compare. Read
+    // before the info it is compared for: a change that lands between the two is then seen at
+    // the next read.
+    [[nodiscard]] std::uint64_t trackInfoVersion() const
+    {
+        return trackVersion.load(std::memory_order_relaxed);
     }
 
     // The other tracks this instance's multi-track view shows, by lane id (Member::serial); none
@@ -107,7 +118,10 @@ public:
     void setShown(std::vector<std::uint64_t> ids)
     {
         const std::scoped_lock lock(trackMutex);
-        shownIds = std::move(ids);
+        if (ids != shownIds) {
+            shownIds = std::move(ids);
+            shownChanges.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     [[nodiscard]] std::vector<std::uint64_t> shown() const
     {
@@ -119,8 +133,16 @@ public:
     void keepShown(const std::vector<std::uint64_t>& live)
     {
         const std::scoped_lock lock(trackMutex);
-        std::erase_if(shownIds,
-                      [&](std::uint64_t id) { return std::ranges::find(live, id) == live.end(); });
+        if (std::erase_if(shownIds, [&](std::uint64_t id) {
+                return std::ranges::find(live, id) == live.end();
+            }) > 0) {
+            shownChanges.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    // Counts the changes of the shown tracks, as trackInfoVersion counts the track info's.
+    [[nodiscard]] std::uint64_t shownVersion() const
+    {
+        return shownChanges.load(std::memory_order_relaxed);
     }
 
     // The editor's size as the user chose it (EditorCore's ChosenSize), or none: the default.
@@ -165,7 +187,9 @@ private:
     std::vector<EdgeRecord> edgeLog;
     mutable std::mutex trackMutex;
     TrackInfo track;
+    std::atomic<std::uint64_t> trackVersion{0};
     std::vector<std::uint64_t> shownIds;
+    std::atomic<std::uint64_t> shownChanges{0};
     std::optional<EditorSize> editorSizeValue;
 };
 
