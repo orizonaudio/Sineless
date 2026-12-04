@@ -1,9 +1,21 @@
 #include "editor/FrameFlow.h"
 
+#include "protocol/Protocol.h"
+
 #include <algorithm>
 #include <utility>
 
 namespace orizon::editor {
+
+bool frameStructureDiffers(std::span<const std::byte> frame, std::span<const std::byte> other)
+{
+    return std::ranges::any_of(
+        protocol::FrameHeader::kFields, [&](const protocol::FrameHeader::Field& field) {
+            return !field.everyFrame &&
+                   !std::ranges::equal(frame.subspan(field.offset, field.size),
+                                       other.subspan(field.offset, field.size));
+        });
+}
 
 FrameFlow::FrameFlow(engine::Analyzer& analyzer, UiDispatcher& dispatcher, Deliver deliver)
     : analyzer(analyzer), dispatcher(dispatcher), deliver(std::move(deliver))
@@ -21,6 +33,22 @@ void FrameFlow::setNative(bool isNative)
     native = isNative;
     displayRequest = false;
     requestedAt.reset();
+    pageGiven = false;
+}
+
+bool FrameFlow::pageDue() const
+{
+    if (!pageGiven) {
+        return true;
+    }
+    const auto flags = std::to_integer<std::uint8_t>(pending[protocol::FrameHeader::kFlagsOffset]);
+    if ((flags & static_cast<std::uint8_t>(protocol::FrameFlag::kFrozen)) != 0 ||
+        frameStructureDiffers(pending, pageHeader)) {
+        return true;
+    }
+    constexpr auto kInterval = static_cast<std::uint64_t>(protocol::kReadoutIntervalSeconds * 1e9);
+    const std::uint64_t time = clock();
+    return time - std::min(time, pageGivenAt) >= kInterval;
 }
 
 void FrameFlow::measureDisplayFrames(std::function<void(std::uint64_t nanos)> made,
@@ -92,7 +120,7 @@ void FrameFlow::step()
         bool give = false;
         {
             const std::scoped_lock lock(mutex);
-            if (hasCredit && pageBehind) {
+            if (hasCredit && pageBehind && pageDue()) {
                 hasCredit = false;
                 give = true;
             }
@@ -124,6 +152,13 @@ void FrameFlow::deliverPending()
         delivering.swap(pending);
         pending.clear();
         pageBehind = false;
+        // What the page now has, from the frame it is given: a newer one may have replaced the
+        // one this delivery was posted for.
+        if (delivering.size() >= protocol::FrameHeader::kSize) {
+            std::copy_n(delivering.begin(), pageHeader.size(), pageHeader.begin());
+            pageGivenAt = clock();
+            pageGiven = true;
+        }
     }
     if (!delivering.empty()) {
         deliver(delivering);

@@ -396,6 +396,26 @@ TEST_F(NativeTracesTest, GivesThePageCopiesOfTheFramesDrawn)
     EXPECT_EQ(evaluate(webView, @"String(window.orizonDebug.lastFrame.views.size)"), "2");
 }
 
+// The page draws none of the frames: it is handed a copy as its readouts need one (about one a
+// readout interval, and at once when a frame's structure changes), not one for every frame the
+// layer draws. Over a run of frames drawn, the page took fewer than half as many, and still some.
+TEST_F(NativeTracesTest, GivesThePageFewerCopiesThanTheFramesDrawn)
+{
+    open();
+    ASSERT_DISPLAY_WAIT(presents());
+    const auto drawnBefore = layer->statsForTesting().submitted;
+    const int copiesBefore = frameCount();
+    constexpr std::uint64_t kFrames = 60;
+    ASSERT_DISPLAY_WAIT(waitOnDisplay(
+        [&] { return layer->statsForTesting().submitted >= drawnBefore + kFrames; }, 10s,
+        Drives::kLinkAndPage, [] { return std::string("a run of frames drawn"); }, true));
+    const auto drawn = layer->statsForTesting().submitted - drawnBefore;
+    const int copies = frameCount() - copiesBefore;
+    EXPECT_LT(static_cast<std::uint64_t>(copies) * 2, drawn)
+        << copies << " copies of " << drawn << " frames drawn";
+    EXPECT_GE(copies, 2) << "the page's readouts stay live";
+}
+
 // While the page reloads after its process ended, the traces hide; the reloaded page's trace view
 // shows them again.
 TEST_F(NativeTracesTest, HidesTheTracesWhileThePageReloads)

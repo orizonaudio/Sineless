@@ -6,7 +6,10 @@ import {
   TriggerMode,
 } from "../../protocol/src/enums.ts";
 import type { Frame } from "../../protocol/src/frame-decoder.ts";
-import { defaultTriggerPosition } from "../../protocol/src/limits.ts";
+import {
+  defaultTriggerPosition,
+  readoutIntervalSeconds,
+} from "../../protocol/src/limits.ts";
 import { fullView } from "../src/view/zoom.ts";
 import { valueNames } from "../../protocol/src/setting-values.ts";
 import {
@@ -493,6 +496,21 @@ describe("status chips", () => {
       "Trig’d",
     );
   });
+
+  // Where the editor draws the traces itself it hands the page a frame once a readout interval,
+  // however many it draws (AD-30): a page that went that long, and a refresh of the slowest
+  // display link (50 Hz, QS-14), since its last frame is not waiting for a trigger.
+  test.each(["normal", "single"])(
+    "in %s, is not waiting between the frames a native editor hands it",
+    (mode) => {
+      const longest = readoutIntervalSeconds + 1 / 50;
+      expect(
+        statusChips(frame({ triggered: true }), mode, longest, 0).map(
+          (chip) => chip.text,
+        ),
+      ).not.toContain("Waiting");
+    },
+  );
 
   // Normal and Single draw only on a trigger, so they say they are waiting for one: before the
   // first frame, and once frames stop. Auto and Free draw without one.
