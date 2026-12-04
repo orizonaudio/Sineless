@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <gtest/gtest.h>
+#include <set>
+#include <string_view>
 
 namespace orizon::protocol {
 namespace {
@@ -25,6 +27,27 @@ TEST(ProtocolHeader, MatchesTheApprovedSettingsTable)
     const auto& source = kSettings[static_cast<std::size_t>(SettingId::kTriggerSource)];
     EXPECT_EQ(source.kind, SettingKind::kEnum);
     EXPECT_EQ(source.defaultValue, static_cast<double>(ChannelView::kMid));
+}
+
+// The table of the header's fields covers the header: in order, each field aligned to its own
+// size and after the one before, none past the end, so comparing two headers field by field
+// compares every byte a field owns.
+TEST(ProtocolHeader, ListsEveryFieldOfTheFrameHeaderInOrder)
+{
+    std::size_t end = 0;
+    std::set<std::string_view> names;
+    for (const FrameHeader::Field& field : FrameHeader::kFields) {
+        EXPECT_GE(field.offset, end) << field.name;
+        EXPECT_LT(field.offset - end, field.size) << field.name << ": only alignment between";
+        EXPECT_EQ(field.offset % field.size, 0U) << field.name;
+        EXPECT_TRUE(field.size == 1 || field.size == 2 || field.size == 4 || field.size == 8)
+            << field.name;
+        EXPECT_TRUE(names.insert(field.name).second) << field.name;
+        end = field.offset + field.size;
+    }
+    EXPECT_EQ(end, FrameHeader::kSize);
+    EXPECT_EQ(FrameHeader::kFields.front().offset, FrameHeader::kModeOffset);
+    EXPECT_EQ(FrameHeader::kFields.back().offset, FrameHeader::kCorrelationOffset);
 }
 
 TEST(ProtocolHeader, LaysOutTheFrameHeaderWithNaturalAlignment)

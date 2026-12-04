@@ -138,12 +138,31 @@ function frameDeclaration(): string {
         `    static constexpr std::size_t ${constant(field.name)}Offset = ${String(field.offset)};`,
     )
     .join("\n");
+  const fields = frameHeader.fields
+    .map(
+      (field) =>
+        `        {"${field.name}", ${String(field.offset)}, ${String(field.size)}, ${String(field.everyFrame)}},`,
+    )
+    .join("\n");
   return [
     "// Byte offsets of the little-endian frame header; data follows at kSize.",
     "struct FrameHeader",
     "{",
     `    static constexpr std::size_t kSize = ${String(frameHeader.size)};`,
     offsets,
+    "",
+    "    // Every field in order: its name, its bytes in the header, and whether it moves with every",
+    "    // frame of a running display (frame.ts, everyFrame).",
+    "    struct Field",
+    "    {",
+    "        std::string_view name;",
+    "        std::size_t offset;",
+    "        std::size_t size;",
+    "        bool everyFrame;",
+    "    };",
+    `    static constexpr std::array<Field, ${String(frameHeader.fields.length)}> kFields = {{`,
+    fields,
+    "    }};",
     "};",
     "",
     enumDeclaration("FrameFlag", FrameFlag),
