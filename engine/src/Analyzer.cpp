@@ -27,8 +27,11 @@ using analysis::Crop;
 using analysis::cropOf;
 using analysis::fillBlock;
 using analysis::forEachInBlock;
+using analysis::meterRange;
 using analysis::readWrapped;
 using analysis::shownPart;
+using analysis::statsBlock;
+using analysis::TrackReadouts;
 using analysis::viewCropOf;
 using analysis::wrapped;
 using protocol::ChannelView;
@@ -99,41 +102,6 @@ TriggerParameters triggerParameters(const Settings& settings, double sampleRate)
             .position = settings.value(SettingId::kTriggerPosition),
             .followingSamples = static_cast<double>(kReconstructionReach)};
 }
-
-// Samples per block of levels: kStatsBlockSeconds of audio.
-std::size_t statsBlock(double sampleRate)
-{
-    return std::max<std::size_t>(
-        1, static_cast<std::size_t>(std::lround(kStatsBlockSeconds * sampleRate)));
-}
-
-// The samples of a block read with `crop` that the Meter measures: those whose positions lie in the
-// visible part [visibleFrom, visibleTo), so that two views side by side count each sample once.
-// Positions from the window's first sample, within [0, count).
-std::pair<std::size_t, std::size_t> meterRange(const Crop& crop, std::size_t count)
-{
-    const double from =
-        static_cast<double>(crop.first) - static_cast<double>(crop.offset) + crop.startFraction;
-    const double to = from + crop.visibleSamples;
-    const auto clamp = [count](double position) {
-        return static_cast<std::size_t>(
-            std::clamp(std::ceil(position), 0.0, static_cast<double>(count)));
-    };
-    const std::size_t first = clamp(from);
-    return {first, std::max(first, clamp(to))};
-}
-
-// The seconds of audio before a window's visible part the Meter's filters settle on.
-constexpr double kMeterSettleSeconds =
-    static_cast<double>(MeterBlocks::kSettleBlocks) * kStatsBlockSeconds;
-
-// The seconds of this track's audio the Meter's blocks keep in Trigger and Free: what a freeze
-// there holds (HoldBuffer::kHoldSeconds). It is the same quantity, the audio a view can show or
-// be panned back to: a live window ends at most a paced delay before the newest audio and is at
-// most frozenHoldSeconds long, and a freeze then holds what the blocks already cover, so freezing
-// measures nothing again. The capture holds it at every supported rate, as the hold relies on
-// (CaptureRing::capacityFor); the blocks go by whole blocks, so they keep up to one more.
-constexpr double kMeterKeepSeconds = HoldBuffer::kHoldSeconds;
 
 // Goes on with a sum's pending recomputation (an Analyzer::Impl::SumRefresh): up to `step`
 // positions of a span of `length`, from where it stopped, wrapping at the end.
@@ -318,7 +286,8 @@ bool showHeldPart(SweepImage& image, const SampleSource& held, const MusicalStam
 } // namespace
 
 Analyzer::Impl::Impl(Engine& engine, const InstanceRegistry& registry)
-    : engine(engine), registry(registry), hold(engine.captureRing().capacity())
+    : engine(engine), registry(registry), readouts(engine, counted),
+      hold(engine.captureRing().capacity())
 {}
 
 LaneSet Analyzer::Impl::laneSet() const
@@ -356,51 +325,6 @@ void Analyzer::Impl::setShown(const std::vector<std::uint64_t>& ids)
         }
     }
     engine.setShown(std::move(next));
-}
-
-// Readouts are shown at most every 100 ms, so live they are measured no more often than every
-// 100 ms of audio, unless the settings, the view to measure (`view`, which a track turned mono
-// changes) or the zoom (`shown`) changed. Frozen frames come only when something changed (such as a
-// pan), so they always measure. `end` is this track's capture end.
-bool Analyzer::Impl::readoutsDue(std::uint64_t end, ChannelView view,
-                                 const ReadoutView& shown) const
-{
-    const auto interval =
-        static_cast<std::uint64_t>(protocol::kReadoutIntervalSeconds * engine.sampleRate());
-    return isFrozen || !readoutCache.valid || readoutCache.view != view ||
-           readoutCache.settings != frameSettings || readoutCache.frozen != isFrozen ||
-           readoutCache.shown != shown || end < readoutCache.end ||
-           end - readoutCache.end >= interval;
-}
-
-void Analyzer::Impl::storeReadouts(const std::optional<Readouts>& values, std::uint64_t end,
-                                   ChannelView view, const ReadoutView& shown)
-{
-    if (!values) {
-        return;
-    }
-    readoutCache.shown = shown;
-    readoutCache.values = *values;
-    readoutCache.end = end;
-    readoutCache.view = view;
-    readoutCache.valid = true;
-}
-
-void Analyzer::Impl::applyReadouts(FrameHeaderValues& header)
-{
-    if (!readoutCache.valid) {
-        return;
-    }
-    readoutCache.settings = frameSettings;
-    readoutCache.frozen = isFrozen;
-    header.readoutView = readoutCache.view;
-    header.invalidSamples = readoutCache.values.invalid;
-    header.peak = readoutCache.values.peak;
-    header.rms = readoutCache.values.rms;
-    header.truePeak = readoutCache.values.truePeak;
-    header.dcOffset = readoutCache.values.dcOffset;
-    header.loudness = readoutCache.values.loudness;
-    header.correlation = readoutCache.values.correlation;
 }
 
 void Analyzer::Impl::followTransport(const Settings& settings, Commands& command)
@@ -1083,16 +1007,16 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
                            sweepStatsChannels != inputChannels || sweepStatsView != readoutView;
         sweepStatsChannels = inputChannels;
         sweepStatsView = readoutView;
-        if (!updateStats(sweepStats, image, readoutView, inputChannels, fresh, block)) {
+        if (!readouts.updateStats(sweepStats, image, readoutView, inputChannels, fresh, block)) {
             return false;
         }
-        if (!metered()) {
+        if (!TrackReadouts::metered(frameSettings)) {
             sweepMeter.clear();
-        } else if (!updateMeter(sweepMeter, image, readoutView, inputChannels,
-                                fresh ||
-                                    !sweepMeter.fits(static_cast<std::size_t>(sampleCount), block,
-                                                     sampleRate, std::min(inputChannels, 2)),
-                                block, sampleRate)) {
+        } else if (!readouts.updateMeter(
+                       sweepMeter, image, readoutView, inputChannels,
+                       fresh || !sweepMeter.fits(static_cast<std::size_t>(sampleCount), block,
+                                                 sampleRate, std::min(inputChannels, 2)),
+                       block, sampleRate)) {
             return false;
         }
         image.clearChanges();
@@ -1111,237 +1035,30 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
     // changes: a sweep's from its statistics per block, a window's from its samples.
     const std::uint64_t end = engine.captureRing().endIndex();
     const ReadoutView shown{.viewStart = window.viewStart, .viewEnd = window.viewEnd};
-    if (readoutsDue(end, readoutView, shown)) {
+    if (readouts.due(end, readoutView, shown, frameSettings, isFrozen)) {
         const auto [shownFirst, shownEnd] = meterRange(crop, static_cast<std::size_t>(sampleCount));
-        if (synced && metered()) {
-            meterJoins.assign(image.joins().begin(), image.joins().end());
-            std::ranges::sort(meterJoins);
-            storeReadouts(sweepMeter.measure(shownFirst, shownEnd, meterJoins,
-                                             meterReader(image, inputChannels, readoutView, 0)),
-                          end, readoutView, shown);
+        if (synced && TrackReadouts::metered(frameSettings)) {
+            const std::span<const std::size_t> meterJoins = readouts.sortedJoins(image);
+            readouts.store(
+                sweepMeter.measure(shownFirst, shownEnd, meterJoins,
+                                   readouts.meterReader(image, inputChannels, readoutView, 0)),
+                end, readoutView, shown);
         } else if (synced) {
-            storeReadouts(levelsOf(sweepStats, shownFirst, shownEnd,
-                                   statsReader(image, inputChannels, readoutView)),
-                          end, readoutView, shown);
+            readouts.store(
+                TrackReadouts::levelsOf(sweepStats, shownFirst, shownEnd,
+                                        readouts.statsReader(image, inputChannels, readoutView)),
+                end, readoutView, shown);
         } else {
-            storeReadouts(measureWindow(source, inputChannels, readoutView, start + shownFirst,
-                                        start + shownEnd, sampleRate),
-                          end, readoutView, shown);
+            readouts.store(readouts.measureWindow(source, inputChannels, readoutView,
+                                                  start + shownFirst, start + shownEnd, sampleRate,
+                                                  frameSettings),
+                           end, readoutView, shown);
         }
     }
-    applyReadouts(header);
+    readouts.apply(header, frameSettings, isFrozen);
 
     encodeFrame(header, body.data, frame);
     return true;
-}
-
-bool Analyzer::Impl::updateStats(BlockStats& stats, const SweepImage& sweep, ChannelView view,
-                                 int channels, bool fresh, std::size_t block)
-{
-    const BlockStats::Reader read = statsReader(sweep, channels, view);
-    const auto length = static_cast<std::size_t>(sweep.length());
-    if (fresh) {
-        stats.reset(length, block);
-        return stats.update(0, length, read);
-    }
-    bool measured = true;
-    for (const SweepImage::Range& range : sweep.changes()) {
-        measured = stats.update(static_cast<std::size_t>(range.first),
-                                static_cast<std::size_t>(range.end), read) &&
-                   measured;
-    }
-    return measured;
-}
-
-BlockStats::Reader Analyzer::Impl::statsReader(const SampleSource& source, int channels,
-                                               ChannelView view)
-{
-    return [this, &source, channels, view](std::size_t first, std::span<float> destination) {
-        readScratch.resize(std::max(readScratch.size(), destination.size()));
-        return counted.readSamples(source, channels, view, first, destination, readScratch);
-    };
-}
-
-// The Peak, RMS and invalid count of samples [first, end) of a span, from its levels per block and
-// the samples of the blocks at the edges: what the engine measures of the Meter while it is off.
-// No value for an empty part; nothing if a read fails.
-std::optional<Readouts> Analyzer::Impl::levelsOf(BlockStats& stats, std::size_t first,
-                                                 std::size_t end, const BlockStats::Reader& read)
-{
-    Readouts readouts;
-    if (first >= end) {
-        return readouts;
-    }
-    const auto levels = stats.measure(first, end, read);
-    if (!levels) {
-        return std::nullopt;
-    }
-    readouts.invalid = levels->invalid;
-    const std::size_t finite = end - first - levels->invalid;
-    if (finite > 0) {
-        readouts.peak = levels->peak;
-        readouts.rms =
-            static_cast<float>(std::sqrt(levels->sumSquares / static_cast<double>(finite)));
-    }
-    return readouts;
-}
-
-// Whether the Meter shows: the engine then measures its true peak, DC offset, loudness and
-// correlation, which nothing else reads; else its levels alone, for the Invalid samples chip and
-// for the Meter as it is switched on (FR-7).
-bool Analyzer::Impl::metered() const
-{
-    return frameSettings.enumValue<protocol::Toggle>(SettingId::kMeter) == protocol::Toggle::kOn;
-}
-
-bool Analyzer::Impl::updateMeter(MeterBlocks& meter, const SweepImage& sweep, ChannelView view,
-                                 int channels, bool fresh, std::size_t block, double sampleRate)
-{
-    const MeterBlocks::Reader read = meterReader(sweep, channels, view, 0);
-    const auto length = static_cast<std::size_t>(sweep.length());
-    meterJoins.assign(sweep.joins().begin(), sweep.joins().end());
-    std::ranges::sort(meterJoins);
-    if (fresh) {
-        meter.reset(length, block, sampleRate, std::min(channels, 2), 0,
-                    static_cast<std::ptrdiff_t>(length));
-        return meter.update(0, length, meterJoins, read);
-    }
-    bool measured = true;
-    for (const SweepImage::Range& range : sweep.changes()) {
-        measured = meter.update(static_cast<std::size_t>(range.first),
-                                static_cast<std::size_t>(range.end), meterJoins, read) &&
-                   measured;
-    }
-    return measured;
-}
-
-MeterBlocks::Reader Analyzer::Impl::meterReader(const SampleSource& source, int channels,
-                                                ChannelView view, std::int64_t origin)
-{
-    return [this, &source, channels, view, origin](std::ptrdiff_t first, std::span<float> into,
-                                                   std::span<float> left, std::span<float> right) {
-        const std::int64_t at = origin + first;
-        if (at < 0) {
-            return false;
-        }
-        const auto from = static_cast<std::uint64_t>(at);
-        readScratch.resize(std::max({readScratch.size(), into.size(), left.size()}));
-        // Each as asked for: the readout channel alone while the levels alone are measured, Left
-        // and Right alone where only the K-weighting is.
-        return (into.empty() ||
-                counted.readSamples(source, channels, view, from, into, readScratch)) &&
-               (left.empty() || counted.readSamples(source, channels, ChannelView::kLeft, from,
-                                                    left, readScratch)) &&
-               (right.empty() || counted.readSamples(source, channels, ChannelView::kRight, from,
-                                                     right, readScratch));
-    };
-}
-
-std::optional<Readouts> Analyzer::Impl::measureWindow(const SampleSource& source, int channels,
-                                                      ChannelView view, std::uint64_t first,
-                                                      std::uint64_t end, double sampleRate)
-{
-    const std::uint64_t newest = source.endIndex();
-    if (first >= end) {
-        return Readouts{};
-    }
-    if (end > newest) {
-        return std::nullopt;
-    }
-    const auto count = static_cast<std::size_t>(end - first);
-    if (!metered()) {
-        // The Meter is off: the visible part's levels, from its own samples.
-        streamMeter.clear();
-        spotMeter.clear();
-        meterView.resize(count);
-        readScratch.resize(std::max(readScratch.size(), count));
-        if (!counted.readSamples(source, channels, view, first, meterView, readScratch)) {
-            return std::nullopt;
-        }
-        const BlockStats::Block levels = measureBlock(meterView);
-        Readouts readouts;
-        readouts.invalid = levels.invalid;
-        if (count > levels.invalid) {
-            readouts.peak = levels.peak;
-            readouts.rms = static_cast<float>(
-                std::sqrt(levels.sumSquares / static_cast<double>(count - levels.invalid)));
-        }
-        return readouts;
-    }
-    // The Meter is on: its statistics per block of this track's audio, which follow it, so that a
-    // readout measures the audio since the last one and the samples at the view's edges.
-    const std::size_t block = statsBlock(sampleRate);
-    const int measuredChannels = channels > 1 ? 2 : 1;
-    const std::uint64_t held = source.beginIndex();
-    const auto settle = static_cast<std::uint64_t>(std::llround(kMeterSettleSeconds * sampleRate));
-    const auto keep = static_cast<std::uint64_t>(std::llround(kMeterKeepSeconds * sampleRate));
-    const auto slack =
-        static_cast<std::uint64_t>(std::llround(protocol::kPacingDelayCapSeconds * sampleRate));
-    const std::uint64_t reach = newest - first;
-    if (reach > keep + slack) {
-        // A trace held from before what the blocks keep (Normal's, while no trigger comes): from
-        // statistics of its own, over it alone, the filters settled on the audio before it.
-        const std::uint64_t readable = first > held ? std::min(first - held, settle) : 0;
-        const std::uint64_t after = std::min<std::uint64_t>(newest - end, TruePeak::kAfter + 1);
-        const MeterBlocks::Reader read =
-            meterReader(source, channels, view, static_cast<std::int64_t>(first));
-        spotMeter.reset(count, block, sampleRate, measuredChannels,
-                        -static_cast<std::ptrdiff_t>(readable),
-                        static_cast<std::ptrdiff_t>(count + after));
-        if (!spotMeter.prime(static_cast<std::size_t>(readable), read) ||
-            !spotMeter.update(0, count, {}, read)) {
-            return std::nullopt;
-        }
-        return spotMeter.measure(0, count, {}, read);
-    }
-    // The oldest audio kept: what a view can show or be panned back to, and the start of a window
-    // placed a moment ago, since when the audio thread wrote on.
-    const std::uint64_t wanted = std::max(keep, reach);
-    const std::uint64_t oldest = std::max(held, newest > wanted ? newest - wanted : 0);
-    const auto readableBefore = [&](std::uint64_t origin, std::uint64_t most) {
-        return -static_cast<std::ptrdiff_t>(std::min<std::uint64_t>(origin - held, most));
-    };
-    bool followed = false;
-    if (streamMeter.fits(streamMeter.sampleCount(), block, sampleRate, measuredChannels) &&
-        streamView == view && streamChannels == channels &&
-        oldest < streamOrigin + streamMeter.sampleCount()) {
-        // Whole blocks before the oldest audio kept go; one more where the first would start
-        // before what the source holds, whose samples could not be read.
-        std::uint64_t dropped = oldest > streamOrigin ? (oldest - streamOrigin) / block : 0;
-        if (streamOrigin + (dropped * block) < held) {
-            ++dropped;
-        }
-        const std::uint64_t origin = streamOrigin + (dropped * block);
-        if (origin <= first && origin < streamOrigin + streamMeter.sampleCount()) {
-            const auto readableEnd = static_cast<std::ptrdiff_t>(newest - origin);
-            followed = streamMeter.follow(
-                static_cast<std::size_t>(dropped), static_cast<std::size_t>(newest - origin),
-                readableBefore(origin, TruePeak::kBefore), readableEnd,
-                meterReader(source, channels, view, static_cast<std::int64_t>(origin)));
-            streamOrigin = origin;
-        }
-    }
-    if (!followed) {
-        // Built afresh from the oldest audio kept, the filters settled on the audio before it.
-        const auto length = static_cast<std::size_t>(newest - oldest);
-        const std::ptrdiff_t before = readableBefore(oldest, settle);
-        const MeterBlocks::Reader read =
-            meterReader(source, channels, view, static_cast<std::int64_t>(oldest));
-        streamMeter.reset(length, block, sampleRate, measuredChannels, before,
-                          static_cast<std::ptrdiff_t>(length));
-        streamOrigin = oldest;
-        streamView = view;
-        streamChannels = channels;
-        if (!streamMeter.prime(static_cast<std::size_t>(-before), read) ||
-            !streamMeter.update(0, length, {}, read)) {
-            streamMeter.clear();
-            return std::nullopt;
-        }
-    }
-    return streamMeter.measure(
-        static_cast<std::size_t>(first - streamOrigin),
-        static_cast<std::size_t>(end - streamOrigin), {},
-        meterReader(source, channels, view, static_cast<std::int64_t>(streamOrigin)));
 }
 
 // The tracks of the multi-track view: this instance's own and the others it shows, in the host's
@@ -2034,17 +1751,17 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
                                 });
             }
             // The lane's levels per block, for summing gains; this track's, the Meter's statistics.
-            updateStats(lane.stats, lane.image, channel,
-                        imageChannels(lane.image, lane.engine->inputChannels()),
-                        !lane.stats.fits(static_cast<std::size_t>(count), block), block);
+            readouts.updateStats(lane.stats, lane.image, channel,
+                                 imageChannels(lane.image, lane.engine->inputChannels()),
+                                 !lane.stats.fits(static_cast<std::size_t>(count), block), block);
             if (&lane != &own) {
                 // Another track's lane has no Meter.
-            } else if (!metered()) {
+            } else if (!TrackReadouts::metered(frameSettings)) {
                 lane.meter.clear();
             } else {
                 const int captured = imageChannels(lane.image, lane.engine->inputChannels());
                 const int channels = std::min(captured, 2);
-                (void)updateMeter(
+                (void)readouts.updateMeter(
                     lane.meter, lane.image, channel, captured,
                     !lane.meter.fits(static_cast<std::size_t>(count), block, sampleRate, channels),
                     block, sampleRate);
@@ -2102,25 +1819,25 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
     const ReadoutView zoom{.viewStart = command.viewStart, .viewEnd = command.viewEnd};
     const int ownCaptured = imageChannels(own.image, own.engine->inputChannels());
     const auto [first, last] = meterRange(crop, static_cast<std::size_t>(count));
-    if (!readoutsDue(ownEnd, ownView, zoom)) {
+    if (!readouts.due(ownEnd, ownView, zoom, frameSettings, isFrozen)) {
         // Measured within the last 100 ms of audio, on this view.
-    } else if (!metered()) {
+    } else if (!TrackReadouts::metered(frameSettings)) {
         // The own lane's levels, read through the lanes they are kept in.
         BlockStats& stats = lanes.at(ownSerial)->stats;
         if (stats.fits(static_cast<std::size_t>(count), block)) {
-            storeReadouts(
-                levelsOf(stats, first, last, statsReader(own.image, ownCaptured, ownView)), ownEnd,
-                ownView, zoom);
+            readouts.store(
+                TrackReadouts::levelsOf(stats, first, last,
+                                        readouts.statsReader(own.image, ownCaptured, ownView)),
+                ownEnd, ownView, zoom);
         }
     } else if (MeterBlocks& meter = lanes.at(ownSerial)->meter; meter.fits(
                    static_cast<std::size_t>(count), block, sampleRate, std::min(ownCaptured, 2))) {
-        meterJoins.assign(own.image.joins().begin(), own.image.joins().end());
-        std::ranges::sort(meterJoins);
-        storeReadouts(
-            meter.measure(first, last, meterJoins, meterReader(own.image, ownCaptured, ownView, 0)),
-            ownEnd, ownView, zoom);
+        const std::span<const std::size_t> meterJoins = readouts.sortedJoins(own.image);
+        readouts.store(meter.measure(first, last, meterJoins,
+                                     readouts.meterReader(own.image, ownCaptured, ownView, 0)),
+                       ownEnd, ownView, zoom);
     }
-    applyReadouts(header);
+    readouts.apply(header, frameSettings, isFrozen);
 
     encodeFrame(header, body.data, frame);
     // A Beats sweep was shown: a later Seconds frame has no window of its own to go on, and a
@@ -2383,13 +2100,14 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
     const std::uint64_t ownEnd = engine.captureRing().endIndex();
     const ChannelView ownView = ownLaneView(frameSettings);
     const ReadoutView shown{.viewStart = window.viewStart, .viewEnd = window.viewEnd};
-    if (readoutsDue(ownEnd, ownView, shown)) {
+    if (readouts.due(ownEnd, ownView, shown, frameSettings, isFrozen)) {
         const auto [shownFirst, shownEnd] = meterRange(crop, static_cast<std::size_t>(sampleCount));
-        storeReadouts(measureWindow(ownSource, engine.inputChannels(), ownView, start + shownFirst,
-                                    start + shownEnd, sampleRate),
-                      ownEnd, ownView, shown);
+        readouts.store(readouts.measureWindow(ownSource, engine.inputChannels(), ownView,
+                                              start + shownFirst, start + shownEnd, sampleRate,
+                                              frameSettings),
+                       ownEnd, ownView, shown);
     }
-    applyReadouts(header);
+    readouts.apply(header, frameSettings, isFrozen);
 
     encodeFrame(header, body.data, frame);
     return true;
@@ -3967,14 +3685,15 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
     const std::uint64_t ownEnd = engine.captureRing().endIndex();
     const ChannelView ownView = ownLaneView(frameSettings);
     const ReadoutView shown{.viewStart = window.viewStart, .viewEnd = window.viewEnd};
-    if (readoutsDue(ownEnd, ownView, shown)) {
+    if (readouts.due(ownEnd, ownView, shown, frameSettings, isFrozen)) {
         const auto [visibleFirst, visibleEnd] =
             meterRange(crop, static_cast<std::size_t>(sampleCount));
-        storeReadouts(measureWindow(*laneSources[ownIndex].source, laneSources[ownIndex].channels,
-                                    ownView, start + visibleFirst, start + visibleEnd, sampleRate),
-                      ownEnd, ownView, shown);
+        readouts.store(readouts.measureWindow(
+                           *laneSources[ownIndex].source, laneSources[ownIndex].channels, ownView,
+                           start + visibleFirst, start + visibleEnd, sampleRate, frameSettings),
+                       ownEnd, ownView, shown);
     }
-    applyReadouts(header);
+    readouts.apply(header, frameSettings, isFrozen);
 
     encodeFrame(header, body.data, frame);
 }
