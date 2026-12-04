@@ -3,6 +3,7 @@
 #include "analyzer/CommandInbox.h"
 #include "analyzer/Crop.h"
 #include "analyzer/FrameBody.h"
+#include "analyzer/Pacing.h"
 #include "analyzer/Readouts.h"
 #include "analyzer/Reads.h"
 #include "engine/Analyzer.h"
@@ -38,7 +39,7 @@ public:
     void setShown(const std::vector<std::uint64_t>& ids);
     // The time free-running windows are paced by: monotonicNanos, or a simulated clock in tests.
     using Clock = std::function<std::uint64_t()>;
-    void setClock(Clock clock) { clockNanos = std::move(clock); }
+    void setClock(Clock clock) { pacing.setClock(std::move(clock)); }
 
     // Writes the next frame into `frame`. Returns false when there is nothing new to show.
     bool produce(std::vector<std::byte>& frame);
@@ -317,6 +318,7 @@ private:
     analysis::Reads counted;
     analysis::FrameBody body;
     analysis::TrackReadouts readouts;
+    analysis::Pacing pacing;
     HoldBuffer hold;
     SweepImage image;
     std::optional<SweepWindow> imageWindow; // The window `image` was built for.
@@ -333,11 +335,6 @@ private:
     // last frame was drawn. A frame with the same ends and the same inputs would be the same.
     std::vector<std::uint64_t> liveEnds;
     std::vector<std::uint64_t> lastLiveEnds;
-    // This track's paced edge: free-running windows and Auto's untriggered fallback end there.
-    PacedEdge pacedEdge;
-    Clock clockNanos = monotonicNanos;
-    // Where a live sweep is placed to: this track's paced edge, and its stamp to place by.
-    [[nodiscard]] std::uint64_t ownSweepEdge(protocol::BeatSpan span);
     [[nodiscard]] std::uint64_t laneSweepEdge(Lane& lane, const Lane& own);
     // The position to place a sweep's audio up to `to` by. Its audio from `from` (where it was
     // placed last) on is placed first part by part, by `placeBefore` up to each recorded change,
