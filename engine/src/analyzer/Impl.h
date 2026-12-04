@@ -3,6 +3,7 @@
 #include "analyzer/CommandInbox.h"
 #include "analyzer/Crop.h"
 #include "analyzer/FrameBody.h"
+#include "analyzer/FrameInputs.h"
 #include "analyzer/Freeze.h"
 #include "analyzer/Pacing.h"
 #include "analyzer/Readouts.h"
@@ -218,6 +219,8 @@ private:
 
     std::uint64_t selectLanes(const Settings& settings);
     // Live: places each lane's new audio into its sweep. True if any lane changed.
+    [[nodiscard]] analysis::FrameInputs inputsOf(const Settings& settings, const Commands& command,
+                                                 std::uint32_t laneSetId) const;
     [[nodiscard]] bool inputsChanged(const Settings& settings, const Commands& command,
                                      std::uint32_t laneSetId) const;
     void rememberInputs(const Settings& settings, const Commands& command, std::uint32_t laneSetId);
@@ -333,12 +336,8 @@ private:
     // shown, now and when the last frame was drawn, which are inputs too (formatsChanged).
     std::vector<std::uint64_t> liveFormats;
     std::vector<std::uint64_t> lastLiveFormats;
-    std::optional<Settings> lastSettings;
-    std::size_t lastColumns = 0;
-    double lastPan = 0.0;
-    double lastViewStart = 0.0;
-    double lastViewEnd = 1.0;
-    bool lastFrozen = false;
+    // What decided the last frame made, besides its audio; none before the first.
+    std::optional<analysis::FrameInputs> lastInputs;
     // The lane channel the lanes' rolled columns, and the sum's, were reduced from.
     protocol::ChannelView rolledLaneChannel = protocol::ChannelView::kMid;
     std::uint64_t lastEnd = 0;
@@ -356,8 +355,6 @@ private:
     // where this frame's window starts in it, the sum lane's columns as the window rolls, and
     // the compared lanes' visible samples, as recorded and as fixed, for the gains.
     bool comparing = false;
-    bool lastPreviewFix = false;
-    std::uint64_t lastRedraws = 0;
     // Where a lane's part of the window is: its source, where the part starts there, and how many
     // channels to read it with (one for audio held as the lane channel alone).
     struct LaneSource
@@ -625,7 +622,6 @@ private:
     bool matchFrozen = false; // Frozen or live: the audio the matches were searched over.
     protocol::ChannelView matchLaneChannel = protocol::ChannelView::kMid; // The channel matched.
     bool searchAtOnce = false; // Matches made due with no audio to space their searches by.
-    std::uint32_t lastLaneSet = 0;
     mutable std::mutex laneMutex;
     LaneSet published;
     TrackList publishedTracks;
