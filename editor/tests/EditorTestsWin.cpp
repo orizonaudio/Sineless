@@ -3,6 +3,7 @@
 #include "ShowTracks.h"
 #include "editor/DisplayScale.h"
 #include "editor/Editor.h"
+#include "editor/PointerHold.h"
 #include "editor/Transport.h"
 #include "editor/UiDispatcher.h"
 #include "editor/WebView.h"
@@ -24,6 +25,7 @@
 #include <gtest/gtest.h>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -857,6 +859,270 @@ TEST_F(EditorTest, LeavesNoHandlesBehindWhenClosedAfterLoading)
     EXPECT_LE(static_cast<int>(handlesAtEnd) - static_cast<int>(handlesAtStart), (kCycles - 2) / 2)
         << "handles left behind by " << kCycles - 2 << " open/close cycles";
 }
+
+// The pointer as a view's hold sees it, in physical pixels, recording what the hold does to it;
+// the real one is never touched, as the tests run in the developer's session.
+class FakePointer final : public PointerControl
+{
+public:
+    ScreenPoint position() override { return at; }
+    bool primaryButtonDown() override { return buttonDown; }
+    double now() override { return ++clock; } // Later at every call, as the view stamps moves.
+    void hide() override { calls.emplace_back("hide"); }
+    void show() override { calls.emplace_back("show"); }
+    void freeze() override { calls.emplace_back("freeze"); }
+    void unfreeze() override { calls.emplace_back("unfreeze"); }
+    void warp(ScreenPoint point) override
+    {
+        warpedTo = point;
+        calls.emplace_back("warp");
+        if (canBeMoved) {
+            at = point;
+        }
+    }
+    [[nodiscard]] auto warps() const { return std::ranges::count(calls, std::string("warp")); }
+
+    ScreenPoint at{.x = 500, .y = 400};
+    bool buttonDown = true;
+    // False for a device that reports absolute positions, such as a remote desktop's.
+    bool canBeMoved = true;
+    std::vector<std::string> calls;
+    ScreenPoint warpedTo{};
+
+private:
+    double clock = 0;
+};
+
+const std::vector<std::string> kHeld{"hide", "freeze"};
+const std::vector<std::string> kHeldAndLetGo{"hide", "freeze", "unfreeze", "show"};
+
+// The pointer hold under both kinds of host window: a per-monitor-aware one, where WebView2 sits
+// in a child window, and a DPI-unaware one, where it draws into a visual. The view measures the
+// fake pointer's travel at 1.25 physical pixels per CSS pixel, whatever the display.
+class PointerHoldTest : public EditorTest, public ::testing::WithParamInterface<bool>
+{
+protected:
+    void SetUp() override { open(1.25); }
+
+    void TearDown() override
+    {
+        if (editor && !closed) {
+            editor->removed();
+        }
+        DestroyWindow(window);
+        awareness.reset();
+    }
+
+    // Opens the editor holding the fake pointer, with `scale` physical pixels per CSS pixel (0:
+    // the scale the page draws at), and waits for the page.
+    void open(double scale)
+    {
+        awareness.emplace(GetParam() ? DPI_AWARENESS_CONTEXT_UNAWARE
+                                     : DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        window = makeWindow();
+        setPointerControlForTests(&pointer, [this] { return shift; }, scale);
+        editor = makeEditor(received);
+        const tresult attachedResult = attach(window, *editor);
+        setPointerControlForTests(nullptr, {}, 0);
+        ASSERT_EQ(attachedResult, kResultTrue);
+        view = editor->webView();
+        ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*view); }, kPageTimeout));
+        // What the page's drag field does when a value is pressed.
+        evaluate(*view, "window.travels = []; window.orizonPointerHold.onTravel = "
+                        "(travel, fine) => window.travels.push(`${travel} ${fine}`); ''");
+    }
+
+    void startHold() { evaluate(*view, "window.orizonPointerHold.start(); ''"); }
+    void endHold() { evaluate(*view, "window.orizonPointerHold.end(); ''"); }
+    std::string travels() { return evaluate(*view, "window.travels.join(', ')"); }
+
+    bool waitFor(const std::function<bool()>& condition)
+    {
+        return pumpUntil(condition, std::chrono::seconds(5));
+    }
+    // Long enough for several of the view's checks of the pointer.
+    static void letTheViewRun()
+    {
+        pumpUntil([] { return false; }, std::chrono::milliseconds(150));
+    }
+
+    // A hold ended while a WebView2 process died, with the button still down: the view's check of
+    // the button is not what ends it. The process ended is not always this view's (once in four
+    // runs under a DPI-unaware parent no failure reached the view within a minute), so one is
+    // ended every few seconds until this view's hold ends.
+    void endsWhenAProcessEnds(bool browser)
+    {
+        startHold();
+        ASSERT_TRUE(waitFor([&] { return pointer.calls == kHeld; }));
+        const auto deadline = std::chrono::steady_clock::now() + kPageTimeout;
+        bool letGo = false;
+        while (!letGo && std::chrono::steady_clock::now() < deadline) {
+            ASSERT_TRUE(terminateProcessForTests(*view, browser));
+            letGo = waitFor([&] { return pointer.calls == kHeldAndLetGo; });
+        }
+        EXPECT_TRUE(letGo);
+        EXPECT_EQ(pointer.calls, kHeldAndLetGo);
+    }
+
+    FakePointer pointer; // Outlives the editor, whose view holds it.
+    bool shift = false;
+    bool closed = false;
+    std::optional<ScopedDpiAwareness> awareness;
+    HWND window = nullptr;
+    std::vector<std::string> received;
+    IPtr<Editor> editor;
+    WebView* view = nullptr;
+};
+
+TEST_P(PointerHoldTest, HidesAndHoldsThePointerWhenThePageAsks)
+{
+    startHold();
+    ASSERT_TRUE(waitFor([&] { return travels() == "0 false"; })) << travels();
+    EXPECT_EQ(pointer.calls, kHeld);
+    endHold();
+    ASSERT_TRUE(waitFor([&] { return pointer.calls.size() == 4; }));
+    EXPECT_EQ(pointer.calls, kHeldAndLetGo) << "shown where it is: it never moved";
+}
+
+TEST_P(PointerHoldTest, FollowsThePointerAndPutsItBack)
+{
+    const ScreenPoint press = pointer.at;
+    startHold();
+    ASSERT_TRUE(waitFor([&] { return travels() == "0 false"; }));
+    pointer.at.y -= 25; // 20 CSS pixels up.
+    ASSERT_TRUE(waitFor([&] { return travels().ends_with("-20 false"); })) << travels();
+    EXPECT_EQ(pointer.warpedTo.x, press.x) << "back at the very pixel it was pressed on";
+    EXPECT_EQ(pointer.warpedTo.y, press.y);
+    EXPECT_EQ(pointer.at.y, press.y);
+    shift = true;
+    pointer.at.y -= 25;
+    ASSERT_TRUE(waitFor([&] { return travels().ends_with("-40 true"); })) << travels();
+    endHold();
+    ASSERT_TRUE(waitFor([&] { return !pointer.calls.empty() && pointer.calls.back() == "show"; }));
+    EXPECT_EQ(pointer.calls[pointer.calls.size() - 2], "unfreeze");
+
+    // The pointer is the user's again: the view neither moves it back nor reports it.
+    const auto warps = pointer.warps();
+    const std::string reported = travels();
+    pointer.at.y -= 30;
+    letTheViewRun();
+    EXPECT_EQ(pointer.warps(), warps);
+    EXPECT_EQ(travels(), reported);
+
+    // The next hold counts from its own press.
+    shift = false;
+    evaluate(*view, "window.travels = []; ''");
+    startHold();
+    ASSERT_TRUE(waitFor([&] { return travels() == "0 false"; }));
+    pointer.at.y -= 25;
+    EXPECT_TRUE(waitFor([&] { return travels().ends_with("-20 false"); })) << travels();
+}
+
+TEST_P(PointerHoldTest, CountsMotionOnceWhereThePointerCannotBeMovedBack)
+{
+    const ScreenPoint press = pointer.at;
+    pointer.canBeMoved = false;
+    startHold();
+    ASSERT_TRUE(waitFor([&] { return travels() == "0 false"; }));
+    pointer.at.y -= 25;
+    ASSERT_TRUE(waitFor([&] { return travels() == "0 false, -20 false"; })) << travels();
+    letTheViewRun();
+    EXPECT_EQ(travels(), "0 false, -20 false") << "the same motion is not counted at every check";
+    endHold();
+    ASSERT_TRUE(waitFor([&] { return !pointer.calls.empty() && pointer.calls.back() == "show"; }));
+    EXPECT_EQ(pointer.calls[pointer.calls.size() - 3], "warp") << "asked back to the press";
+    EXPECT_EQ(pointer.warpedTo.y, press.y);
+}
+
+TEST_P(PointerHoldTest, EndsWhenTheButtonIsFoundUpWithNoRelease)
+{
+    startHold();
+    ASSERT_TRUE(waitFor([&] { return pointer.calls == kHeld; }));
+    pointer.buttonDown = false;
+    ASSERT_TRUE(waitFor([&] { return pointer.calls == kHeldAndLetGo; }));
+
+    // The view let go of it: it is not moved back, and the page's late end changes nothing.
+    pointer.at.y -= 30;
+    letTheViewRun();
+    endHold();
+    letTheViewRun();
+    EXPECT_EQ(pointer.calls, kHeldAndLetGo);
+
+    pointer.buttonDown = true;
+    startHold();
+    ASSERT_TRUE(waitFor([&] { return pointer.calls.size() == 6; }));
+    EXPECT_EQ(pointer.calls[4], "hide");
+    EXPECT_EQ(pointer.calls[5], "freeze");
+}
+
+TEST_P(PointerHoldTest, HoldsNothingWhileTheButtonIsUp)
+{
+    pointer.buttonDown = false; // Released before the page's request arrived.
+    startHold();
+    pumpUntil([] { return false; }, std::chrono::milliseconds(300));
+    pointer.at.y -= 30;
+    letTheViewRun();
+    EXPECT_TRUE(pointer.calls.empty());
+    EXPECT_EQ(travels(), "");
+
+    pointer.buttonDown = true;
+    startHold();
+    ASSERT_TRUE(waitFor([&] { return travels() == "0 false"; })) << travels();
+    EXPECT_EQ(pointer.calls, kHeld);
+}
+
+TEST_P(PointerHoldTest, ShowsThePointerWhenClosedDuringAHold)
+{
+    startHold();
+    ASSERT_TRUE(waitFor([&] { return pointer.calls == kHeld; }));
+    EXPECT_EQ(editor->removed(), kResultOk);
+    closed = true;
+    EXPECT_EQ(pointer.calls, kHeldAndLetGo);
+}
+
+// A page process that dies mid-drag cannot end its hold: the view does, with the button still down.
+TEST_P(PointerHoldTest, ShowsThePointerWhenThePageProcessEndsDuringAHold)
+{
+    endsWhenAProcessEnds(false);
+}
+
+TEST_P(PointerHoldTest, ShowsThePointerWhenTheBrowserExitsDuringAHold)
+{
+    endsWhenAProcessEnds(true);
+}
+
+const auto kParentName = [](const ::testing::TestParamInfo<bool>& info) {
+    return info.param ? "DpiUnawareParent" : "PerMonitorAwareParent";
+};
+
+INSTANTIATE_TEST_SUITE_P(Parents, PointerHoldTest, ::testing::Bool(), kParentName);
+
+// The scale a hold measures travel with when the tests give none: the one the page draws at.
+// Meaningful on a display scaled above 100 %; the scale is printed.
+class MeasuredPointerScaleTest : public PointerHoldTest
+{
+protected:
+    void SetUp() override { open(0); }
+};
+
+TEST_P(MeasuredPointerScaleTest, MeasuresTravelAtTheScaleThePageDrawsAt)
+{
+    const double pageScale = std::stod(evaluate(*view, "String(devicePixelRatio)"));
+    std::cout << "the page draws at " << pageScale << " physical pixels per CSS pixel\n";
+    EXPECT_DOUBLE_EQ(pointerScaleForTests(*view), pageScale);
+
+    startHold();
+    ASSERT_TRUE(waitFor([&] { return travels() == "0 false"; }));
+    pointer.at.y -= 25;
+    // As the view reports it: in thousandths of a CSS pixel.
+    const std::string expected =
+        evaluate(*view, "String(" + std::to_string(std::llround(-25 / pageScale * 1000)) +
+                            " / 1000) + ' false'");
+    EXPECT_TRUE(waitFor([&] { return travels().ends_with(expected); }))
+        << travels() << ", expected " << expected;
+}
+
+INSTANTIATE_TEST_SUITE_P(Parents, MeasuredPointerScaleTest, ::testing::Bool(), kParentName);
 
 } // namespace
 } // namespace orizon::editor

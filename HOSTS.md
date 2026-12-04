@@ -59,10 +59,10 @@ unless a step says otherwise. Note anything unexpected in the row's notes.
 4. **Tempo and time signature.** Change the tempo while playing and use a 3/4 bar: the grid and
    beat span follow.
 5. **Editor.** Open and close the editor many times while playing, resize it to the minimum and
-   larger: nothing is cropped, and the host's CPU returns to where it was once it is closed. On
-   macOS, drag Span up from near the top of the screen for several screens' worth: the pointer
-   hides on the press, the value keeps stepping, and the pointer shows again where it was pressed;
-   a double-click on a value still opens it for typing (where a host loads the Audio Unit in an
+   larger: nothing is cropped, and the host's CPU returns to where it was once it is closed.
+   Drag Span up from near the top of the screen for several screens' worth: the pointer hides on
+   the press, the value keeps stepping, and the pointer shows again where it was pressed; a
+   double-click on a value still opens it for typing (where a host loads the Audio Unit in an
    XPC service, the pointer follows the drag instead). In Logic and GarageBand, Logic's own tools
    (knob drags, tool cursors) still behave as before after several such drags.
    On macOS the editor draws the traces itself: while resizing, the traces stay inside the

@@ -1,9 +1,11 @@
 #pragma once
 
+#include <functional>
 #include <string>
 
 namespace orizon::editor {
 
+class PointerControl;
 class WebView;
 
 // For tests: the folder WebView2 looks for its browser in, instead of the installed runtime; empty
@@ -14,5 +16,14 @@ void setBrowserFolderForTests(std::wstring folder);
 // For tests: ends the view's renderer process, or its whole browser, as a crash would. False if
 // the view has not started or the process could not be found.
 bool terminateProcessForTests(WebView& view, bool browser);
+
+// For tests: the pointer that views created from now on hold, in physical pixels, instead of the
+// real one (nullptr); what they read the Shift key from (empty: the keyboard); and the physical
+// pixels per CSS pixel they measure its travel with (0: the scale the page draws at).
+void setPointerControlForTests(PointerControl* physical, std::function<bool()> shiftDown,
+                               double scale);
+
+// For tests: the physical pixels per CSS pixel a hold in this view would measure travel with now.
+double pointerScaleForTests(WebView& view);
 
 } // namespace orizon::editor
