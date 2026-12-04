@@ -21,6 +21,13 @@ struct ViewWindow
     double end = 1.0;
 };
 
+// The coverage targets `traces` traces use, from the first: a channel each, four channels a target
+// (trace-geometry.ts, coverageTargets).
+[[nodiscard]] constexpr std::size_t coverageTargets(std::size_t traces)
+{
+    return (traces + 3) / 4;
+}
+
 // One lane's vertical placement in clip space.
 struct Lane
 {

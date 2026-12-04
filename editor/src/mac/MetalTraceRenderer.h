@@ -20,7 +20,8 @@ namespace orizon::editor {
 // layered over the screen once), the previous cycle's dimming and the playhead, the moving edges at
 // their exact positions with coverage. Shaders compiled from source when created.
 //
-// One thread at a time; it owns its coverage targets and sizes them to each target it draws into.
+// One thread at a time; it owns its coverage targets, sizes them to each target it draws into and
+// makes each when a frame's traces first need it.
 class MetalTraceRenderer
 {
 public:
@@ -31,7 +32,8 @@ public:
     enum class Result : std::uint8_t
     {
         kDrawn,
-        // Metal refused the memory for the coverage targets at this size.
+        // Metal refused the memory for a coverage target: at a new size, or when a frame has more
+        // traces than the targets made at this size hold.
         kOutOfMemory,
     };
 

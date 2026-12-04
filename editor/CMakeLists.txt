@@ -143,9 +143,11 @@ if(BUILD_TESTING)
     # display link, always run with it. The others draw at a display's pace and wait a second or
     # two for it, which validation's extra work can overrun on CI's virtual Macs: they run with it
     # off CI only (GitHub Actions sets CI), where the real drawable and its presenting are checked.
-    gtest_discover_tests(editor_tests DISCOVERY_TIMEOUT 30 TEST_FILTER "MetalTraceRendererTest.*"
+    gtest_discover_tests(editor_tests DISCOVERY_TIMEOUT 30
+                         TEST_FILTER "MetalTraceRendererTest.*:Traces/MetalTraceRendererGrowth.*"
                          PROPERTIES RUN_SERIAL TRUE ENVIRONMENT MTL_DEBUG_LAYER=1)
-    gtest_discover_tests(editor_tests DISCOVERY_TIMEOUT 30 TEST_FILTER "-MetalTraceRendererTest.*"
+    gtest_discover_tests(editor_tests DISCOVERY_TIMEOUT 30
+                         TEST_FILTER "-MetalTraceRendererTest.*:Traces/MetalTraceRendererGrowth.*"
                          PROPERTIES RUN_SERIAL TRUE ${ORIZON_LOCAL_METAL_VALIDATION})
 endif()
 
