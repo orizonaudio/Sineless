@@ -98,6 +98,7 @@ import {
   type HoverContext,
   type HoverTrace,
 } from "./view/hover.ts";
+import { laneCentre, laneHalf, laneY } from "./view/lane-pixels.ts";
 import {
   LaneSets,
   sumLaneId,
@@ -1507,12 +1508,7 @@ export class OscilloscopeApp {
           }
         });
         return node.childElementCount > 0
-          ? [
-              place(
-                node,
-                ((1 - (lane.center + lane.halfHeight)) / 2) * height + 3,
-              ),
-            ]
+          ? [place(node, laneY(lane, 1, height) + 3)]
           : [];
       }),
     );
@@ -1798,8 +1794,8 @@ export class OscilloscopeApp {
     };
     const height = this.screen.clientHeight;
     return {
-      center: ((1 - lane.center) / 2) * height,
-      halfHeight: (lane.halfHeight / 2) * height,
+      center: laneCentre(lane, height),
+      halfHeight: laneHalf(lane, height),
     };
   }
 
@@ -1895,7 +1891,7 @@ export class OscilloscopeApp {
         levels[line.dataset["key"] === "first" ? "first" : "second"] / scale;
       line.hidden = lane === undefined || Math.abs(relative) > 1;
       if (lane !== undefined) {
-        line.style.top = `${String(((1 - (lane.center + relative * lane.halfHeight)) / 2) * height)}px`;
+        line.style.top = `${String(laneY(lane, relative, height))}px`;
       }
     }
   }
@@ -2301,8 +2297,8 @@ export class OscilloscopeApp {
         }
         // In px at clientHeight scale, as the line is drawn.
         const height = this.screen.clientHeight;
-        const center = ((1 - lane.center) / 2) * height;
-        const halfHeight = (lane.halfHeight / 2) * height;
+        const center = laneCentre(lane, height);
+        const halfHeight = laneHalf(lane, height);
         const scale = fullScale(this.store.number("verticalScale"));
         const relative = Math.max(
           -1,

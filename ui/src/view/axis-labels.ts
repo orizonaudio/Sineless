@@ -14,6 +14,7 @@ import {
 } from "../../../protocol/src/limits.ts";
 import { formatDb, formatDbValue, formatSeconds } from "./format.ts";
 import type { GridDensityName } from "./grid-settings.ts";
+import { laneFraction } from "./lane-pixels.ts";
 import { toFrame, type ViewWindow } from "./zoom.ts";
 
 // Level lines (protocol/src/limits.ts: gridLevelStepDb, gridLevelsBelowTop). Closest spacing (CSS
@@ -155,8 +156,7 @@ export function amplitudeLabels(
       (lane.halfHeight * screenHeight) / 2,
       density,
     );
-    const at = (fraction: number) =>
-      (1 - (lane.center + fraction * lane.halfHeight)) / 2;
+    const at = (fraction: number) => laneFraction(lane, fraction);
     const text = (step: number) =>
       step === 0 ? formatDb(topDb) : formatDbValue(topDb - levelStepDb * step);
     for (const step of steps) {
