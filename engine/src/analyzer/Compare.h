@@ -287,6 +287,12 @@ private:
         bool stale = false;
     };
     GainJob gainJob;
+    // The stages both time bases share.
+    void beginSearch(std::size_t lane, std::size_t reach, std::size_t block, bool aligning,
+                     std::uint64_t now);
+    [[nodiscard]] bool searchStepped(double liveRate);
+    void appendPartsKey(const std::vector<SumPart>& parts, std::vector<std::int64_t>& key) const;
+    void appendTrailer(FrameHeaderValues& header);
     // Steps the search in progress; true when it ended this frame and its match is stored.
     bool continueMatchSearch(double liveRate);
     void adoptAlignment(std::uint64_t serial, const PairAnalysis& match);
