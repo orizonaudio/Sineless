@@ -56,6 +56,23 @@ describe("C++ generator", () => {
       `inline constexpr std::size_t kMatchValues = ${String(matchValues)};`,
     );
   });
+
+  // The editor decides from this table which changes of a frame the page follows at once: every
+  // field reaches it with its bytes and its mark, as frame.ts gives them.
+  test.each(frameHeader.fields)(
+    "emits the frame header's field $name with its bytes and its mark",
+    (field) => {
+      expect(header).toContain(
+        `        {"${field.name}", ${String(field.offset)}, ${String(field.size)}, ${String(field.everyFrame)}},`,
+      );
+    },
+  );
+
+  test("emits a table of exactly the frame header's fields", () => {
+    expect(header).toContain(
+      `static constexpr std::array<Field, ${String(frameHeader.fields.length)}> kFields = {{`,
+    );
+  });
 });
 
 describe("frame layout", () => {

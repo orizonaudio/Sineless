@@ -75,6 +75,13 @@ export type FieldType = "u8" | "u16" | "u32" | "f32" | "f64";
 export interface FrameField {
   readonly name: string;
   readonly type: FieldType;
+  // Set on a field that moves with every frame of a running display: a position within the
+  // picture, not the frame's structure or a readout's value. Nothing the page shows follows such
+  // a field but its readouts and hover, on their own schedule. Where an editor draws the traces
+  // itself and hands the page a copy of a frame only as the page needs one (AD-30), a change in
+  // these fields alone is no reason to hand it one at once; a change in any other field is. A
+  // field not marked is therefore followed at once, which is the safe default for a new one.
+  readonly everyFrame?: true;
 }
 
 export const frameHeaderFields = [
@@ -87,8 +94,8 @@ export const frameHeaderFields = [
   { name: "viewEnd", type: "f64" },
   { name: "cycleStart", type: "f64" },
   { name: "cycleSeconds", type: "f64" },
-  { name: "cursor", type: "f64" },
-  { name: "startFraction", type: "f32" },
+  { name: "cursor", type: "f64", everyFrame: true },
+  { name: "startFraction", type: "f32", everyFrame: true },
   { name: "peak", type: "f32" },
   { name: "rms", type: "f32" },
   { name: "spanQuarterNotes", type: "f32" },
@@ -150,6 +157,8 @@ export interface FieldLayout {
   readonly name: string;
   readonly type: FieldType;
   readonly offset: number;
+  readonly size: number; // Bytes.
+  readonly everyFrame: boolean;
 }
 
 // Offsets follow the field order. Every field must be naturally aligned.
@@ -165,7 +174,13 @@ export function layoutFields(fields: readonly FrameField[]): {
         `Frame field '${field.name}' is not aligned to ${String(size)} bytes`,
       );
     }
-    const layout = { name: field.name, type: field.type, offset };
+    const layout = {
+      name: field.name,
+      type: field.type,
+      offset,
+      size,
+      everyFrame: field.everyFrame === true,
+    };
     offset += size;
     return layout;
   });
