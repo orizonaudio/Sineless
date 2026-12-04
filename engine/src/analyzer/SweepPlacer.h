@@ -14,6 +14,16 @@
 
 namespace orizon::engine::analysis {
 
+// Frozen, positions [first, last) of `image` cropped for a shorter span: when the image is still
+// filling in (rebuilt for a span longer than the hold, or begun partway through a cycle), that
+// span rebuilt from the audio `held` up to `heldEnd`, which may cover more of it, is shown there
+// instead, beside the image, which stays as it is for when the crop ends; otherwise nothing is.
+// True if what is shown changed.
+bool showHeldPart(SweepImage& image, const SampleSource& held, const MusicalStamp& clock,
+                  std::uint64_t heldEnd, double sampleRate, protocol::BeatSpan span,
+                  int inputChannels, protocol::ChannelView view, std::uint64_t first,
+                  std::uint64_t last);
+
 // Places a sweep's new audio by the position it was played at. Positions come from the timeline's
 // records, made where the audio thread saw them, so audio placed a delay behind the newest is
 // placed by the position it was played at, whatever this sweep was doing when it arrived (frozen,
