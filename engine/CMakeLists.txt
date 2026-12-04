@@ -31,6 +31,8 @@ add_library(engine STATIC
     src/Version.cpp
 )
 target_include_directories(engine PUBLIC include ${CMAKE_CURRENT_BINARY_DIR}/include)
+# The analyzer's components (src/analyzer) are private to the engine.
+target_include_directories(engine PRIVATE src)
 target_link_libraries(engine PUBLIC protocol nlohmann_json::nlohmann_json PRIVATE orizon_warnings)
 # The engine's loops run per sample, and the development build is the one tried in hosts: it is
 # optimised even in Debug builds (debug information stays). MSVC's Debug run-time checks cannot be
