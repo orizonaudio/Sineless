@@ -150,11 +150,19 @@ void SweepImage::clearPart()
     partSamples.clear();
 }
 
-// Ranges pile up only while no frame is taken; past a few, the whole screen counts as changed.
+// Between two frames the analysis places audio at every step that finds some, and a long run is
+// placed chunk by chunk: a range that starts within the last one, or where it ends, extends it, so
+// a run of placements is one range (two when it passes the right edge), however many they were.
+// Ranges that lie apart (the transport jumping) pile up only while no frame is taken; past a few,
+// the whole screen counts as changed.
 void SweepImage::markChanged(std::uint64_t first, std::uint64_t end)
 {
     constexpr std::size_t kMaxRanges = 8;
     if (first >= end) {
+        return;
+    }
+    if (!changed.empty() && first >= changed.back().first && first <= changed.back().end) {
+        changed.back().end = std::max(changed.back().end, end);
         return;
     }
     if (changed.size() >= kMaxRanges) {

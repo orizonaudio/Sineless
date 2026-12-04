@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <gtest/gtest.h>
+#include <utility>
 #include <vector>
 
 namespace orizon::engine {
@@ -324,6 +325,102 @@ TEST_F(SweepImageTest, RefusesReadsBeyondTheScreen)
     std::vector<float> samples(4);
     EXPECT_FALSE(image.read(0, 8, samples));
     EXPECT_FALSE(image.read(2, 0, samples));
+}
+
+// The positions an image reports changed, in order, as [first, end) pairs.
+std::vector<std::pair<std::uint64_t, std::uint64_t>> changesOf(const SweepImage& image)
+{
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+    for (const SweepImage::Range& range : image.changes()) {
+        ranges.emplace_back(range.first, range.end);
+    }
+    return ranges;
+}
+
+// Between two frames the analysis places audio at every step that finds some: the frame then
+// reduces what changed. Placements that follow each other change one run of positions, however
+// many they were, so the frame's cost follows the audio that arrived, not the number of steps.
+TEST_F(SweepImageTest, ReportsPlacementsThatFollowEachOtherAsOneRange)
+{
+    writeUpTo(1000);
+    ASSERT_TRUE(image.update(ring, {.start = 500, .sampleCount = 500}, false));
+    image.clearChanges();
+    // Twelve steps of three samples each, with no frame in between: positions 0 to 36. The
+    // cycle goes on from sample 1000, so the window's rotation falls as its start moves on.
+    for (std::uint64_t step = 1; step <= 12; ++step) {
+        writeUpTo(1000 + 3 * step);
+        ASSERT_TRUE(image.update(ring,
+                                 {.start = static_cast<std::int64_t>(500 + 3 * step),
+                                  .sampleCount = 500,
+                                  .rotation = 500 - 3 * step},
+                                 false));
+    }
+    EXPECT_EQ(changesOf(image), (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{0, 36}}))
+        << "the positions of the new samples alone, as one run";
+}
+
+// A run that passes the right edge goes on at the left one: two ranges, and the placements after
+// it extend the second.
+TEST_F(SweepImageTest, ReportsARunAcrossTheRightEdgeAsTwoRanges)
+{
+    writeUpTo(1000);
+    ASSERT_TRUE(image.update(ring, {.start = 500, .sampleCount = 500, .rotation = 10}, false));
+    image.clearChanges();
+    // The cycle starts at sample 510, so sample 1000 shows at position 490: ten positions to the
+    // right edge, then on from the left.
+    for (std::uint64_t step = 1; step <= 6; ++step) {
+        writeUpTo(1000 + 4 * step);
+        ASSERT_TRUE(image.update(ring,
+                                 {.start = static_cast<std::int64_t>(500 + 4 * step),
+                                  .sampleCount = 500,
+                                  .rotation = (510 - 4 * step) % 500},
+                                 false));
+    }
+    EXPECT_EQ(changesOf(image),
+              (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{490, 500}, {0, 14}}));
+}
+
+// A range inside one already reported adds nothing, and never shrinks it.
+TEST_F(SweepImageTest, KeepsARangeWholeWhenAChangeFallsInsideIt)
+{
+    writeUpTo(100);
+    ASSERT_TRUE(image.update(ring, {.start = 90, .sampleCount = 10}, false));
+    image.clearChanges();
+    SweepImage part;
+    ASSERT_TRUE(part.update(ring, {.start = 50, .sampleCount = 4}, false));
+    SweepImage smaller;
+    ASSERT_TRUE(smaller.update(ring, {.start = 60, .sampleCount = 2}, false));
+    image.showPart(part, 3);
+    image.showPart(smaller, 4); // Clears the first part (3 to 7), then shows over 4 to 6.
+    EXPECT_EQ(changesOf(image), (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{3, 7}}));
+}
+
+// Runs that lie apart (the transport jumping between two frames) stay apart, and past a few the
+// whole screen counts as changed, as before.
+TEST_F(SweepImageTest, KeepsRunsApartAndGivesUpPastAFew)
+{
+    writeUpTo(1000);
+    ASSERT_TRUE(image.update(ring, {.start = 500, .sampleCount = 500}, false));
+    image.clearChanges();
+    // Each step places two samples after a jump of the clock: at positions 0, 40, 80 and so on.
+    const auto jumpAndPlace = [&](std::uint64_t step) {
+        writeUpTo(1000 + 2 * step);
+        const auto start = static_cast<std::int64_t>(500 + 2 * step);
+        // The cycle now starts where sample 1000 + 2 * (step - 1) shows at position
+        // 40 * (step - 1).
+        const std::uint64_t rotation = (538 - 40 * step) % 500;
+        ASSERT_TRUE(
+            image.update(ring, {.start = start, .sampleCount = 500, .rotation = rotation}, false));
+    };
+    for (std::uint64_t step = 1; step <= 3; ++step) {
+        jumpAndPlace(step);
+    }
+    EXPECT_EQ(changesOf(image),
+              (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{0, 2}, {40, 42}, {80, 82}}));
+    for (std::uint64_t step = 4; step <= 9; ++step) {
+        jumpAndPlace(step);
+    }
+    EXPECT_EQ(changesOf(image), (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{0, 500}}));
 }
 
 } // namespace
