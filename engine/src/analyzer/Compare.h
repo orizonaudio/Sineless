@@ -79,6 +79,33 @@ struct SumPart
     bool aligned = false;
 };
 
+// What makes every match due again when it changes: the lanes compared, whether the audio is
+// held or live, the lane channel and the kind of search (to align, or for a fix).
+struct SearchView
+{
+    std::uint32_t laneSet = 0;
+    bool frozen = false;
+    protocol::ChannelView channel = protocol::ChannelView::kMid;
+    bool aligning = false;
+
+    bool operator==(const SearchView&) const = default;
+};
+
+// The part of the audio shown that the sum's matches and the gains describe: positions
+// [first, end) of a sweep or window of `length`, and the view as the page asked for it (a zoomed
+// live free-running window draws only its visible part, so a pan of the same width changes no
+// position: the view itself says where it is).
+struct ShownPart
+{
+    std::size_t first = 0;
+    std::size_t end = 0;
+    std::size_t length = 0;
+    double viewStart = 0.0;
+    double viewEnd = 1.0;
+
+    bool operator==(const ShownPart&) const = default;
+};
+
 // The Beats frame being produced, as the lanes' builder and Compare share it: the playhead as a
 // screen position, where compared tracks and this track changed in the frame, the frame's number
 // (what the kept sums follow), and the recomputations under way that share the frame's
@@ -151,8 +178,8 @@ public:
     // What lane `lane`'s own columns are drawn from in the frame being produced: its audio as
     // recorded, or, compared in the difference with Align on, as its alignment has it.
     [[nodiscard]] SumPart laneFeed(std::size_t lane) const;
-    // A feed as a key (Lane::reducedFeed): empty for audio as recorded.
-    static void feedKey(const SumPart& feed, std::vector<std::int64_t>& key);
+    // A feed as a key (Lane::reducedFeed): none for audio as recorded.
+    [[nodiscard]] static std::optional<FeedKey> feedKey(const SumPart& feed);
     // What a change of `parts`' audio reaches (Reach).
     static Reach reachOf(const std::vector<SumPart>& parts);
     // Fills lane `lane`'s Lined for this frame: where its sweep or this track's changed, widened
@@ -199,10 +226,9 @@ private:
     // of them again over the next frames, as one of `shares` recomputations under way (see
     // kSumRefreshSamples); all at once for a new length. True if levels were measured again beyond
     // this frame's changes.
-    bool updateSumStats(BlockStats& stats, SumRefresh& refresh,
-                        const std::vector<std::int64_t>& key, Kept& kept,
-                        const std::vector<SumPart>& parts, Reach reach, std::size_t length,
-                        std::size_t block, std::size_t shares);
+    template <typename Key>
+    bool updateSumStats(KeptLevels<Key>& levels, const std::vector<SumPart>& parts, Reach reach,
+                        std::size_t length, std::size_t block, std::size_t shares);
     // The energies a summing gain over screen positions `ranges` needs: into `tracks`, each of
     // `parts` (shifted as it is), and into `sums` their sum, whose levels per block `sumStats`
     // keeps; per block inside each range and per piece of a block at its edges, so that the gain
@@ -212,10 +238,8 @@ private:
                          std::vector<std::vector<double>>& tracks,
                          std::vector<std::span<const double>>& spans, std::vector<double>& sums);
     // The compared track whose match to search this frame, as a lane index, if any.
-    std::optional<std::size_t> matchToSearch(std::uint32_t laneSet, std::size_t first,
-                                             std::size_t end, std::size_t length, std::uint64_t now,
-                                             std::uint64_t shownFrom, double viewStart,
-                                             double viewEnd);
+    std::optional<std::size_t> matchToSearch(std::uint32_t laneSet, const ShownPart& shown,
+                                             std::uint64_t now, std::uint64_t shownFrom);
 
     Engine& engine;
     Lanes& lanes;
@@ -248,7 +272,6 @@ private:
     // capture end when it started, which its match is dated by.
     PairSearch matchSearch;
     bool searchAligning = false; // The kind of the search in progress.
-    bool matchAligning = false;  // The kind the matches on show were made due for.
     std::optional<std::uint64_t> searchingSerial;
     std::uint64_t searchStartedAt = 0;
     // Trigger or Free, Compare: the summing gains being measured over frames (kGainReadWork), of
@@ -291,7 +314,7 @@ private:
     void beginSearch(std::size_t lane, std::size_t reach, std::size_t block, bool aligning,
                      std::uint64_t now);
     [[nodiscard]] bool searchStepped(double liveRate);
-    void appendPartsKey(const std::vector<SumPart>& parts, std::vector<std::int64_t>& key) const;
+    void appendPartsKey(const std::vector<SumPart>& parts, std::vector<PartKey>& key) const;
     void appendTrailer(FrameHeaderValues& header);
     // Steps the search in progress; true when it ended this frame and its match is stored.
     bool continueMatchSearch(double liveRate);
@@ -351,7 +374,7 @@ private:
     // Samples either side of a position that an aligned part's filter reads.
     static constexpr std::size_t kAlignReach = kReconstructionReach;
     Reconstruction alignFilter{kAlignReach};
-    std::vector<std::int64_t> feedScratch;
+
     // Tempo-synced: empties `into`, read from `position` of a sweep of `length`, where the
     // aligned `part` has no audio of the moments shown there: where it would read past the
     // sweep's edges, or across the playhead, beyond which the sweep holds the previous pass.
@@ -385,31 +408,28 @@ private:
     std::vector<SumPart> fixedParts; // ...and shifted and flipped as matched.
     // The difference: this track, and the other compared tracks negated.
     std::vector<SumPart> differenceParts;
-    std::vector<std::int64_t> sumKey;
-    Kept sumKept;
+    // The sum lane's columns in Beats: the parts this frame draws, and what the columns kept
+    // were drawn from. In Trigger and Free: the rolled columns' key this frame, and the one kept.
+    // A Compare frame of one time base leaves nothing kept for the other: its next frame draws
+    // every column again (appendComparison, renderCompare).
+    std::vector<PartKey> sumKey;
+    Kept<std::vector<PartKey>> sumKept;
+    RollKey rollKey;
+    RollKey rolledSumKey;
+    bool sumRolled = false; // Whether the rolled columns kept are rolledSumKey's.
     // Tempo-synced: the sum lane's span, visible part and columns, and its pending recomputation.
-    std::vector<std::int64_t> sumGeometry;
-    std::vector<std::int64_t> lastSumGeometry;
+    std::optional<SumGeometry> lastSumGeometry;
     SumRefresh sumRefresh;
     std::vector<float> sumScratch;
     // A compared lane's or a sum part's neighbours past a window's ends, and their read.
     std::vector<float> marginSamples;
     std::vector<float> marginScratch;
     // The sums' levels per block, and the parts they were measured for.
-    BlockStats rawSumStats;
-    BlockStats fixedSumStats;
-    std::vector<std::int64_t> rawSumKey;
-    Kept rawSumKept;
-    std::vector<std::int64_t> fixedSumKey;
-    Kept fixedSumKept;
-    SumRefresh rawSumRefresh;
-    SumRefresh fixedSumRefresh;
+    KeptLevels<SumKey> rawSum;
+    KeptLevels<SumKey> fixedSum;
     // The difference's levels per block, kept only while it is the lane on show (as the sums'
     // are only while the sum is), for its null depth.
-    BlockStats differenceStats;
-    std::vector<std::int64_t> differenceKey;
-    Kept differenceKept;
-    SumRefresh differenceRefresh;
+    KeptLevels<SumKey> differenceSum;
     // The match search's copies of the visible part, and the gains' energies.
     std::vector<float> matchOwn;
     std::vector<float> matchTrack;
@@ -423,17 +443,13 @@ private:
     std::vector<double> sumEnergies;
     std::vector<double> fixedSumEnergies;
     ComparisonCache comparisonCache;
-    std::uint32_t matchLaneSet = 0;
-    std::size_t matchFirst = 0;
-    std::size_t matchEnd = 0;
-    std::size_t matchCount = 0;
+    // What the matches on show were made due for: the lanes, the freeze, the channel and the kind
+    // of search; and the part of the audio shown.
+    SearchView matchedSearch;
+    ShownPart matchedPart;
     std::uint64_t matchShownFrom =
-        0;                       // Frozen in Trigger or Free: where the window starts, as panned.
-    double matchViewStart = 0.0; // The view zoomed or panned, as the page asked.
-    double matchViewEnd = 1.0;
-    bool panning = false;     // Frozen and panned this frame: its searches and gains wait a frame.
-    bool matchFrozen = false; // Frozen or live: the audio the matches were searched over.
-    protocol::ChannelView matchLaneChannel = protocol::ChannelView::kMid; // The channel matched.
+        0;                     // Frozen in Trigger or Free: where the window starts, as panned.
+    bool panning = false;      // Frozen and panned this frame: its searches and gains wait a frame.
     bool searchAtOnce = false; // Matches made due with no audio to space their searches by.
     std::vector<std::size_t> sumSeamList;
     std::vector<float> laneScratch;

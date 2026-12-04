@@ -52,9 +52,8 @@ private:
     Compare& compare;
     // The lane channel the lanes' rolled columns, and the sum's, were reduced from.
     protocol::ChannelView rolledLaneChannel = protocol::ChannelView::kMid;
-    // One part read alone, a feed as a key, and where a lane is drawn again.
+    // One part read alone, and where a lane is drawn again.
     std::vector<SumPart> onePart;
-    std::vector<std::int64_t> feedScratch;
     std::vector<SweepImage::Range> feedChanges;
     // Reading a lane's image of two channels as its lane channel, which may be Mid or Side.
     std::vector<float> laneScratch;
