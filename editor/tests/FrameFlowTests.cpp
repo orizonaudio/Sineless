@@ -459,7 +459,7 @@ TEST_F(FrameFlowTest, KeepsTheDisplaysRequestWhenThereIsNothingNew)
 // open, as a refresh that asks again does not make the frame any quicker.
 TEST_F(FrameFlowTest, ReportsHowLongEachDisplayFrameTookFromItsRequest)
 {
-    std::uint64_t now = 1000;
+    now = 1000;
     std::vector<std::uint64_t> reported;
     flow.measureDisplayFrames([&](std::uint64_t nanos) { reported.push_back(nanos); },
                               [&] { return now; });
@@ -479,7 +479,7 @@ TEST_F(FrameFlowTest, ReportsHowLongEachDisplayFrameTookFromItsRequest)
 // not make the next frames asked for seconds early. The next request is measured again.
 TEST_F(FrameFlowTest, ReportsNothingForAFrameThatWaitedForSomethingNew)
 {
-    std::uint64_t now = 1000;
+    now = 1000;
     std::vector<std::uint64_t> reported;
     flow.measureDisplayFrames([&](std::uint64_t nanos) { reported.push_back(nanos); },
                               [&] { return now; });
