@@ -1187,7 +1187,7 @@ through unchanged, and the editor says what happened in place of the traces.
 | --- | --- | --- |
 | The editor finds no engine (AD-10) | "Display unavailable" | Editor, `app.ts` |
 | The page and the plugin come from different releases | "Version mismatch", and the session stays stopped | Session |
-| No WebGL2, the shaders fail to build, or the graphics memory for the traces cannot be allocated (at start or when the window grows) | "Graphics unavailable" | `app.ts` |
+| No WebGL2, the shaders fail to build, or the graphics memory for the traces cannot be allocated (at start, when the window grows or when more traces are shown) | "Graphics unavailable" | `app.ts` |
 | The graphics context is lost (GPU reset, driver update) | "Graphics unavailable" until the context is back, then the last frame is drawn again; it stays if the restored context cannot draw | `app.ts` |
 | Native drawing stops (macOS 14+, AD-30): a removed GPU, revoked access, command buffers failing for half a second, refused graphics memory | "Graphics unavailable": close and reopen the editor; the last picture stays under the message, and the page's readouts stay live from frames it fetches again | `TraceLayerMac.mm`, `EditorCore`, `app.ts` |
 | An engine error and a graphics failure together | The engine error, which says what to do; the graphics message never replaces it | `app.ts` |

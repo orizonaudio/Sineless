@@ -1,7 +1,7 @@
 // The trace's shape as drawn by the GPU: smooth and anti-aliased at every slope and spacing,
 // blended once, with gaps only where values are missing, and each point where hover and snap
 // read it. Pixels are read back from a canvas of the test's own (trace-pixels.ts).
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
   ChannelView,
@@ -23,11 +23,15 @@ import {
 import {
   columnPosition,
   coverageAttachments,
+  coverageTargets,
   traceLanes,
   pointPosition,
   type Lane,
 } from "../../src/render/trace-geometry.ts";
-import type { Rgba } from "../../src/render/trace-renderer.ts";
+import {
+  TraceMemoryError,
+  type Rgba,
+} from "../../src/render/trace-renderer.ts";
 import type { ViewWindow } from "../../src/view/zoom.ts";
 import {
   columnCoverage,
@@ -37,9 +41,11 @@ import {
   frameOf,
   releaseFreshSurfaces,
   screenColor,
+  sharedSurface,
   traceFrame,
   type DrawOptions,
   type Drawing,
+  type Surface,
 } from "./trace-pixels.ts";
 
 const width = 400;
@@ -1616,6 +1622,163 @@ describe("the coverage targets follow the canvas size", () => {
     });
     const drawing = drawOn(surface, empty);
     expect(drawing.alpha(150, 75)).toBeGreaterThan(0.5);
+  });
+});
+
+// A window holds the coverage targets its traces have needed, not all four: Single's views and up
+// to four lanes fit the first, and another is made only when a frame has more traces than the
+// targets made so far hold.
+describe("the coverage targets are made as the traces need them", () => {
+  const size = { width: 120, height: 60 };
+  const count = 30;
+  // Each trace a ramp across the screen at a height of its own, so every target a frame uses
+  // holds some of its picture.
+  const ramp = (trace: number) =>
+    Array.from({ length: count }, (_, point) => {
+      const value = -0.9 + (1.6 * point) / (count - 1) + trace * 0.012;
+      return [value, value];
+    }).flat();
+  const lanesFrame = (lanes: number) =>
+    frameOf({
+      mode: FrameMode.minMax,
+      pointCount: count,
+      viewStart: 0,
+      viewEnd: 1,
+      lanes: Array.from({ length: lanes }, (_, lane) => ramp(lane)),
+    });
+  // Single with every view shown.
+  const viewsFrame = frameOf({
+    mode: FrameMode.minMax,
+    pointCount: count,
+    viewStart: 0,
+    viewEnd: 1,
+    views: new Map(
+      Object.values(ChannelView).map((view, index) => [view, ramp(index)]),
+    ),
+  });
+  const laneColors = Array.from({ length: maxLanes }, (_, lane) =>
+    laneColor(lane),
+  );
+  // The lane counts either side of each step in the targets needed: the first and the last trace
+  // of each target.
+  const counts = Array.from(
+    { length: maxLanes },
+    (_, index) => index + 1,
+  ).filter(
+    (lanes) =>
+      lanes === 1 ||
+      lanes === maxLanes ||
+      coverageTargets(lanes) !== coverageTargets(lanes - 1) ||
+      coverageTargets(lanes) !== coverageTargets(lanes + 1),
+  );
+  interface First {
+    readonly name: string;
+    readonly frame: Frame;
+    readonly traces: number;
+  }
+  const firsts: First[] = [
+    {
+      name: "Single's views",
+      frame: viewsFrame,
+      traces: Object.values(ChannelView).length,
+    },
+    ...counts.map((lanes) => ({
+      name: `${String(lanes)} lanes`,
+      frame: lanesFrame(lanes),
+      traces: lanes,
+    })),
+  ];
+  const pairs = counts.flatMap((then) =>
+    firsts.map((first) => ({ first, then, name: first.name })),
+  );
+
+  // The graphics refusing the memory for a coverage target from now on, until restored: by the
+  // test, or after one that failed while refusing.
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  const refuseMemory = () =>
+    vi
+      .spyOn(WebGL2RenderingContext.prototype, "checkFramebufferStatus")
+      .mockReturnValue(
+        WebGL2RenderingContext.FRAMEBUFFER_INCOMPLETE_ATTACHMENT,
+      );
+  // The first pixel that differs, if any.
+  function difference(
+    drawing: Drawing,
+    reference: Drawing,
+  ): string | undefined {
+    for (let y = 0; y < drawing.height; y++) {
+      for (let x = 0; x < drawing.width; x++) {
+        const [here, there] = [drawing.pixel(x, y), reference.pixel(x, y)];
+        if (here.some((channel, index) => channel !== there[index])) {
+          return `${String(x)}, ${String(y)}: ${here.join()} for ${there.join()}`;
+        }
+      }
+    }
+    return undefined;
+  }
+  // One renderer for every case, of a size no other test draws at. Before each sequence its
+  // window is resized and back with one lane drawn in between, which leaves it the first target
+  // alone, as a window just opened has.
+  const other = { width: size.width + 10, height: size.height + 10 };
+  function reopened(): Surface {
+    const kept = sharedSurface(size.width, size.height);
+    Object.assign(kept.canvas, other);
+    drawOn(kept, lanesFrame(1), { laneColors });
+    Object.assign(kept.canvas, size);
+    return kept;
+  }
+  // What the renderer draws of a frame as the first it shows at its size.
+  const pictures = new Map<number, Drawing>();
+  function shownFirst(lanes: number): Drawing {
+    let picture = pictures.get(lanes);
+    if (picture === undefined) {
+      picture = drawOn(reopened(), lanesFrame(lanes), { laneColors });
+      pictures.set(lanes, picture);
+    }
+    return picture;
+  }
+
+  test.each(pairs)(
+    "after $name, $then lanes ask for memory only for targets not yet made, and draw as when shown first",
+    ({ first, then }) => {
+      const expected = shownFirst(then);
+      const kept = reopened();
+      const next = lanesFrame(then);
+      drawOn(kept, first.frame, { laneColors });
+      const refused = refuseMemory();
+      const drawNext = () => drawOn(kept, next, { laneColors });
+      if (coverageTargets(then) > coverageTargets(first.traces)) {
+        expect(drawNext).toThrow(TraceMemoryError);
+      } else {
+        expect(drawNext).not.toThrow();
+      }
+      refused.mockRestore();
+      const drawing = drawNext();
+      expect(drawing.error).toBe(0);
+      expect(difference(drawing, expected)).toBeUndefined();
+    },
+  );
+
+  // A window resized keeps only the targets the frame it then shows needs.
+  test("after every lane at one size and one lane at another, every lane asks for memory again, and draws as on a new renderer", () => {
+    const kept = freshSurface(size.width, size.height);
+    const every = lanesFrame(maxLanes);
+    drawOn(kept, every, { laneColors });
+    Object.assign(kept.canvas, other);
+    drawOn(kept, lanesFrame(1), { laneColors });
+    const refused = refuseMemory();
+    expect(() => drawOn(kept, every, { laneColors })).toThrow(TraceMemoryError);
+    refused.mockRestore();
+    const drawing = drawOn(kept, every, { laneColors });
+    expect(drawing.error).toBe(0);
+    expect(
+      difference(
+        drawing,
+        drawOn(freshSurface(other.width, other.height), every, { laneColors }),
+      ),
+    ).toBeUndefined();
   });
 });
 
