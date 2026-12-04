@@ -21,17 +21,25 @@ REAPER must be licensed: with an evaluation copy, its reminder stops the run unt
 1. Build the bundle: `scripts\package.ps1` (lands in `build\release\Sineless.vst3`).
 2. Give REAPER a configuration folder of its own, so that yours is not touched: start it once with
    `reaper.exe -newinst -cfgfile C:\dev\Sineless\build\reaper-test\reaper.ini`, accept the audio
-   device it proposes, then quit. The folder becomes REAPER's resource folder too.
-3. In that `reaper.ini`, under `[reaper]`, add
-   `vstpath_winarm64=C:\dev\Sineless\build\release` (the plugin path of REAPER's ARM64EC build),
-   and under `[audioconfig]` set the device's rate to 48000 (`waveout_srate=48000` for WaveOut).
+   device it proposes, then quit. The folder becomes REAPER's resource folder too; its first start
+   takes most of a minute.
+3. In that `reaper.ini`, under `[reaper]`, add the plugin path:
+   `vstpath64=C:\dev\Sineless\build\release` for REAPER's x64 build, `vstpath_winarm64=…` for its
+   ARM64EC build. Under `[audioconfig]` set the device's rate to 48000 (`waveout_srate=48000` for
+   WaveOut, `wasapi_srate=48000` for WASAPI).
 4. Run `scripts\windows\Test-Reaper.ps1`. Results land in `build\reaper-results\<mode>\`.
-5. For the display scales, build `editor_tests` (`windows-arm64`, and `windows-x64` once), set the
-   scale (in a Parallels VM, its display setting overrides Windows': change it there), and run
-   `scripts\windows\Test-Scale.ps1` once per scale. Results land in `build\scale-results\<scale>\`.
+   REAPER also scans the system's VST3 folder, and loads a Sineless installed there
+   (`C:\Program Files\Common Files\VST3`) rather than the build: `measure.txt` names the module it
+   loaded. Move the installed copy away to test the build.
+5. For the display scales, build `editor_tests`, set the scale (Settings > System > Display >
+   Scale), and run `scripts\windows\Test-Scale.ps1` once per scale. Results land in
+   `build\scale-results\<scale>\`.
 
 The session must have the screen to itself: screenshots are of the screen, so keep other windows
 out of the way while it runs.
+
+Run from another machine over SSH, the scripts need the signed-in desktop: an SSH session has
+none. Start them from a scheduled task that runs in the signed-in user's session.
 
 ## Notes
 
@@ -40,8 +48,13 @@ out of the way while it runs.
 - Sineless's settings are not host parameters. The script gives each instance its own state by
   editing the JSON in its chunk (`vst_chunk`), with edits of the same length so that the sizes in
   the headers stay right.
-- REAPER keeps "Run as" per plugin file in `reaper-vstbridge64armwin.ini`:
-  `[vst_dll_options]` / `Sineless.vst3=2 -1` is "Dedicated process".
+- REAPER keeps "Run as" per plugin file in a file named for its own build,
+  `reaper-vstbridge64.ini` for x64 and `reaper-vstbridge64armwin.ini` for ARM64EC:
+  `[vst_dll_options]` / `Sineless.vst3=2 -1` is "Dedicated process". `Run-Reaper.ps1` writes the
+  ARM64EC name and looks for REAPER in `C:\Program Files\REAPER (arm64)`: for the x64 build, pass
+  `-Reaper` and write `reaper-vstbridge64.ini` yourself.
+- In a dedicated process REAPER gives the editor a DPI-unaware window (dpi 96 on a display at
+  125 %); in its own process, a DPI-aware one.
 - REAPER applies a plugin's minimum size only while its window is dragged; a programmatic resize
   skips it. `Resize-Window.ps1` therefore drags, and moves the window clear of the taskbar first.
 - An unaware window's pixels are stretched by the system scale: its reported DPI is 96 whatever
