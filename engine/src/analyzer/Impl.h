@@ -3,6 +3,7 @@
 #include "analyzer/CommandInbox.h"
 #include "analyzer/Crop.h"
 #include "analyzer/FrameBody.h"
+#include "analyzer/Freeze.h"
 #include "analyzer/Pacing.h"
 #include "analyzer/Readouts.h"
 #include "analyzer/Reads.h"
@@ -302,14 +303,6 @@ private:
                          const std::vector<SumPart>& parts, const BlockStats& sumStats,
                          std::vector<std::vector<double>>& tracks,
                          std::vector<std::span<const double>>& spans, std::vector<double>& sums);
-    // Auto-freeze: a transport stop freezes the display, and playing again ends that freeze.
-    void followTransport(const Settings& settings, Commands& command);
-    // Ends a freeze Auto-freeze made, as playing again does.
-    void unfreezeAfterStop(Commands& command);
-    // Waiting to resume (resumeAt): moves the paced edge on and unfreezes once it gets there.
-    void resume(const Settings& settings, Commands& command);
-    bool freeze(double sampleRate, std::uint64_t minimumSamples = 0,
-                std::optional<std::uint64_t> holdEnd = std::nullopt);
     bool render(const SampleSource& source, const Settings& settings, double sampleRate,
                 const Window& window, std::uint64_t sampleCount, std::size_t columns,
                 std::vector<std::byte>& frame);
@@ -321,13 +314,11 @@ private:
     analysis::TrackReadouts readouts;
     analysis::Pacing pacing;
     analysis::SweepPlacer placer;
-    HoldBuffer hold;
+    analysis::Freeze freeze;
     SweepImage image;
     std::optional<SweepWindow> imageWindow; // The window `image` was built for.
     TriggerState trigger;
 
-    // Worker-only state.
-    bool isFrozen = false;
     // A Beats frame saying the host has not reported a tempo was the last sent: whether it was
     // frozen.
     std::optional<bool> sentNoTempo;
@@ -348,20 +339,6 @@ private:
     double lastViewStart = 0.0;
     double lastViewEnd = 1.0;
     bool lastFrozen = false;
-    // Auto-freeze: the transport state of the previous step, and whether the current freeze came
-    // from a stop (only such a freeze ends when the transport plays again).
-    std::optional<bool> lastPlaying;
-    bool autoFrozen = false;
-    // Auto-freeze in Beats, playing again: the capture index the paced playhead must reach before
-    // the view goes live (the newest audio when play was seen), so no frame shows audio from the
-    // stop placed on the clock that ran on meanwhile.
-    std::optional<std::uint64_t> resumeAt;
-    // Tempo sync: the clock and capture end when frozen, and the capture end of the last frame.
-    MusicalStamp frozenStamp;
-    std::uint64_t frozenEnd = 0;
-    // The rate the audio held on freeze was recorded at, which places it and gives its times: the
-    // host may change the track's while frozen.
-    double frozenRate = 0.0;
     // The lane channel the lanes' rolled columns, and the sum's, were reduced from.
     protocol::ChannelView rolledLaneChannel = protocol::ChannelView::kMid;
     std::uint64_t lastEnd = 0;
