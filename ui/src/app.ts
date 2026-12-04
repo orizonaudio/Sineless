@@ -19,17 +19,15 @@ import type { SettingValue, TrackEntry } from "../../protocol/src/messages.ts";
 import { settingNames, valueNames } from "../../protocol/src/setting-values.ts";
 import type { SettingName } from "../../protocol/src/settings.ts";
 import type { Backend } from "./bridge/backend.ts";
-import { element, rgba, screenPoint, token } from "./dom.ts";
+import { element, rgba, token } from "./dom.ts";
 import { CheckList } from "./components/check-list.ts";
 import { fitCutNames } from "./components/cut-name.ts";
 import { DragField } from "./components/drag-field.ts";
-import { followDrag } from "./components/follow-drag.ts";
 import { clampTo, numberFields, type NumberField } from "./view/fields.ts";
 import { HelpTips } from "./components/help-tips.ts";
 import { attachResizeGrip } from "./components/resize-grip.ts";
 import { Segmented } from "./components/segmented.ts";
 import { StackedSummary } from "./components/stacked-summary.ts";
-import { streamGap, wheelUnit } from "./components/wheel-steps.ts";
 import { RenderLoop } from "./render/render-loop.ts";
 import {
   sumCancellation,
@@ -44,6 +42,7 @@ import { Hover } from "./screen/hover.ts";
 import { LaneLabels } from "./screen/lane-labels.ts";
 import { readoutInterval, Status } from "./screen/status.ts";
 import { TriggerMarker } from "./screen/trigger-marker.ts";
+import { ViewInput } from "./screen/view-input.ts";
 import type { Rgba, TraceStyle, TraceView } from "./render/trace-renderer.ts";
 import { TraceViewTeller } from "./render/trace-view.ts";
 import type { SettingsStore } from "./store/settings-store.ts";
@@ -61,22 +60,13 @@ import {
 import { Inputs } from "./view/inputs.ts";
 import { LaneSets, viewColorTokens } from "./view/lane-sets.ts";
 import { cssColour, laneStyles } from "./view/lanes.ts";
-import { isMac, type HelpTopic, triggerModeHelp } from "./view/help.ts";
+import { type HelpTopic, triggerModeHelp } from "./view/help.ts";
 import { brand } from "@brand/brand.ts";
 import { beatSpanLabels, parseBeatSpan } from "./view/musical-grid.ts";
 import { triggerModeNames } from "./view/status.ts";
-import {
-  fullView,
-  isZoomed,
-  minimumWidth,
-  panBy,
-  zoomAround,
-  zoomTo,
-  type ViewWindow,
-} from "./view/zoom.ts";
+import { fullView, isZoomed, type ViewWindow } from "./view/zoom.ts";
 import { shownOf, type Asked, type Shown } from "./view/shown.ts";
 import {
-  clampPan,
   viewNames,
   viewOrder,
   viewToggleState,
@@ -98,20 +88,6 @@ const viewLabels: Record<ViewName, string> = {
   mid: "M",
   side: "S",
 };
-// How fast ⌘ + scroll and pinch zoom, per wheel delta unit.
-const wheelZoomRate = 0.01;
-// The most one wheel event zooms by, in wheel delta units: about 1.3×, which is also what a lone
-// mouse-wheel notch zooms by on every system. A trackpad's events are a few units each.
-const maxWheelZoomDelta = 25;
-// A drag shorter than this (CSS px) is a click, not a zoom selection.
-const minimumSelectionPixels = 4;
-
-// WebKit's trackpad pinch event; not in the standard DOM types.
-interface GestureEvent extends UIEvent {
-  readonly scale: number;
-  readonly clientX: number;
-}
-
 // The views a row offers before a frame says what is read, and on a mono track.
 const noViews: readonly ViewName[] = [];
 const leftAlone: readonly ViewName[] = ["left"];
@@ -188,11 +164,10 @@ export class OscilloscopeApp implements PageState {
   // The grid, the axis labels and the trigger line.
   private readonly axis: Axis;
   private readonly laneLabels: LaneLabels;
+  // The view window, and the pointer's zoom and pan.
+  private readonly viewInput: ViewInput;
   private readonly triggerMarker: TriggerMarker;
   private readonly cursors: Cursors;
-  private lastZoomWheel = -Infinity; // When the last zooming wheel event came (ms).
-  // How far back a frozen Seconds view is panned.
-  panSeconds = 0;
   private inputChannels = 2; // The track's, from the snapshot.
   private readonly fields = new Map<SettingName, DragField>();
   private readonly segmented = new Map<SettingName, Segmented>();
@@ -224,7 +199,6 @@ export class OscilloscopeApp implements PageState {
   private viewList: CheckList | undefined;
   private beatSpanField: DragField | undefined;
   private beatSpanNames: string[] = [];
-  view: ViewWindow = fullView;
   private readonly freezeShown = new Inputs();
   // Compare's switch in the Views popover (Off, or the lane it adds).
   private compareChoice: Segmented | undefined;
@@ -353,7 +327,21 @@ export class OscilloscopeApp implements PageState {
     this.cursors = new Cursors(this, () => {
       this.refresh();
     });
-    this.listenToScreen();
+    this.viewInput = new ViewInput(this, {
+      view: (start, end) => {
+        backend.setView(start, end);
+      },
+      pan: (seconds) => {
+        backend.pan(seconds);
+      },
+      changed: () => {
+        this.axis.draw();
+        if (this.shown.frame !== undefined) {
+          this.axis.sweep(this.shown.frame);
+        }
+        this.refresh();
+      },
+    });
     this.listenToBackend();
     store.subscribe((name, value) => {
       this.reshow();
@@ -412,6 +400,14 @@ export class OscilloscopeApp implements PageState {
 
   get waiting(): boolean {
     return this.status.waiting;
+  }
+
+  get view(): ViewWindow {
+    return this.viewInput.view;
+  }
+
+  get panSeconds(): number {
+    return this.viewInput.panSeconds;
   }
 
   get highlight(): number | undefined {
@@ -735,7 +731,7 @@ export class OscilloscopeApp implements PageState {
 
     element("freeze").addEventListener("click", () => {
       const frozen = !this.shown.frozen;
-      this.panSeconds = 0;
+      this.viewInput.unpan();
       this.backend.freeze(frozen);
     });
     attachResizeGrip(element("resize-grip"), (width, height) => {
@@ -763,7 +759,7 @@ export class OscilloscopeApp implements PageState {
       );
     });
     element("arm").addEventListener("click", () => {
-      this.panSeconds = 0;
+      this.viewInput.unpan();
       this.backend.arm();
       this.backend.freeze(false);
     });
@@ -1011,7 +1007,7 @@ export class OscilloscopeApp implements PageState {
         name === "beatSpan") &&
       isZoomed(this.view)
     ) {
-      this.setView(fullView);
+      this.viewInput.setView(fullView);
     }
     // Settings that move the grid, labels or trigger line; the engine's next frame follows.
     const screenSettings: SettingName[] = [
@@ -1205,138 +1201,6 @@ export class OscilloscopeApp implements PageState {
     }
   }
 
-  private listenToScreen(): void {
-    // View zoom: ⌘ + scroll or pinch zooms around the pointer, a horizontal
-    // swipe pans, dragging zooms to the selection, double-click resets.
-    const screenPosition = (clientX: number) => {
-      return Math.min(1, Math.max(0, screenPoint({ clientX, clientY: 0 }).x));
-    };
-    this.screen.addEventListener(
-      "wheel",
-      (event) => {
-        // In pixels, so lines and pages zoom and pan as far as pixels do.
-        const unit = wheelUnit(event, this.screen.clientHeight);
-        const deltaX = event.deltaX * unit;
-        const deltaY = event.deltaY * unit;
-        if (event.metaKey || event.ctrlKey) {
-          // Trackpad pinches arrive as wheel events with ctrlKey set (on a Mac, where the zoom
-          // key is ⌘). A mouse wheel's notch on its own zooms one fixed step on every system
-          // (WebKit reports a few pixels per notch, Windows 100), as it steps a value field;
-          // events in a stream (a trackpad, a pinch, a wheel spun fast) zoom by their distance.
-          event.preventDefault();
-          const pinch = isMac && event.ctrlKey && !event.metaKey;
-          const alone = event.timeStamp - this.lastZoomWheel > streamGap;
-          this.lastZoomWheel = event.timeStamp;
-          const delta =
-            alone && !pinch
-              ? Math.sign(deltaY) * maxWheelZoomDelta
-              : Math.max(
-                  -maxWheelZoomDelta,
-                  Math.min(maxWheelZoomDelta, deltaY),
-                );
-          const factor = Math.exp(-delta * wheelZoomRate);
-          this.setView(
-            zoomAround(
-              this.view,
-              screenPosition(event.clientX),
-              factor,
-              this.minimumViewWidth(),
-            ),
-          );
-        } else if (Math.abs(deltaX) > Math.abs(deltaY)) {
-          event.preventDefault();
-          this.swipe(deltaX / this.screen.clientWidth);
-        }
-      },
-      { passive: false },
-    );
-    // WebKit reports trackpad pinches as gesture events.
-    let gestureScale = 1;
-    let gestureAnchor = 0.5;
-    this.screen.addEventListener("gesturestart", (event) => {
-      event.preventDefault();
-      gestureScale = 1;
-      gestureAnchor = screenPosition((event as GestureEvent).clientX);
-    });
-    this.screen.addEventListener("gesturechange", (event) => {
-      event.preventDefault();
-      const scale = (event as GestureEvent).scale;
-      this.setView(
-        zoomAround(
-          this.view,
-          gestureAnchor,
-          scale / gestureScale,
-          this.minimumViewWidth(),
-        ),
-      );
-      gestureScale = scale;
-    });
-
-    const selection = element("selection");
-    this.screen.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) {
-        return;
-      }
-      const from = screenPosition(event.clientX);
-      let to = from;
-      const move = (moveEvent: PointerEvent) => {
-        to = screenPosition(moveEvent.clientX);
-        const dragged =
-          Math.abs(to - from) * this.screen.clientWidth >=
-          minimumSelectionPixels;
-        selection.hidden = !dragged;
-        selection.style.left = `${String(Math.min(from, to) * 100)}%`;
-        selection.style.width = `${String(Math.abs(to - from) * 100)}%`;
-      };
-      followDrag(this.screen, event, move, (released) => {
-        if (released && !selection.hidden) {
-          this.setView(zoomTo(this.view, from, to, this.minimumViewWidth()));
-        }
-        selection.hidden = true;
-      });
-    });
-    this.screen.addEventListener("dblclick", () => {
-      this.setView(fullView);
-    });
-  }
-
-  // The narrowest view of the span the last frame showed, which the engine reports in samples.
-  private minimumViewWidth(): number {
-    const frame = this.shown.frame;
-    if (frame === undefined || frame.viewEnd <= frame.viewStart) {
-      return minimumWidth(0);
-    }
-    return minimumWidth(this.shown.samplesSpan);
-  }
-
-  // A horizontal swipe of `screenWidths`: pans the zoomed view, or, frozen and not zoomed, pans
-  // back through the held data. A frozen sweep keeps its cycle.
-  private swipe(screenWidths: number): void {
-    if (isZoomed(this.view)) {
-      this.setView(panBy(this.view, screenWidths));
-    } else if (this.shown.frozen && !this.shown.synced) {
-      // No further back than the engine says this frozen view reaches.
-      const span = this.shown.spanSeconds;
-      this.panSeconds = clampPan(
-        this.panSeconds - screenWidths * span,
-        this.shown.panReach,
-      );
-      this.backend.pan(this.panSeconds);
-    }
-  }
-
-  private setView(view: ViewWindow): void {
-    this.view = view;
-    // The engine renders the visible part at full resolution; until that frame arrives, the
-    // last one is stretched into place.
-    this.backend.setView(view.start, view.end);
-    this.axis.draw();
-    if (this.shown.frame !== undefined) {
-      this.axis.sweep(this.shown.frame);
-    }
-    this.refresh();
-  }
-
   // ----- Engine events -----
 
   private listenToBackend(): void {
@@ -1347,17 +1211,7 @@ export class OscilloscopeApp implements PageState {
       this.status.frameArrived();
       this.debug.lastFrame = frame;
       this.debug.frameCount++;
-      // The engine may resume on its own (auto-freeze); a new freeze starts unpanned.
-      if (!frame.frozen) {
-        this.panSeconds = 0;
-      } else if (!frame.synced) {
-        // The reach shrinks when the span grows: the pan, and its chip, follow it.
-        const pan = clampPan(this.panSeconds, frame.panReach);
-        if (pan !== this.panSeconds) {
-          this.panSeconds = pan;
-          this.backend.pan(pan);
-        }
-      }
+      this.viewInput.followFrame(frame);
       this.loop.submit(frame);
       this.axis.followFrame(frame, wasFree, hadTempo);
       this.refresh(this.status.due());
