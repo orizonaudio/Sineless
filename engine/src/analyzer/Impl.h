@@ -80,7 +80,9 @@ private:
                                                  std::uint32_t laneSetId) const;
     [[nodiscard]] bool inputsChanged(const Settings& settings, const Commands& command,
                                      std::uint32_t laneSetId) const;
-    void rememberInputs(const Settings& settings, const Commands& command, std::uint32_t laneSetId);
+    // The inputs as kept, for a frame that changes one of them once it is made.
+    analysis::FrameInputs& rememberInputs(const Settings& settings, const Commands& command,
+                                          std::uint32_t laneSetId);
     [[nodiscard]] bool formatsChanged(bool multi);
     // The view the trigger reads: in Single the trigger source when drawn, else the first view
     // drawn; this track's lane channel in Multi. The one place the trigger search and the
