@@ -132,6 +132,7 @@ import {
   shownChipCount,
   statusChips,
   triggerModeNames,
+  type Chip,
 } from "./view/status.ts";
 import {
   fullView,
@@ -2708,13 +2709,12 @@ export class OscilloscopeApp {
     const now = performance.now();
     const sinceFrame = (now - this.lastFrameTime) / 1000;
     const mode = this.store.get("triggerMode") as string;
-    const chips = statusChips(
+    const { chips, waiting } = statusChips(
       this.shown.frame,
       mode,
       sinceFrame,
       this.panSeconds,
     );
-    const waiting = chips.some((chip) => chip.text === "Waiting");
     if (waiting !== this.waiting) {
       this.waiting = waiting;
       this.loop.invalidate();
@@ -2747,18 +2747,11 @@ export class OscilloscopeApp {
   // The state chips, in the status bar's fixed width. Those that don't fit fold, from the last,
   // into one "+n" chip that lists them on hover or focus; the first always stays shown. Widths
   // are read once per change of the chips, and the fold is worked out from them.
-  private showChips(chips: readonly { text: string }[]): void {
+  private showChips(chips: readonly Chip[]): void {
     const host = element("chips");
-    const node = (chip: { text: string }) => {
+    const node = (chip: Chip) => {
       const span = document.createElement("span");
-      // Orange marks Frozen alone; yellow, a problem in the audio.
-      const kind =
-        chip.text === "Frozen"
-          ? "frozen"
-          : chip.text === "Invalid samples"
-            ? "problem"
-            : "";
-      span.className = `chip ${kind}`.trim();
+      span.className = `chip ${chip.kind ?? ""}`.trim();
       span.textContent = chip.text;
       return span;
     };

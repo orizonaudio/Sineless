@@ -6,6 +6,15 @@ import { formatSeconds } from "./format.ts";
 
 export interface Chip {
   readonly text: string;
+  // What the chip's colour marks: orange for Frozen alone; yellow for a problem in the audio.
+  readonly kind?: "frozen" | "problem";
+}
+
+// The status bar's chips, and whether the page waits for a trigger: Normal or Single with no
+// frame for a while, which also dims the traces.
+export interface Status {
+  readonly chips: Chip[];
+  readonly waiting: boolean;
 }
 
 // The trigger modes as the Trigger field and the mode chip name them.
@@ -55,17 +64,17 @@ export function statusChips(
   mode: string,
   secondsSinceFrame: number,
   panSeconds: number,
-): Chip[] {
-  const chips = modeChips(frame, mode, secondsSinceFrame, panSeconds);
+): Status {
+  const status = modeChips(frame, mode, secondsSinceFrame, panSeconds);
   // Samples that are not finite reached the measurements, which measure around them. A problem
   // in the audio comes first, so it is never folded away when the chips don't all fit.
   if (
     frame !== undefined &&
     (frame.invalidSamples > 0 || frame.invalidLanes !== 0)
   ) {
-    chips.unshift({ text: "Invalid samples" });
+    status.chips.unshift({ text: "Invalid samples", kind: "problem" });
   }
-  return chips;
+  return status;
 }
 
 // The span was shortened to what can be kept: a beat span stepped down, or a Free span longer
@@ -79,10 +88,10 @@ function modeChips(
   mode: string,
   secondsSinceFrame: number,
   panSeconds: number,
-): Chip[] {
+): Status {
   const chips: Chip[] = [];
   if (frame?.frozen === true) {
-    chips.push({ text: "Frozen" });
+    chips.push({ text: "Frozen", kind: "frozen" });
     if (panSeconds > 0) {
       chips.push({ text: `−${formatSeconds(panSeconds)}` });
     }
@@ -95,10 +104,10 @@ function modeChips(
     if (frame.partial) {
       chips.push({ text: "Partial" });
     }
-    return chips;
+    return { chips, waiting: false };
   }
   if (frame?.synced === true && frame.noTempo) {
-    return [noTempo];
+    return { chips: [noTempo], waiting: false };
   }
   if (frame?.synced === true) {
     chips.push({ text: "Sync" });
@@ -108,11 +117,11 @@ function modeChips(
     if (frame.partial) {
       chips.push({ text: "Filling" });
     }
-    return chips;
+    return { chips, waiting: false };
   }
   // The Free time base names itself: only a limited span is said.
   if (frame?.freeRunning === true) {
-    return frame.limited ? [spanLimited] : [];
+    return { chips: frame.limited ? [spanLimited] : [], waiting: false };
   }
   const waiting =
     (mode === "normal" || mode === "single") &&
@@ -124,5 +133,5 @@ function modeChips(
   }
   // Named as the Trigger field names it: "Auto", not the setting's value "auto".
   chips.push({ text: triggerModeNames[mode] ?? mode });
-  return chips;
+  return { chips, waiting };
 }
