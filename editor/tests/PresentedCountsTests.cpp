@@ -1,6 +1,8 @@
 #include "editor/PresentedCounts.h"
 
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <vector>
 
@@ -58,6 +60,54 @@ TEST(PresentedCounts, RoundsIntervalsToWholeRefreshes)
     above.add(10.0, period);
     above.add(10.0 + 1.51 * period, period);
     EXPECT_EQ(above.totals().refreshesWithoutNewFrame, 1U);
+}
+
+// Each frame is counted by how many refreshes after the last it came: one when steady, two, up to
+// seven, and eight or more together. The benchmark reads how evenly frames reached the screen
+// from these.
+TEST(PresentedCounts, CountsFramesByTheRefreshesSinceTheLast)
+{
+    for (const double rate : {50.0, 60.0, 240.0}) {
+        const double period = 1.0 / rate;
+        PresentedCounts counts;
+        double time = 10.0;
+        counts.add(time, period);
+        for (const int refreshes : {1, 1, 2, 3, 7, 8, 20}) {
+            time += refreshes * period;
+            counts.add(time, period);
+        }
+        const auto totals = counts.totals();
+        const std::array<std::uint64_t, PresentedCounts::kIntervalCounts> expected{2, 1, 1, 0,
+                                                                                   0, 0, 1, 2};
+        EXPECT_EQ(totals.intervals, expected) << rate;
+        EXPECT_EQ(totals.presented, 8U) << rate;
+    }
+}
+
+// What judges no interval counts none: the first frame, a dropped drawable, a frame drawn before
+// the display's period was known, and the first frame after the link paused.
+TEST(PresentedCounts, CountsNoIntervalWhereNoneIsJudged)
+{
+    const double period = 1.0 / 60.0;
+    const auto intervals = [](const PresentedCounts& counts) {
+        std::uint64_t sum = 0;
+        for (const std::uint64_t count : counts.totals().intervals) {
+            sum += count;
+        }
+        return sum;
+    };
+    PresentedCounts counts;
+    counts.add(10.0, period);
+    EXPECT_EQ(intervals(counts), 0U) << "the first frame";
+    counts.add(0.0, period);
+    EXPECT_EQ(intervals(counts), 0U) << "a dropped drawable";
+    counts.add(10.0 + period, 0.0);
+    EXPECT_EQ(intervals(counts), 0U) << "no period known";
+    counts.restart();
+    counts.add(20.0, period);
+    EXPECT_EQ(intervals(counts), 0U) << "the first after a pause";
+    counts.add(20.0 + period, period);
+    EXPECT_EQ(intervals(counts), 1U);
 }
 
 // A dropped drawable (presented time 0.0) is counted dropped and is no time: the interval runs on
