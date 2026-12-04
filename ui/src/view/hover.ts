@@ -24,6 +24,7 @@ import {
   formatHertz,
   formatSeconds,
 } from "./format.ts";
+import { secondsAt } from "./axis-labels.ts";
 import { laneFraction } from "./lane-pixels.ts";
 import { musicalPosition } from "./musical-grid.ts";
 import { toFrame, toScreen, type ViewWindow } from "./zoom.ts";
@@ -46,8 +47,6 @@ export interface HoverContext {
   readonly layout: ViewLayout;
   readonly view: ViewWindow;
   readonly a4: number;
-  // The frame runs free (the Free time base): times count back from its right edge.
-  readonly freeRunning: boolean;
 }
 
 // A cycle needs this many min/max columns to be measured from them: each crossing is only known
@@ -278,24 +277,37 @@ export interface HoverReadout {
 
 const clip = (value: number) => Math.min(1, Math.max(0, value));
 
+// The time the whole span shows, from the part of it the frame holds: that part's samples, over
+// the rate, over its share of the span, in that order. Not a time for a frame that covers nothing
+// or has no rate: each caller says what it shows then.
+export function secondsFromSamples(frame: {
+  readonly visibleSamples: number;
+  readonly sampleRate: number;
+  readonly viewStart: number;
+  readonly viewEnd: number;
+}): number {
+  return (
+    frame.visibleSamples / frame.sampleRate / (frame.viewEnd - frame.viewStart)
+  );
+}
+
 // The time at `position` (a fraction of the frame): the host's clock in a tempo-synced sweep;
 // otherwise from the newest audio at the right edge (Free) or from the trigger (Trig).
-export function timeAt(
-  frame: Frame,
-  position: number,
-  freeRunning: boolean,
-): string {
+export function timeAt(frame: Frame, position: number): string {
   const covered = frame.viewEnd - frame.viewStart;
   const spanSeconds =
     covered > 0 && frame.sampleRate > 0
-      ? frame.visibleSamples / frame.sampleRate / covered
+      ? secondsFromSamples(frame)
       : Number.NaN;
   if (frame.synced && frame.spanQuarterNotes > 0) {
     return formatClock(frame.cycleSeconds + position * spanSeconds);
   }
-  const seconds = freeRunning
-    ? -(1 - position) * spanSeconds
-    : (position - (frame.triggerPosition ?? Number.NaN)) * spanSeconds;
+  const seconds = secondsAt(
+    position,
+    spanSeconds,
+    frame.freeRunning,
+    frame.triggerPosition ?? Number.NaN,
+  );
   const text = formatSeconds(Math.abs(seconds));
   return seconds < 0 ? `−${text}` : `+${text}`;
 }
@@ -326,7 +338,7 @@ export function hoverReadout(
     return undefined;
   }
   const position = toFrame(context.view, x);
-  const spanSeconds = frame.visibleSamples / sampleRate / covered;
+  const spanSeconds = secondsFromSamples(frame);
   const rows: ReadoutRow[] = [];
 
   if (frame.synced && frame.spanQuarterNotes > 0) {
@@ -338,7 +350,7 @@ export function hoverReadout(
   }
   rows.push({
     label: "Time",
-    value: timeAt(frame, position, context.freeRunning),
+    value: timeAt(frame, position),
   });
 
   const level = levelAt(frame, trace.values, position);
