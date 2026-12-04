@@ -482,18 +482,24 @@ describe("status chips", () => {
   const named = (mode: string) => triggerModeNames[mode];
 
   test("shows triggered frames with the mode", () => {
-    expect(statusChips(frame({ triggered: true }), "auto", 0, 0)).toEqual([
-      { text: "Trig’d" },
-      { text: "Auto" },
-    ]);
+    expect(statusChips(frame({ triggered: true }), "auto", 0, 0).chips).toEqual(
+      [{ text: "Trig’d" }, { text: "Auto" }],
+    );
   });
 
   test("shows waiting in Normal once frames stop", () => {
     expect(
-      statusChips(frame({ triggered: true }), "normal", 1, 0)[0]?.text,
+      statusChips(frame({ triggered: true }), "normal", 1, 0).chips[0]?.text,
     ).toBe("Waiting");
-    expect(statusChips(frame({ triggered: true }), "auto", 1, 0)[0]?.text).toBe(
-      "Trig’d",
+    expect(
+      statusChips(frame({ triggered: true }), "auto", 1, 0).chips[0]?.text,
+    ).toBe("Trig’d");
+    // The traces are dimmed while it waits, and only then.
+    expect(
+      statusChips(frame({ triggered: true }), "normal", 1, 0).waiting,
+    ).toBe(true);
+    expect(statusChips(frame({ triggered: true }), "auto", 1, 0).waiting).toBe(
+      false,
     );
   });
 
@@ -505,7 +511,7 @@ describe("status chips", () => {
     (mode) => {
       const longest = readoutIntervalSeconds + 1 / 50;
       expect(
-        statusChips(frame({ triggered: true }), mode, longest, 0).map(
+        statusChips(frame({ triggered: true }), mode, longest, 0).chips.map(
           (chip) => chip.text,
         ),
       ).not.toContain("Waiting");
@@ -519,12 +525,24 @@ describe("status chips", () => {
     (mode) => {
       const waits = mode === "normal" || mode === "single";
       const texts = (frameNow: Frame | undefined, seconds: number) =>
-        statusChips(frameNow, mode, seconds, 0).map((chip) => chip.text);
+        statusChips(frameNow, mode, seconds, 0).chips.map((chip) => chip.text);
       expect(
-        statusChips(undefined, mode, 0, 0).find(
+        statusChips(undefined, mode, 0, 0).chips.find(
           (chip) => chip.text === "Waiting",
         ),
       ).toEqual(waits ? { text: "Waiting" } : undefined);
+      // The chip and the dimmed traces say the same.
+      for (const [frameNow, seconds] of [
+        [undefined, 0],
+        [frame({ triggered: true }), waitingAfterSeconds * 2],
+        [frame({ triggered: true }), 0],
+        [frame({ freeRunning: true }), 5],
+        [frame({ synced: true }), 5],
+      ] as const) {
+        expect(statusChips(frameNow, mode, seconds, 0).waiting).toBe(
+          texts(frameNow, seconds).includes("Waiting"),
+        );
+      }
       expect(texts(undefined, 0).at(-1)).toBe(named(mode));
       expect(
         texts(frame({ triggered: true }), waitingAfterSeconds * 2).includes(
@@ -551,11 +569,14 @@ describe("status chips", () => {
     ({ overrides }) => {
       for (const invalid of [{ invalidSamples: 3 }, { invalidLanes: 0b100 }]) {
         expect(
-          statusChips(frame({ ...overrides, ...invalid }), "auto", 0, 0)[0],
-        ).toEqual({ text: "Invalid samples" });
+          statusChips(frame({ ...overrides, ...invalid }), "auto", 0, 0)
+            .chips[0],
+        ).toEqual({ text: "Invalid samples", kind: "problem" });
       }
       expect(
-        statusChips(frame(overrides), "auto", 0, 0).map((chip) => chip.text),
+        statusChips(frame(overrides), "auto", 0, 0).chips.map(
+          (chip) => chip.text,
+        ),
       ).not.toContain("Invalid samples");
     },
   );
@@ -568,14 +589,16 @@ describe("status chips", () => {
   });
 
   test("shows sync, a shortened span, and a sweep still filling", () => {
-    expect(statusChips(frame({ synced: true }), "auto", 0, 0)).toEqual([
+    expect(statusChips(frame({ synced: true }), "auto", 0, 0).chips).toEqual([
       { text: "Sync" },
     ]);
     expect(
-      statusChips(frame({ synced: true, partial: true }), "auto", 0, 0)[1],
+      statusChips(frame({ synced: true, partial: true }), "auto", 0, 0)
+        .chips[1],
     ).toEqual({ text: "Filling" });
     expect(
-      statusChips(frame({ synced: true, limited: true }), "auto", 0, 0)[1],
+      statusChips(frame({ synced: true, limited: true }), "auto", 0, 0)
+        .chips[1],
     ).toEqual({ text: "Span limited" });
   });
 
@@ -587,17 +610,17 @@ describe("status chips", () => {
     ["a frozen frame", { frozen: true }],
   ])("says the span is limited on %s", (_, flags) => {
     expect(
-      statusChips(frame({ ...flags, limited: true }), "auto", 0, 0),
+      statusChips(frame({ ...flags, limited: true }), "auto", 0, 0).chips,
     ).toContainEqual({ text: "Span limited" });
     expect(
-      statusChips(frame(flags), "auto", 0, 0).map((chip) => chip.text),
+      statusChips(frame(flags), "auto", 0, 0).chips.map((chip) => chip.text),
     ).not.toContain("Span limited");
   });
 
   // Beats before the host reports a tempo: nothing placed, live or frozen, and no "Sync" claimed.
   test("says when the host has reported no tempo", () => {
     expect(
-      statusChips(frame({ synced: true, noTempo: true }), "auto", 0, 0),
+      statusChips(frame({ synced: true, noTempo: true }), "auto", 0, 0).chips,
     ).toEqual([{ text: "No tempo" }]);
     expect(
       statusChips(
@@ -605,7 +628,7 @@ describe("status chips", () => {
         "auto",
         0,
         0,
-      ).map((chip) => chip.text),
+      ).chips.map((chip) => chip.text),
     ).toEqual(["Frozen", "No tempo"]);
   });
 
@@ -614,20 +637,29 @@ describe("status chips", () => {
   test.each(valueNames("TriggerMode"))(
     "says nothing of a free-running frame with %s left on",
     (mode) => {
-      expect(statusChips(frame({ freeRunning: true }), mode, 5, 0)).toEqual([]);
       expect(
-        statusChips(frame({ freeRunning: true, limited: true }), mode, 5, 0),
+        statusChips(frame({ freeRunning: true }), mode, 5, 0).chips,
+      ).toEqual([]);
+      expect(
+        statusChips(frame({ freeRunning: true, limited: true }), mode, 5, 0)
+          .chips,
       ).toEqual([{ text: "Span limited" }]);
     },
   );
 
   test("shows frozen with the pan offset", () => {
-    expect(statusChips(frame({ frozen: true }), "auto", 5, 0.12)).toEqual([
-      { text: "Frozen" },
-      { text: "−120 ms" },
-    ]);
+    expect(statusChips(frame({ frozen: true }), "auto", 5, 0.12).chips).toEqual(
+      [{ text: "Frozen", kind: "frozen" }, { text: "−120 ms" }],
+    );
+    // A frozen picture is held on purpose: it does not wait for a trigger, and is not dimmed.
+    for (const mode of Object.keys(TriggerMode)) {
+      expect(statusChips(frame({ frozen: true }), mode, 5, 0).waiting).toBe(
+        false,
+      );
+    }
     expect(
-      statusChips(frame({ frozen: true, partial: true }), "auto", 5, 0)[1],
+      statusChips(frame({ frozen: true, partial: true }), "auto", 5, 0)
+        .chips[1],
     ).toEqual({ text: "Partial" });
   });
 });
