@@ -586,7 +586,7 @@ export class OscilloscopeApp {
     store.subscribe((name, value) => {
       this.reshow();
       this.showSetting(name, value);
-      this.queueTraceView();
+      this.refresh();
     });
     for (const name of settingNames) {
       this.showSetting(name, store.get(name));
@@ -1026,9 +1026,6 @@ export class OscilloscopeApp {
       this.nameViews();
     }
     this.updateViewList();
-    this.updateReadoutChoices();
-    this.updateSourceChoices();
-    this.updateStatus();
   }
 
   private closePopover(button: string, id: string): void {
@@ -1137,8 +1134,6 @@ export class OscilloscopeApp {
     if (!triggered) {
       this.closePopover("trigger-details", "trigger-popover");
     }
-    this.updateReadoutChoices();
-    this.updateSourceChoices();
   }
 
   // Under its field, left-aligned with it as far as the window allows.
@@ -1154,6 +1149,10 @@ export class OscilloscopeApp {
     popover.style.left = `${String(Math.max(margin, left))}px`;
   }
 
+  // Shows a setting on its control and on the controls that follow settings alone, and does the
+  // two things a setting does beside being shown: Preview fix ends when the sum leaves the screen,
+  // and a new span starts unzoomed. What the screen draws from the setting follows in refresh();
+  // the grid and the axis labels are drawn here, for the settings that move them.
   private showSetting(name: SettingName, value: SettingValue): void {
     if (typeof value === "number") {
       this.fields.get(name)?.show(value);
@@ -1177,9 +1176,6 @@ export class OscilloscopeApp {
     if (name === "channelViews") {
       this.updateViewList();
     }
-    if (name === "channelViews" || name === "triggerSource") {
-      this.updateSourceChoices();
-    }
     if (name === "triggerMode" || name === "timeBase") {
       this.updateTriggerControls();
     }
@@ -1200,32 +1196,17 @@ export class OscilloscopeApp {
         this.backend.previewFix(false);
       }
     }
-    // Compare's note and controls follow the switch at once: a track shown alone gets no
-    // new lanes from it, so no frame would place them.
-    if (name === "compare" || name === "laneLabels" || name === "align") {
-      this.placeLaneLabels();
-    }
-    // Level cursors are drawn at their level in each lane.
-    if (
-      name === "verticalScale" ||
-      name === "viewLayout" ||
-      name === "channelViews"
-    ) {
-      this.placeCursors();
-    }
     if (name === "hoverReadout") {
       element("hover-toggle").setAttribute(
         "aria-pressed",
         String(value === "on"),
       );
-      this.updateHover();
     }
     if (name === "meter") {
       element("meter-toggle").setAttribute(
         "aria-pressed",
         String(value === "on"),
       );
-      this.updateCursorReadout();
     }
     if (name === "autoFreeze") {
       element("auto-freeze").setAttribute(
@@ -1249,9 +1230,6 @@ export class OscilloscopeApp {
             : "triggerSpan";
     }
     this.updateTriggerSummary();
-    if (name === "concertPitch") {
-      this.updateCursorReadout();
-    }
     if (
       name === "laneChannel" ||
       name === "compare" ||
@@ -1260,7 +1238,6 @@ export class OscilloscopeApp {
       name === "displayMode"
     ) {
       this.updateGroupSummary();
-      this.updateViewSummary();
     }
     // Zoom is a temporary view of one span; a new span starts unzoomed.
     if (
@@ -1276,7 +1253,6 @@ export class OscilloscopeApp {
     const screenSettings: SettingName[] = [
       "verticalScale",
       "viewLayout",
-      // Redraws the traces at once, whatever the next frame brings.
       "traceShape",
       "channelViews",
       "triggerSpan",
@@ -1289,9 +1265,7 @@ export class OscilloscopeApp {
     }
     if (screenSettings.includes(name) || isGridSetting(name)) {
       this.drawScreen();
-      this.loop.invalidate();
     }
-    this.placeTriggerMarker();
   }
 
   // The Trigger field names the mode, as wide as the longest; the popover holds the rest.
