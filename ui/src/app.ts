@@ -94,6 +94,7 @@ import {
 } from "./view/grid-settings.ts";
 import {
   hoverReadout,
+  secondsFromSamples,
   timeAt,
   type HoverContext,
   type HoverTrace,
@@ -1627,8 +1628,7 @@ export class OscilloscopeApp {
     }
     const grid = this.gridChoice();
     const covered = frame.viewEnd - frame.viewStart;
-    const spanSeconds =
-      covered > 0 ? frame.visibleSamples / frame.sampleRate / covered : 0;
+    const spanSeconds = covered > 0 ? secondsFromSamples(frame) : 0;
     return musicalGrid(
       frame.cycleStart,
       frame.spanQuarterNotes,
@@ -1955,7 +1955,6 @@ export class OscilloscopeApp {
       layout: this.layout(),
       view: this.view,
       a4: this.store.number("concertPitch"),
-      freeRunning: frame.freeRunning,
     };
   }
 
@@ -2131,8 +2130,8 @@ export class OscilloscopeApp {
           frame.sampleRate,
           this.store.number("concertPitch"),
           {
-            a: timeAt(frame, a, frame.freeRunning),
-            b: timeAt(frame, b, frame.freeRunning),
+            a: timeAt(frame, a),
+            b: timeAt(frame, b),
           },
         ),
       });

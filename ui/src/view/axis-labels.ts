@@ -172,6 +172,20 @@ export function amplitudeLabels(
   return labels;
 }
 
+// The time shown at `position`, a fraction of a span of `spanSeconds`: counted back from the
+// newest audio at the right edge while running free, otherwise from `zero`, where the trigger
+// point sits across the span. The time labels and every readout of a time use it.
+export function secondsAt(
+  position: number,
+  spanSeconds: number,
+  freeRunning: boolean,
+  zero: number,
+): number {
+  return freeRunning
+    ? -(1 - position) * spanSeconds
+    : (position - zero) * spanSeconds;
+}
+
 // Time labels on the fifths of the screen, which every Density's divisions include: relative to
 // the trigger point, `zero` across the span (the frame's triggerPosition), or back from the right
 // edge (now, live) while running free. Under view zoom they show the times at those screen
@@ -186,9 +200,7 @@ export function timeLabels(
   for (let column = 1; column < timeLabelColumns; column++) {
     const x = column / timeLabelColumns;
     const frame = toFrame(view, x);
-    const seconds = freeRunning
-      ? -(1 - frame) * spanSeconds
-      : (frame - zero) * spanSeconds;
+    const seconds = secondsAt(frame, spanSeconds, freeRunning, zero);
     const text = formatSeconds(Math.abs(seconds));
     labels.push({ text: seconds < 0 ? `\u2212${text}` : text, position: x });
   }
