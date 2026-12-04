@@ -7,6 +7,7 @@ add_library(engine STATIC
     src/analyzer/FrameBody.cpp
     src/analyzer/Pacing.cpp
     src/analyzer/Readouts.cpp
+    src/analyzer/SweepPlacer.cpp
     src/analyzer/Reads.cpp
     src/BlockClock.cpp
     src/BlockStats.cpp

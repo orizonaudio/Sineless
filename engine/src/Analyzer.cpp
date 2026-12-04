@@ -287,7 +287,7 @@ bool showHeldPart(SweepImage& image, const SampleSource& held, const MusicalStam
 
 Analyzer::Impl::Impl(Engine& engine, const InstanceRegistry& registry)
     : engine(engine), registry(registry), readouts(engine, counted), pacing(engine),
-      hold(engine.captureRing().capacity())
+      placer(counted.work), hold(engine.captureRing().capacity())
 {}
 
 LaneSet Analyzer::Impl::laneSet() const
@@ -393,7 +393,7 @@ bool Analyzer::Impl::freeze(double sampleRate, std::uint64_t minimumSamples,
         return false; // The writer outran the copy; try again on the next step.
     }
     frozenEnd = hold.endIndex();
-    frozenStamp = clockAt(engine.timeline(), frozenEnd, frozenStamp);
+    frozenStamp = placer.clockAt(engine.timeline(), frozenEnd, frozenStamp);
     isFrozen = true;
     inbox.setFrozen(true); // Single mode freezes on its own; keep the command in step.
     return true;
@@ -642,20 +642,13 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
             window.subStart = frozen->start;
             window.subEnd = frozen->end;
         } else {
-            const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
-                if (const auto before =
-                        sweepWindow(previous, until, sampleRate, beatSpan, kMaxSweepSamples)) {
-                    ++counted.work.sweepUpdates;
-                    (void)image.update(ring, *before, false, channels);
-                }
+            const auto placeIn = [&](const SweepWindow& placed) {
+                return image.update(ring, placed, false, channels);
             };
             const auto live =
-                sweepWindow(placeThroughChanges(engine.timeline(),
-                                                std::max(image.placedTo(), ring.beginIndex()), end,
-                                                engine.timeline().latest(), placeBefore),
-                            end, sampleRate, beatSpan, kMaxSweepSamples);
-            ++counted.work.sweepUpdates;
-            if (!live || !image.update(ring, *live, false, channels)) {
+                placer.windowTo(image, ring, engine.timeline(), end, engine.timeline().latest(),
+                                sampleRate, beatSpan, true, placeIn);
+            if (!live || !placeIn(*live)) {
                 return false;
             }
             imageWindow = live;
@@ -1172,8 +1165,8 @@ std::uint64_t Analyzer::Impl::selectLanes(const Settings& settings)
                                    frozenLength(ring, lane->engine->sampleRate(), synced, true),
                                    scratch, allChannels, placed) &&
                 synced) {
-                lane->hold.placeBy(
-                    clockAt(lane->engine->timeline(), lane->hold.endIndex(), lane->hold.clock()));
+                lane->hold.placeBy(placer.clockAt(lane->engine->timeline(), lane->hold.endIndex(),
+                                                  lane->hold.clock()));
                 catchUpToHold(*lane);
             }
         } else if (!isFrozen && lane->hold.held()) {
@@ -1276,20 +1269,13 @@ bool Analyzer::Impl::placeLanes(const Settings& settings, protocol::BeatSpan spa
             serial == ownLane ? pacing.sweepEdge(span) : laneSweepEdge(lane, *lanes.at(ownLane));
         if (end != lane.end || !lane.window || settings != lastSettings) {
             const double rate = lane.engine->sampleRate();
-            const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
-                if (const auto before =
-                        sweepWindow(previous, until, rate, span, kMaxSweepSamples)) {
-                    ++counted.work.sweepUpdates;
-                    (void)lane.image.update(ring, *before, false, lane.engine->inputChannels(),
-                                            sharedLength(serial, *before), laneView(lane, channel));
-                }
+            const auto placeIn = [&](const SweepWindow& placed) {
+                return lane.image.update(ring, placed, false, lane.engine->inputChannels(),
+                                         sharedLength(serial, placed), laneView(lane, channel));
             };
             const auto sweep =
-                sweepWindow(placeThroughChanges(lane.engine->timeline(),
-                                                std::max(lane.image.placedTo(), ring.beginIndex()),
-                                                end, lane.engine->timeline().latest(), placeBefore),
-                            end, rate, span, kMaxSweepSamples);
-            ++counted.work.sweepUpdates;
+                placer.windowTo(lane.image, ring, lane.engine->timeline(), end,
+                                lane.engine->timeline().latest(), rate, span, true, placeIn);
             const std::uint64_t length = sweep ? sharedLength(serial, *sweep) : 0;
             // Rebuilt only to take the shared length; otherwise the image keeps its own through
             // small changes.
@@ -1364,39 +1350,6 @@ std::uint64_t Analyzer::Impl::laneSweepEdge(Lane& lane, const Lane& own)
     return std::clamp(edge, std::min(lane.end, newest), newest);
 }
 
-// Positions come from the timeline's records, made where the audio thread saw them, so audio
-// placed a delay behind the newest is placed by the position it was played at, whatever this
-// sweep was doing when it arrived (frozen, in Trigger or Free, in the other display mode): a
-// transport jump (a loop, a relocation, stop and start) moves the sweep only when the playhead
-// reaches it, and never moves audio played before it (FR-9.2). Callers start no earlier than the
-// source's oldest sample: a fresh image would otherwise replay every record kept, for audio long
-// gone.
-MusicalStamp Analyzer::Impl::placeThroughChanges(
-    const Timeline& timeline, std::uint64_t from, std::uint64_t to, const MusicalStamp& fallback,
-    const std::function<void(const MusicalStamp&, std::uint64_t)>& placeBefore)
-{
-    const std::size_t count = timeline.positionsSince(from, positions);
-    if (count == 0) {
-        return fallback;
-    }
-    std::size_t current = 0;
-    for (std::size_t next = 1; next < count && positions[next].sampleIndex <= to; ++next) {
-        if (positions[next].sampleIndex > from) {
-            placeBefore(positions[current], positions[next].sampleIndex);
-        }
-        current = next;
-    }
-    return positions[current];
-}
-
-MusicalStamp Analyzer::Impl::clockAt(const Timeline& timeline, std::uint64_t end,
-                                     const MusicalStamp& fallback)
-{
-    // The one in effect at `end` comes first, then each recorded after it. With none after, the
-    // newest position places the hold as well (and as before, to the last rounding).
-    return timeline.positionsSince(end, positions) >= 2 ? positions[0] : fallback;
-}
-
 // Lanes are drawn on the own lane's grid, so their sweeps must hold as many samples. A tempo
 // change reaches each track's clock at a slightly different moment, and each image keeps its
 // length through small changes (see sweepLengthsSimilar), so on their own the lengths would part
@@ -1457,19 +1410,13 @@ void Analyzer::Impl::advance()
     }
     const CaptureRing& ring = engine.captureRing();
     const std::uint64_t end = pacing.sweepEdge(beatSpan);
-    const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
-        if (const auto before =
-                sweepWindow(previous, until, engine.sampleRate(), beatSpan, kMaxSweepSamples)) {
-            ++counted.work.sweepUpdates;
-            (void)image.update(ring, *before, false, engine.inputChannels());
-        }
+    const auto placeIn = [&](const SweepWindow& placed) {
+        return image.update(ring, placed, false, engine.inputChannels());
     };
-    const auto sweep = sweepWindow(
-        placeThroughChanges(engine.timeline(), std::max(image.placedTo(), ring.beginIndex()), end,
-                            engine.timeline().latest(), placeBefore),
-        end, engine.sampleRate(), beatSpan, kMaxSweepSamples);
-    ++counted.work.sweepUpdates;
-    if (sweep && image.update(ring, *sweep, false, engine.inputChannels())) {
+    const auto sweep =
+        placer.windowTo(image, ring, engine.timeline(), end, engine.timeline().latest(),
+                        engine.sampleRate(), beatSpan, true, placeIn);
+    if (sweep && placeIn(*sweep)) {
         imageWindow = sweep;
         placedSpan = beatSpan;
     }
@@ -1848,21 +1795,15 @@ void Analyzer::Impl::catchUpImageToHold()
         return;
     }
     // Through the positions not yet reached, as live: audio is placed where it was played.
-    const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
-        if (const auto before =
-                sweepWindow(previous, until, frozenRate, placedSpan, kMaxSweepSamples)) {
-            ++counted.work.sweepUpdates;
-            (void)image.update(hold, *before, false, engine.inputChannels(), image.length());
-        }
+    const auto placeIn = [&](const SweepWindow& placed) {
+        return image.update(hold, placed, false, engine.inputChannels(), image.length());
     };
-    const auto held = sweepWindow(placeThroughChanges(engine.timeline(),
-                                                      std::max(image.placedTo(), hold.beginIndex()),
-                                                      frozenEnd, frozenStamp, placeBefore),
-                                  frozenEnd, frozenRate, placedSpan, kMaxSweepSamples);
+    const auto held = placer.windowTo(image, hold, engine.timeline(), frozenEnd, frozenStamp,
+                                      frozenRate, placedSpan, false, placeIn);
     if (!held) {
         return;
     }
-    if (image.update(hold, *held, false, engine.inputChannels(), image.length())) {
+    if (placeIn(*held)) {
         imageWindow = held;
     }
 }
@@ -1879,23 +1820,17 @@ void Analyzer::Impl::catchUpToHold(Lane& lane)
     }
     // Through the positions not yet reached, as live: audio is placed where it was played.
     const double rate = lane.hold.sampleRate();
-    const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
-        if (const auto before = sweepWindow(previous, until, rate, placedSpan, kMaxSweepSamples)) {
-            ++counted.work.sweepUpdates;
-            (void)lane.image.update(lane.hold, *before, false, lane.hold.channels(), length,
-                                    laneView(lane, laneChannel(frameSettings)));
-        }
+    const auto placeIn = [&](const SweepWindow& placed) {
+        return lane.image.update(lane.hold, placed, false, lane.hold.channels(), length,
+                                 laneView(lane, laneChannel(frameSettings)));
     };
     const auto held =
-        sweepWindow(placeThroughChanges(lane.engine->timeline(),
-                                        std::max(lane.image.placedTo(), lane.hold.beginIndex()),
-                                        lane.hold.endIndex(), lane.hold.clock(), placeBefore),
-                    lane.hold.endIndex(), rate, placedSpan, kMaxSweepSamples);
+        placer.windowTo(lane.image, lane.hold, lane.engine->timeline(), lane.hold.endIndex(),
+                        lane.hold.clock(), rate, placedSpan, false, placeIn);
     if (!held) {
         return;
     }
-    if (lane.image.update(lane.hold, *held, false, lane.hold.channels(), length,
-                          laneView(lane, laneChannel(frameSettings)))) {
+    if (placeIn(*held)) {
         lane.window = held;
     }
 }

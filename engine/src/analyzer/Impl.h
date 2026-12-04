@@ -6,6 +6,7 @@
 #include "analyzer/Pacing.h"
 #include "analyzer/Readouts.h"
 #include "analyzer/Reads.h"
+#include "analyzer/SweepPlacer.h"
 #include "engine/Analyzer.h"
 
 #include <array>
@@ -319,6 +320,7 @@ private:
     analysis::FrameBody body;
     analysis::TrackReadouts readouts;
     analysis::Pacing pacing;
+    analysis::SweepPlacer placer;
     HoldBuffer hold;
     SweepImage image;
     std::optional<SweepWindow> imageWindow; // The window `image` was built for.
@@ -336,17 +338,6 @@ private:
     std::vector<std::uint64_t> liveEnds;
     std::vector<std::uint64_t> lastLiveEnds;
     [[nodiscard]] std::uint64_t laneSweepEdge(Lane& lane, const Lane& own);
-    // The position to place a sweep's audio up to `to` by. Its audio from `from` (where it was
-    // placed last) on is placed first part by part, by `placeBefore` up to each recorded change,
-    // by the position it was played at (Timeline::positionsSince); `fallback` before any record.
-    MusicalStamp
-    placeThroughChanges(const Timeline& timeline, std::uint64_t from, std::uint64_t to,
-                        const MusicalStamp& fallback,
-                        const std::function<void(const MusicalStamp&, std::uint64_t)>& placeBefore);
-    std::array<MusicalStamp, Timeline::kPositionChanges> positions; // placeThroughChanges' copy.
-    // The position to place a hold ending at `end` by: the one in effect there when a change was
-    // recorded after it (a jump still ahead of the playhead), `fallback` (the newest) otherwise.
-    MusicalStamp clockAt(const Timeline& timeline, std::uint64_t end, const MusicalStamp& fallback);
     // Live, in either time base: the channel counts and sample rates of this track and of each lane
     // shown, now and when the last frame was drawn, which are inputs too (formatsChanged).
     std::vector<std::uint64_t> liveFormats;
