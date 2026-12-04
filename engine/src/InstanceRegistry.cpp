@@ -16,6 +16,7 @@ void InstanceRegistry::add(const std::shared_ptr<Engine>& engine)
     const std::scoped_lock lock(mutex);
     std::erase_if(entries, [](const Entry& entry) { return entry.engine.expired(); });
     entries.push_back({.engine = engine, .serial = nextSerial++});
+    ++changes;
 }
 
 void InstanceRegistry::remove(const Engine& engine)
@@ -25,6 +26,20 @@ void InstanceRegistry::remove(const Engine& engine)
         const auto held = entry.engine.lock();
         return !held || held.get() == &engine;
     });
+    ++changes;
+}
+
+InstanceRegistry::Stamp InstanceRegistry::stamp() const
+{
+    const std::scoped_lock lock(mutex);
+    Stamp now{.changes = changes};
+    for (const Entry& entry : entries) {
+        if (const auto engine = entry.engine.lock()) {
+            ++now.alive;
+            now.trackVersions += engine->trackInfoVersion();
+        }
+    }
+    return now;
 }
 
 std::vector<Member> InstanceRegistry::members() const

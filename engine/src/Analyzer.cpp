@@ -111,7 +111,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         std::uint32_t laneSetId = 0;
         if (multi) {
             selectLanes(settings);
-            laneSetId = lanes.laneSet().id;
+            laneSetId = lanes.laneSetId();
         }
         // A track turned mono changes the channel the frame names, though no setting changed.
         const bool newFormat = !freeze.frozen() && formatsChanged(multi);
@@ -222,7 +222,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
     // only when its search can run: live with the transport playing, searches are spaced by audio,
     // so without new audio none would, and the frame drawn would be the same; and not while
     // another runs. Gains not measured for what is shown do, to begin measuring them.
-    const std::uint32_t laneSetId = multi ? lanes.laneSet().id : 0;
+    const std::uint32_t laneSetId = multi ? lanes.laneSetId() : 0;
     const bool inputs = inputsChanged(settings, command, laneSetId) || newFormat;
     resultsOnly = !inputs && (freeze.frozen() || !newAudio);
     bool changed = inputs || (compare.comparing() && compare.wantsFrame(newAudio));
@@ -455,7 +455,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
                                   std::vector<std::byte>& frame)
 {
     const std::uint64_t ownSerial = selectLanes(settings);
-    const std::uint32_t laneSetId = lanes.laneSet().id;
+    const std::uint32_t laneSetId = lanes.laneSetId();
 
     single.clearSweep(); // Single mode's sweep is not needed here; free its memory.
     const auto beatSpan = settings.enumValue<protocol::BeatSpan>(SettingId::kBeatSpan);

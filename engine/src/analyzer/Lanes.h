@@ -102,6 +102,8 @@ public:
     void setShown(const std::vector<std::uint64_t>& ids);
     // The lanes of the latest multi-track frames; the id changes whenever they do. Any thread.
     [[nodiscard]] LaneSet laneSet() const;
+    // That set's id alone, for the analysis worker, which chose it.
+    [[nodiscard]] std::uint32_t laneSetId() const { return setId; }
     // Every instance in the process as of the latest multi-track frame, and which are shown; none
     // (id 0) before the first. Any thread.
     [[nodiscard]] TrackList trackList() const;
@@ -109,10 +111,17 @@ public:
     // The tracks of the multi-track view: this instance's own and the others it shows, in the
     // host's order, at most kMaxShownTracks (the Compare view adds one lane, their sum).
     // Publishes their labels and the list of every instance, keeps each lane's state across
-    // frames, and holds each lane's audio while frozen. Returns the own lane's serial.
+    // frames, and holds each lane's audio while frozen. Returns the own lane's serial. Called at
+    // every step: the tracks are chosen again only when what they are chosen from changed (the
+    // instances, a track's name, colour or place in the host's order, the tracks ticked), so a
+    // step with nothing new reads a few counts and allocates nothing.
     std::uint64_t select(const Settings& settings);
     // Frees the lanes' sweeps and holds, outside the multi-track view.
-    void clear() { lanes.clear(); }
+    void clear()
+    {
+        lanes.clear();
+        chosenFrom.reset();
+    }
 
     [[nodiscard]] Lane& lane(std::uint64_t serial) { return *lanes.at(serial); }
     [[nodiscard]] const Lane& lane(std::uint64_t serial) const { return *lanes.at(serial); }
@@ -147,6 +156,22 @@ public:
                                                         protocol::ChannelView channel);
 
 private:
+    // What the tracks shown are chosen from, as counts of its changes.
+    struct ChosenFrom
+    {
+        InstanceRegistry::Stamp instances;
+        std::uint64_t ownTrack = 0; // This track's info: it is shown alone when not registered.
+        std::uint64_t shown = 0;    // The tracks ticked.
+
+        bool operator==(const ChosenFrom&) const = default;
+    };
+    // Chooses the tracks shown and their order, publishes them, and makes the lanes of those
+    // newly shown; `from` is what they are chosen from, read before it.
+    void choose(ChosenFrom from);
+    // What every step does for the lanes chosen: starts one over when its track's channel count
+    // changed, holds each at a freeze (again, when a hold was caught short) and releases the
+    // holds live.
+    void keepUp(const Settings& settings);
     void publishLanes(std::vector<LaneLabel> labels, std::vector<TrackEntry> tracks);
     // Where another track's lane is placed to: where this track's playhead stands, in the lane's
     // capture.
@@ -162,7 +187,9 @@ private:
     // Lanes by member serial, and their order on screen.
     std::map<std::uint64_t, std::unique_ptr<Lane>> lanes;
     std::vector<std::uint64_t> laneOrder;
-    std::uint64_t ownLane = 0; // Serial of this instance's lane.
+    std::uint64_t ownLane = 0;            // Serial of this instance's lane.
+    std::optional<ChosenFrom> chosenFrom; // None: not chosen yet, or cleared since.
+    std::uint32_t setId = 0;              // published.id, as the worker last set it.
     mutable std::mutex laneMutex;
     LaneSet published;
     TrackList publishedTracks;

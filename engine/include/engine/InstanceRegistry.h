@@ -47,6 +47,21 @@ public:
     // creation order; each with its number among the instances on its track.
     [[nodiscard]] std::vector<Member> members() const;
 
+    // What members() answers from, as counts: equal to an earlier one, members() would answer as
+    // it did then. For a reader that keeps what it made of the members (the multi-track view's
+    // lanes) to know when to ask again, at the cost of a lock and a count an instance, with no
+    // name copied and nothing allocated. Read before members(): a change that lands between the
+    // two is then seen at the next read.
+    struct Stamp
+    {
+        std::uint64_t changes = 0;       // Instances added and removed, ever.
+        std::size_t alive = 0;           // Those that have not ended (one may end unremoved).
+        std::uint64_t trackVersions = 0; // The sum of their track infos' versions.
+
+        bool operator==(const Stamp&) const = default;
+    };
+    [[nodiscard]] Stamp stamp() const;
+
 private:
     struct Entry
     {
@@ -57,6 +72,7 @@ private:
     mutable std::mutex mutex;
     std::vector<Entry> entries;
     std::uint64_t nextSerial = 1;
+    std::uint64_t changes = 0;
 };
 
 } // namespace orizon::engine
