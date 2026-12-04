@@ -7,6 +7,7 @@ import type { TrackEntry } from "../../protocol/src/messages.ts";
 import type { SettingsStore } from "./store/settings-store.ts";
 import type { MeterValues } from "./view/cursors.ts";
 import type { LaneSets } from "./view/lane-sets.ts";
+import type { ViewName } from "./view/screen-state.ts";
 import type { Shown } from "./view/shown.ts";
 import type { ViewWindow } from "./view/zoom.ts";
 
@@ -26,6 +27,12 @@ export interface PageState {
   readonly laneSets: LaneSets;
   // Every Sineless instance in the host, as the tracks message lists them.
   readonly tracks: readonly TrackEntry[];
+  // The track's channels, from the snapshot: 1 on a mono track.
+  readonly inputChannels: number;
+  // The views asked for, as Single's Channels list ticks them.
+  readonly askedViews: readonly ViewName[];
+  // Multi is asked for: lanes of the tracks ticked, with or without Compare.
+  readonly multiMode: boolean;
   // Compare is on show: switched on, in Multi. It keeps its state in Single.
   readonly compareMode: boolean;
   // Whether the editor draws the traces itself (macOS), as its snapshot said.
