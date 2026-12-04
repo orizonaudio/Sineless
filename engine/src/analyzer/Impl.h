@@ -13,6 +13,7 @@
 #include "analyzer/Reads.h"
 #include "analyzer/SingleView.h"
 #include "analyzer/SweepPlacer.h"
+#include "analyzer/WindowPlacement.h"
 #include "engine/Analyzer.h"
 
 #include <array>
@@ -108,13 +109,11 @@ private:
     analysis::Compare compare;
     analysis::LaneFrames laneFrames;
     analysis::SingleView single;
-    TriggerState trigger;
+    analysis::WindowPlacement placement;
 
     // A Beats frame saying the host has not reported a tempo was the last sent: whether it was
     // frozen.
     std::optional<bool> sentNoTempo;
-    std::optional<Window> lastLive;
-    std::optional<Window> lastShown;
     // Trigger or Free, live: the capture end of this track and of each lane shown, now and when the
     // last frame was drawn. A frame with the same ends and the same inputs would be the same.
     std::vector<std::uint64_t> liveEnds;
@@ -132,7 +131,6 @@ private:
     std::uint64_t advancedCaptured = 0;
     Settings frameSettings; // The settings of the frame being produced.
     std::vector<float> readScratch;
-    std::vector<float> triggerSamples;
     std::vector<float> scratch;
 };
 
