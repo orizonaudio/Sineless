@@ -974,7 +974,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
             const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
                 if (const auto before =
                         sweepWindow(previous, until, sampleRate, beatSpan, kMaxSweepSamples)) {
-                    ++workDone.sweepUpdates;
+                    ++counted.work.sweepUpdates;
                     (void)image.update(ring, *before, false, channels);
                 }
             };
@@ -983,7 +983,7 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
                                                 std::max(image.placedTo(), ring.beginIndex()), end,
                                                 engine.timeline().latest(), placeBefore),
                             end, sampleRate, beatSpan, kMaxSweepSamples);
-            ++workDone.sweepUpdates;
+            ++counted.work.sweepUpdates;
             if (!live || !image.update(ring, *live, false, channels)) {
                 return false;
             }
@@ -1101,8 +1101,8 @@ bool Analyzer::Impl::produceFrame(std::vector<std::byte>& frame)
         triggerSamples.resize(static_cast<std::size_t>(end - first));
         scratch.resize(std::max(scratch.size(), triggerSamples.size()));
         const ChannelView triggerView = triggerViewFor(settings, multi);
-        if (!readSamples(ring, engine.inputChannels(), triggerView, first, triggerSamples,
-                         scratch)) {
+        if (!counted.readSamples(ring, engine.inputChannels(), triggerView, first, triggerSamples,
+                                 scratch)) {
             return false;
         }
         const TriggerDecision decision = trigger.decide(
@@ -1272,9 +1272,10 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
         const auto view = static_cast<ChannelView>(index);
         // Reads for the view's columns: a sweep's or a free-running window's.
         const auto read = [&](std::uint64_t first, std::span<float> destination) {
-            workDone.samplesReduced += destination.size();
+            counted.work.samplesReduced += destination.size();
             readScratch.resize(std::max(readScratch.size(), destination.size()));
-            return readSamples(source, inputChannels, view, first, destination, readScratch);
+            return counted.readSamples(source, inputChannels, view, first, destination,
+                                       readScratch);
         };
         if (synced) {
             ColumnReduction& reduction = viewReductions.at(index);
@@ -1341,15 +1342,15 @@ bool Analyzer::Impl::render(const SampleSource& source, const Settings& settings
                            static_cast<std::int64_t>(crop.offset),
                        viewSamples, scratch, [&](std::int64_t from, std::span<float> destination) {
                            readScratch.resize(std::max(readScratch.size(), destination.size()));
-                           return readSamples(source, inputChannels, view,
-                                              start + static_cast<std::uint64_t>(from), destination,
-                                              readScratch);
+                           return counted.readSamples(source, inputChannels, view,
+                                                      start + static_cast<std::uint64_t>(from),
+                                                      destination, readScratch);
                        })) {
             return false;
         }
         const std::span<const float> visible = viewSamples;
         header.invalidLanes |= holdsInvalid(shownPart(visible, crop)) ? 1U : 0U;
-        workDone.samplesReduced += visible.size();
+        counted.work.samplesReduced += visible.size();
         header.mode = reduceToColumns(visible, crop.lead, crop.trail, columns, reduced, kNoSeam,
                                       &columnPeaks);
         pointCount = header.mode == protocol::FrameMode::kMinMax ? columns : visible.size();
@@ -1439,7 +1440,7 @@ BlockStats::Reader Analyzer::Impl::statsReader(const SampleSource& source, int c
 {
     return [this, &source, channels, view](std::size_t first, std::span<float> destination) {
         readScratch.resize(std::max(readScratch.size(), destination.size()));
-        return readSamples(source, channels, view, first, destination, readScratch);
+        return counted.readSamples(source, channels, view, first, destination, readScratch);
     };
 }
 
@@ -1509,11 +1510,12 @@ MeterBlocks::Reader Analyzer::Impl::meterReader(const SampleSource& source, int 
         readScratch.resize(std::max({readScratch.size(), into.size(), left.size()}));
         // Each as asked for: the readout channel alone while the levels alone are measured, Left
         // and Right alone where only the K-weighting is.
-        return (into.empty() || readSamples(source, channels, view, from, into, readScratch)) &&
-               (left.empty() ||
-                readSamples(source, channels, ChannelView::kLeft, from, left, readScratch)) &&
-               (right.empty() ||
-                readSamples(source, channels, ChannelView::kRight, from, right, readScratch));
+        return (into.empty() ||
+                counted.readSamples(source, channels, view, from, into, readScratch)) &&
+               (left.empty() || counted.readSamples(source, channels, ChannelView::kLeft, from,
+                                                    left, readScratch)) &&
+               (right.empty() || counted.readSamples(source, channels, ChannelView::kRight, from,
+                                                     right, readScratch));
     };
 }
 
@@ -1535,7 +1537,7 @@ std::optional<Readouts> Analyzer::Impl::measureWindow(const SampleSource& source
         spotMeter.clear();
         meterView.resize(count);
         readScratch.resize(std::max(readScratch.size(), count));
-        if (!readSamples(source, channels, view, first, meterView, readScratch)) {
+        if (!counted.readSamples(source, channels, view, first, meterView, readScratch)) {
             return std::nullopt;
         }
         const BlockStats::Block levels = measureBlock(meterView);
@@ -1842,7 +1844,7 @@ bool Analyzer::Impl::placeLanes(const Settings& settings, protocol::BeatSpan spa
             const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
                 if (const auto before =
                         sweepWindow(previous, until, rate, span, kMaxSweepSamples)) {
-                    ++workDone.sweepUpdates;
+                    ++counted.work.sweepUpdates;
                     (void)lane.image.update(ring, *before, false, lane.engine->inputChannels(),
                                             sharedLength(serial, *before), laneView(lane, channel));
                 }
@@ -1852,7 +1854,7 @@ bool Analyzer::Impl::placeLanes(const Settings& settings, protocol::BeatSpan spa
                                                 std::max(lane.image.placedTo(), ring.beginIndex()),
                                                 end, lane.engine->timeline().latest(), placeBefore),
                             end, rate, span, kMaxSweepSamples);
-            ++workDone.sweepUpdates;
+            ++counted.work.sweepUpdates;
             const std::uint64_t length = sweep ? sharedLength(serial, *sweep) : 0;
             // Rebuilt only to take the shared length; otherwise the image keeps its own through
             // small changes.
@@ -2040,7 +2042,7 @@ void Analyzer::Impl::advance()
     const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
         if (const auto before =
                 sweepWindow(previous, until, engine.sampleRate(), beatSpan, kMaxSweepSamples)) {
-            ++workDone.sweepUpdates;
+            ++counted.work.sweepUpdates;
             (void)image.update(ring, *before, false, engine.inputChannels());
         }
     };
@@ -2048,7 +2050,7 @@ void Analyzer::Impl::advance()
         placeThroughChanges(engine.timeline(), std::max(image.placedTo(), ring.beginIndex()), end,
                             engine.timeline().latest(), placeBefore),
         end, engine.sampleRate(), beatSpan, kMaxSweepSamples);
-    ++workDone.sweepUpdates;
+    ++counted.work.sweepUpdates;
     if (sweep && image.update(ring, *sweep, false, engine.inputChannels())) {
         imageWindow = sweep;
         placedSpan = beatSpan;
@@ -2255,7 +2257,7 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
         // may hold both captured channels); aligned, through its alignment, as the difference
         // reads it.
         const auto read = [&](std::size_t first, std::span<float> destination) {
-            workDone.samplesReduced += destination.size();
+            counted.work.samplesReduced += destination.size();
             const std::int64_t position = blockStart(crop) + static_cast<std::int64_t>(first);
             if (feed.aligned) {
                 onePart.assign(1, feed);
@@ -2265,9 +2267,9 @@ bool Analyzer::Impl::produceLanes(const Settings& settings, const Commands& comm
             laneScratch.resize(std::max(laneScratch.size(), destination.size()));
             return readWrapped(
                 [&](std::uint64_t from, std::span<float> part) {
-                    return readSamples(lane.image,
-                                       imageChannels(lane.image, lane.engine->inputChannels()),
-                                       channel, from, part, laneScratch);
+                    return counted.readSamples(
+                        lane.image, imageChannels(lane.image, lane.engine->inputChannels()),
+                        channel, from, part, laneScratch);
                 },
                 count, position, destination);
         };
@@ -2431,7 +2433,7 @@ void Analyzer::Impl::catchUpImageToHold()
     const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
         if (const auto before =
                 sweepWindow(previous, until, frozenRate, placedSpan, kMaxSweepSamples)) {
-            ++workDone.sweepUpdates;
+            ++counted.work.sweepUpdates;
             (void)image.update(hold, *before, false, engine.inputChannels(), image.length());
         }
     };
@@ -2461,7 +2463,7 @@ void Analyzer::Impl::catchUpToHold(Lane& lane)
     const double rate = lane.hold.sampleRate();
     const auto placeBefore = [&](const MusicalStamp& previous, std::uint64_t until) {
         if (const auto before = sweepWindow(previous, until, rate, placedSpan, kMaxSweepSamples)) {
-            ++workDone.sweepUpdates;
+            ++counted.work.sweepUpdates;
             (void)lane.image.update(lane.hold, *before, false, lane.hold.channels(), length,
                                     laneView(lane, laneChannel(frameSettings)));
         }
@@ -2621,9 +2623,10 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
             const auto values = lane.roll.update(
                 gridOrigin(laneStart), window.firstColumn, window.grid,
                 [&](std::uint64_t first, std::span<float> destination) {
-                    workDone.samplesReduced += destination.size();
+                    counted.work.samplesReduced += destination.size();
                     readScratch.resize(std::max(readScratch.size(), destination.size()));
-                    return readSamples(*source, channels, channel, first, destination, readScratch);
+                    return counted.readSamples(*source, channels, channel, first, destination,
+                                               readScratch);
                 });
             header.mode = protocol::FrameMode::kMinMax;
             pointCount = columns;
@@ -2641,15 +2644,15 @@ bool Analyzer::Impl::renderLanes(const SampleSource& ownSource, const Window& wi
             viewSamples, scratch,
             [&](std::int64_t from, std::span<float> destination) {
                 readScratch.resize(std::max(readScratch.size(), destination.size()));
-                (void)readSamplesHeld(*source, channels, channel,
-                                      laneStart + static_cast<std::uint64_t>(from), destination,
-                                      readScratch);
+                (void)counted.readSamplesHeld(*source, channels, channel,
+                                              laneStart + static_cast<std::uint64_t>(from),
+                                              destination, readScratch);
                 return true;
             },
             laneSource.none);
         const std::span<const float> visible = viewSamples;
         header.invalidLanes |= holdsInvalid(shownPart(visible, crop)) ? laneBit(index) : 0U;
-        workDone.samplesReduced += visible.size();
+        counted.work.samplesReduced += visible.size();
         header.mode = reduceToColumns(visible, crop.lead, crop.trail, columns, reduced, kNoSeam,
                                       &columnPeaks);
         pointCount = header.mode == protocol::FrameMode::kMinMax ? columns : visible.size();
@@ -3016,7 +3019,7 @@ void Analyzer::Impl::lineUpChanges(std::size_t laneIndex, std::size_t length, Re
         const std::span<float> read =
             std::span(alignScratch)
                 .subspan(static_cast<std::size_t>(begin), static_cast<std::size_t>(stop - begin));
-        workDone.samplesSummed += read.size();
+        counted.work.samplesSummed += read.size();
         readLaneImage(laneIndex, length, static_cast<std::uint64_t>(source + begin), read);
         addFiltered(*feed.taps, alignScratch.data(), 1.0f, lined.values);
     }
@@ -3050,10 +3053,10 @@ Analyzer::Impl::Positions Analyzer::Impl::addAlignedPart(const LaneSource& lane,
     const auto count = static_cast<std::size_t>(stop - begin);
     alignScratch.resize(count + static_cast<std::size_t>(reads));
     readScratch.resize(std::max(readScratch.size(), alignScratch.size()));
-    workDone.samplesSummed += alignScratch.size();
+    counted.work.samplesSummed += alignScratch.size();
     // All of it or none: a capture that moved on over it during the copy has it no more.
-    if (!readSamples(*lane.source, lane.channels, laneChannel(frameSettings),
-                     static_cast<std::uint64_t>(base + begin), alignScratch, readScratch)) {
+    if (!counted.readSamples(*lane.source, lane.channels, laneChannel(frameSettings),
+                             static_cast<std::uint64_t>(base + begin), alignScratch, readScratch)) {
         return {};
     }
     const std::span<float> held = into.subspan(static_cast<std::size_t>(begin), count);
@@ -3074,7 +3077,7 @@ bool Analyzer::Impl::continueMatchSearch(double liveRate)
     }
     const std::uint64_t before = matchSearch.work();
     const bool ended = matchSearch.step(kMatchSearchWork);
-    workDone.searchWork += matchSearch.work() - before;
+    counted.work.searchWork += matchSearch.work() - before;
     if (!ended) {
         matchesPending = true; // Frames go on until it ends, frozen too.
         return false;
@@ -3139,22 +3142,6 @@ Analyzer::Impl::SumPart Analyzer::Impl::alignedPart(std::size_t lane, float sign
     return part;
 }
 
-bool Analyzer::Impl::readSamples(const SampleSource& source, int inputChannels, ChannelView view,
-                                 std::uint64_t start, std::span<float> destination,
-                                 std::span<float> working)
-{
-    workDone.samplesRead += destination.size();
-    return readView(source, inputChannels, view, start, destination, working);
-}
-
-bool Analyzer::Impl::readSamplesHeld(const SampleSource& source, int inputChannels,
-                                     ChannelView view, std::uint64_t start,
-                                     std::span<float> destination, std::span<float> working)
-{
-    workDone.samplesRead += destination.size();
-    return readViewHeld(source, inputChannels, view, start, destination, working);
-}
-
 void Analyzer::Impl::readLaneImage(std::size_t index, std::size_t length, std::uint64_t from,
                                    std::span<float> into)
 {
@@ -3162,8 +3149,8 @@ void Analyzer::Impl::readLaneImage(std::size_t index, std::size_t length, std::u
     // Another track's image holds the lane channel alone; this track's, its captured channels.
     laneScratch.resize(std::max(laneScratch.size(), into.size()));
     if (lane.image.length() != length ||
-        !readSamples(lane.image, imageChannels(lane.image, lane.engine->inputChannels()),
-                     laneView(lane, laneChannel(frameSettings)), from, into, laneScratch)) {
+        !counted.readSamples(lane.image, imageChannels(lane.image, lane.engine->inputChannels()),
+                             laneView(lane, laneChannel(frameSettings)), from, into, laneScratch)) {
         std::ranges::fill(into, 0.0f);
     }
 }
@@ -3208,7 +3195,7 @@ void Analyzer::Impl::readSum(const std::vector<SumPart>& parts, std::size_t leng
             return std::span(alignScratch)
                 .subspan(static_cast<std::size_t>(begin), static_cast<std::size_t>(stop - begin));
         }();
-        workDone.samplesSummed += read.size();
+        counted.work.samplesSummed += read.size();
         readLaneImage(part.lane, length, static_cast<std::uint64_t>(source + begin), read);
         if (part.taps) {
             addFiltered(*part.taps, alignScratch.data(), part.gain, into);
@@ -3267,9 +3254,9 @@ void Analyzer::Impl::readSumBlock(const std::vector<SumPart>& parts, std::size_t
             // Within an image of this length, on one of its channels: the read cannot fail.
             (void)readWrapped(
                 [&](std::uint64_t first, std::span<float> destination) {
-                    return readSamples(lane.image, channels,
-                                       laneView(lane, laneChannel(frameSettings)), first,
-                                       destination, marginScratch);
+                    return counted.readSamples(lane.image, channels,
+                                               laneView(lane, laneChannel(frameSettings)), first,
+                                               destination, marginScratch);
                 },
                 length, from, marginSamples);
             for (std::size_t i = 0; i < margin.size(); ++i) {
@@ -3448,7 +3435,7 @@ void Analyzer::Impl::appendComparison(FrameHeaderValues& header, const Crop& cro
         playheadShown ? windowSamples : std::min(windowSamples, end - first);
     // Positions [searchEnd - searchCount, searchEnd), the part before 0 from the right edge.
     const auto readSearch = [&](std::size_t index, std::span<float> into) {
-        workDone.samplesSearched += into.size();
+        counted.work.samplesSearched += into.size();
         const std::size_t wrapped = searchCount > searchEnd ? searchCount - searchEnd : 0;
         readLaneImage(index, length, length - wrapped, into.first(wrapped));
         readLaneImage(index, length, searchEnd + wrapped - searchCount, into.subspan(wrapped));
@@ -3458,7 +3445,7 @@ void Analyzer::Impl::appendComparison(FrameHeaderValues& header, const Crop& cro
         matchTrack.resize(searchCount);
         readSearch(ownIndex, matchOwn);
         readSearch(*lane, matchTrack);
-        ++workDone.matchSearches;
+        ++counted.work.matchSearches;
         matchSearch.start(matchOwn, matchTrack, difference ? alignOffset : maxOffset, block,
                           difference);
         searchAligning = difference;
@@ -3634,7 +3621,7 @@ void Analyzer::Impl::appendComparison(FrameHeaderValues& header, const Crop& cro
 
     // The sum lane's columns.
     const auto readVisibleSum = [&](std::size_t from, std::span<float> into) {
-        workDone.samplesReduced += into.size();
+        counted.work.samplesReduced += into.size();
         readSumBlock(parts, length, blockStart(crop) + static_cast<std::int64_t>(from), into);
         return true;
     };
@@ -3697,7 +3684,7 @@ bool Analyzer::Impl::addPartFrom(const Read& read, const SumPart& part, std::siz
         return true;
     }
     sumScratch.resize(static_cast<std::size_t>(stop - begin));
-    workDone.samplesSummed += sumScratch.size();
+    counted.work.samplesSummed += sumScratch.size();
     const std::ptrdiff_t from = source + begin;
     const bool held = read(part.lane, static_cast<std::uint64_t>(from), sumScratch);
     for (std::ptrdiff_t i = begin; i < stop; ++i) {
@@ -3735,9 +3722,9 @@ bool Analyzer::Impl::stepGainJob()
     // Lane `index`'s lane channel where the window was when the gains began.
     const auto readJobWindow = [&](std::size_t index, std::uint64_t from, std::span<float> into) {
         readScratch.resize(std::max(readScratch.size(), into.size()));
-        return readSamplesHeld(*laneSources[index].source, laneSources[index].channels,
-                               laneChannel(frameSettings), gainJob.laneStarts[index] + from, into,
-                               readScratch);
+        return counted.readSamplesHeld(*laneSources[index].source, laneSources[index].channels,
+                                       laneChannel(frameSettings), gainJob.laneStarts[index] + from,
+                                       into, readScratch);
     };
     laneSamples.resize(laneOrder.size());
     fixedLanes.resize(laneOrder.size());
@@ -3803,7 +3790,7 @@ bool Analyzer::Impl::stepGainJob()
         const std::uint64_t before = gainJob.measure.work();
         const bool ended = gainJob.measure.step(budget);
         const std::uint64_t passed = gainJob.measure.work() - before;
-        workDone.gainWork += passed;
+        counted.work.gainWork += passed;
         budget -= static_cast<std::size_t>(std::min<std::uint64_t>(budget, passed));
         if (!ended) {
             continue;
@@ -3892,8 +3879,8 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
     const auto readLaneWindow = [&](std::size_t index, std::uint64_t from, std::span<float> into) {
         const LaneSource& lane = laneSources[index];
         readScratch.resize(std::max(readScratch.size(), into.size()));
-        return readSamplesHeld(*lane.source, lane.channels, channel, lane.start + from, into,
-                               readScratch);
+        return counted.readSamplesHeld(*lane.source, lane.channels, channel, lane.start + from,
+                                       into, readScratch);
     };
 
     const auto addPart = [&](const SumPart& part, std::size_t position, std::span<float> into) {
@@ -3944,13 +3931,13 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
         // track's turn, so the others are searched first, but is tried again soon rather than at
         // the next refresh.
         const auto readSearch = [&](std::size_t index, std::span<float> into) {
-            workDone.samplesSearched += into.size();
+            counted.work.samplesSearched += into.size();
             // A position before the window wraps, as the lane's start plus it does back.
             return readLaneWindow(index, static_cast<std::uint64_t>(searchFrom), into);
         };
         if (searchTo > searchFrom && readSearch(ownIndex, matchOwn) &&
             readSearch(*lane, matchTrack)) {
-            ++workDone.matchSearches;
+            ++counted.work.matchSearches;
             matchSearch.start(matchOwn, matchTrack, maxOffset, block, difference);
             searchAligning = difference;
             searchingSerial = laneOrder[*lane];
@@ -4050,7 +4037,7 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
         frameData.insert(frameData.end(), values.begin(), values.end());
     };
     const auto addVisible = [&](std::span<const float> samples) {
-        workDone.samplesReduced += samples.size();
+        counted.work.samplesReduced += samples.size();
         header.mode = reduceToColumns(samples, crop.lead, crop.trail, columns, reduced, kNoSeam,
                                       &columnPeaks);
         pointCount = header.mode == protocol::FrameMode::kMinMax ? columns : samples.size();
@@ -4095,7 +4082,7 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
             addColumns(roll.update(
                 laneStart - window.grid.boundary(window.firstColumn), window.firstColumn,
                 window.grid, [&](std::uint64_t from, std::span<float> destination) {
-                    workDone.samplesReduced += destination.size();
+                    counted.work.samplesReduced += destination.size();
                     return readLane(static_cast<std::int64_t>(from - laneStart), destination);
                 }));
             header.invalidLanes |= roll.holdsInvalid() ? laneBit(lane) : 0U;
@@ -4207,7 +4194,7 @@ void Analyzer::Impl::renderCompare(FrameHeaderValues header, const Window& windo
                 // Within the window, the sum as drawn; past its ends (a column's neighbours), the
                 // parts' audio there as held. Held only if every part holds all of it, so a
                 // column that read a neighbour not held is reduced again once it is.
-                workDone.samplesReduced += destination.size();
+                counted.work.samplesReduced += destination.size();
                 const std::int64_t position =
                     static_cast<std::int64_t>(from) - static_cast<std::int64_t>(start);
                 const auto size = static_cast<std::int64_t>(destination.size());

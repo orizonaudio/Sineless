@@ -1,5 +1,6 @@
 #pragma once
 
+#include "analyzer/Reads.h"
 #include "engine/Analyzer.h"
 
 #include <array>
@@ -61,7 +62,7 @@ public:
     [[nodiscard]] TrackList trackList() const;
 
     // The work done so far. On the analysis worker, like produce().
-    [[nodiscard]] const AnalysisWork& work() const { return workDone; }
+    [[nodiscard]] const AnalysisWork& work() const { return counted.work; }
 
 private:
     struct Commands
@@ -229,13 +230,6 @@ private:
     static Reach reachOf(const std::vector<SumPart>& parts);
 
     Commands takeCommands();
-    // readView and readViewHeld (ChannelViews.h), counted in AnalysisWork::samplesRead.
-    [[nodiscard]] bool readSamples(const SampleSource& source, int inputChannels,
-                                   protocol::ChannelView view, std::uint64_t start,
-                                   std::span<float> destination, std::span<float> working);
-    bool readSamplesHeld(const SampleSource& source, int inputChannels, protocol::ChannelView view,
-                         std::uint64_t start, std::span<float> destination,
-                         std::span<float> working);
     std::uint64_t selectLanes(const Settings& settings);
     // Live: places each lane's new audio into its sweep. True if any lane changed.
     [[nodiscard]] bool inputsChanged(const Settings& settings, const Commands& command,
@@ -389,7 +383,7 @@ private:
 
     Engine& engine;
     const InstanceRegistry& registry;
-    AnalysisWork workDone;
+    analysis::Reads counted;
     HoldBuffer hold;
     SweepImage image;
     std::optional<SweepWindow> imageWindow; // The window `image` was built for.
