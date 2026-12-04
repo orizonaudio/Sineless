@@ -19,7 +19,6 @@ import {
   toolbarHeight,
 } from "../../protocol/src/limits.ts";
 import type {
-  ErrorMessage,
   SettingValue,
   TraceViewMessage,
   TrackEntry,
@@ -34,6 +33,7 @@ import type {
   SettingName,
 } from "../../protocol/src/settings.ts";
 import type { Backend } from "./bridge/backend.ts";
+import { element, rgba, token } from "./dom.ts";
 import { CheckList } from "./components/check-list.ts";
 import { cutName, fitCutNames } from "./components/cut-name.ts";
 import { DragField } from "./components/drag-field.ts";
@@ -55,13 +55,8 @@ import {
   traceInScreenLane,
   type SumCancellation,
 } from "./render/trace-geometry.ts";
-import {
-  TraceMemoryError,
-  TraceRenderer,
-  type Rgba,
-  type TraceStyle,
-  type TraceView,
-} from "./render/trace-renderer.ts";
+import { DrawingState } from "./render/drawing-state.ts";
+import type { Rgba, TraceStyle, TraceView } from "./render/trace-renderer.ts";
 import type { SettingsStore } from "./store/settings-store.ts";
 import { amplitudeLabels, timeLabels } from "./view/axis-labels.ts";
 import {
@@ -162,17 +157,8 @@ import {
   type ViewName,
 } from "./view/screen-state.ts";
 
-// What the page says when the traces cannot be drawn (DESIGN.md §8): no WebGL2, or the graphics
-// memory for the traces refused, which also comes when the window grows; and, while the macOS
-// editor draws them, its native drawing stopped for good.
-export const graphicsMessages = {
-  noWebGL2:
-    "This system gives the editor no WebGL 2 graphics to draw the traces with. Updating the graphics driver may help. Audio still passes through unchanged.",
-  memory:
-    "The system's graphics could not give the editor the memory to draw the traces. Reopening the editor may help. Audio still passes through unchanged.",
-  // macOS native drawing stopped for good this session (a removed GPU, persistent errors).
-  lost: "The system's graphics stopped drawing the traces. Close and reopen the editor to draw them again. Audio still passes through unchanged.",
-};
+// The texts shown when the traces cannot be drawn, for the tests that read them.
+export { graphicsMessages } from "./render/drawing-state.ts";
 
 const viewHelp: Record<ViewName, HelpTopic> = {
   left: "viewLeft",
@@ -232,27 +218,6 @@ interface ChoiceSummary {
 const placedByStyle = new Set<string>(["about-popover", "grid-popover"]);
 // The hover readout keeps this far (CSS px) from the pointer.
 const hoverOffset = 14;
-
-function element(id: string): HTMLElement {
-  const found = document.getElementById(id);
-  if (found === null) {
-    throw new Error(`Missing element #${id}`);
-  }
-  return found;
-}
-
-function token(name: string): string {
-  return getComputedStyle(document.documentElement)
-    .getPropertyValue(name)
-    .trim();
-}
-
-function rgba(color: string): Rgba {
-  const hex = color.replace("#", "");
-  const value = (offset: number) =>
-    parseInt(hex.slice(offset, offset + 2), 16) / 255;
-  return [value(0), value(2), value(4), 1];
-}
 
 // A lane's name as it is shown wherever a lane is named: the name alone, or, for one of several
 // instances on a track, the name with its number small and lowered after it (styled, as the
@@ -322,16 +287,8 @@ export class OscilloscopeApp {
   private readonly screen = element("screen");
   private readonly gridCanvas = element("grid") as HTMLCanvasElement;
   private readonly traceCanvas = element("trace") as HTMLCanvasElement;
-  // Undefined while the web view gives the page no WebGL2 or has lost its context: the traces
-  // are not drawn, and the message says why.
-  private renderer: TraceRenderer | undefined;
-  // Makes the renderer, once the first snapshot has said whether the editor draws the traces
-  // instead; undefined once chosen.
-  private makeRenderer: (() => void) | undefined;
-  private graphicsMessage = false; // Whether the message shown is about the graphics.
-  // Whether an engine error is shown. Until a snapshot clears it, it outranks the graphics message:
-  // it says why the screen is empty and what to do, and the engine does not send it again.
-  private engineError = false;
+  // The page's own drawing of the traces, and the messages over the screen.
+  private readonly drawing: DrawingState;
   // macOS: the editor draws the traces itself (snapshot.nativeTraces), and the page sends it what
   // only the page knows, at most once per animation frame and only when it changed.
   private nativeTraces = false;
@@ -344,9 +301,6 @@ export class OscilloscopeApp {
   private lastTraceView = "";
   // The screen's size and the pixel ratio the canvases were last sized for.
   private sized: { width: number; height: number; ratio: number } | undefined;
-  // Native drawing stopped for good this session: never cleared, so a snapshot read before the
-  // editor's message, or a reloaded page, can only show it.
-  private nativeGraphicsLost = false;
   private traceStyle: TraceStyle | undefined;
   private readonly loop: RenderLoop;
   // What the frame on screen says (shown.ts): worked out again whenever the frame, the lane sets
@@ -531,43 +485,14 @@ export class OscilloscopeApp {
       view: this.view,
       ...this.highlightIndex(),
     });
-    // In native mode the page creates no WebGL context: the editor draws the traces under it.
-    this.makeRenderer = () => {
-      this.renderer = this.createRenderer(style, traceView);
-    };
-    // A lost context comes back only if the page says it will rebuild what it draws with (the
-    // WebGL specification, "The Context Lost Event"); until then nothing is drawn.
-    this.traceCanvas.addEventListener("webglcontextlost", (event) => {
-      event.preventDefault();
-      this.renderer = undefined;
-      this.showGraphicsMessage(
-        "The system's graphics stopped drawing the traces. They return when it recovers.",
-      );
-    });
-    this.traceCanvas.addEventListener("webglcontextrestored", () => {
-      this.renderer = this.createRenderer(style, traceView);
-      if (this.renderer !== undefined && this.graphicsMessage) {
-        this.graphicsMessage = false;
-        element("message").hidden = true;
-      }
-      // The restored canvas starts empty, and while frozen no frame may come to fill it.
+    this.drawing = new DrawingState(this.traceCanvas, style, traceView, () => {
       this.loop.invalidate();
     });
     this.loop = new RenderLoop(
       (callback) => requestAnimationFrame(callback),
       {
         draw: (frame, tickTime) => {
-          try {
-            this.renderer?.draw(frame, tickTime);
-          } catch (error) {
-            if (!(error instanceof TraceMemoryError)) {
-              throw error;
-            }
-            // After a resize, or when more traces are shown than the coverage targets made hold,
-            // the graphics memory for them was refused.
-            this.renderer = undefined;
-            this.showGraphicsMessage(graphicsMessages.memory);
-          }
+          this.drawing.draw(frame, tickTime);
           this.showSweep(frame);
         },
       },
@@ -2605,16 +2530,6 @@ export class OscilloscopeApp {
     };
   }
 
-  // Native drawing stopped for good: what to do, unless an engine error outranks it.
-  private showNativeGraphicsLost(): void {
-    if (this.engineError) {
-      return;
-    }
-    element("message-title").textContent = "Graphics unavailable";
-    element("message-text").textContent = graphicsMessages.lost;
-    element("message").hidden = false;
-  }
-
   // ----- Engine events -----
 
   private listenToBackend(): void {
@@ -2660,7 +2575,7 @@ export class OscilloscopeApp {
       this.refresh(this.passDue());
     });
     this.backend.on("error", (message) => {
-      this.showError(message);
+      this.drawing.showError(message);
     });
     this.backend.on("tracks", (message) => {
       this.tracks = message.tracks;
@@ -2693,27 +2608,16 @@ export class OscilloscopeApp {
         "frame-barcode",
         this.frameBarcode,
       );
-      this.engineError = false;
-      element("message").hidden = !this.graphicsMessage;
+      this.drawing.engineAnswered();
       // The track's channels decide what the Channels list, the Measure row and the Source row
       // offer, and are no setting: they come here.
       this.inputChannels = message.inputChannels;
       this.updateViewList();
       this.drawScreen();
-      // Chosen at the first snapshot, never again: the editor decides before it, for the session.
-      if (this.makeRenderer !== undefined) {
-        if (!this.nativeTraces) {
-          this.makeRenderer();
-        }
-        this.makeRenderer = undefined;
+      if (this.drawing.chooseRenderer(this.nativeTraces)) {
         this.loop.invalidate();
       }
-      if (message.nativeGraphicsLost === true) {
-        this.nativeGraphicsLost = true;
-      }
-      if (this.nativeGraphicsLost) {
-        this.showNativeGraphicsLost();
-      }
+      this.drawing.nativeDrawing(message.nativeGraphicsLost === true);
       this.refresh();
     });
     // What the editor says of itself: shown as it says it, never worked out by the page.
@@ -2722,8 +2626,7 @@ export class OscilloscopeApp {
       element("contact-row").hidden = !message.contact;
     });
     this.backend.on("nativeGraphicsLost", () => {
-      this.nativeGraphicsLost = true;
-      this.showNativeGraphicsLost();
+      this.drawing.nativeDrawing(true);
     });
   }
 
@@ -2916,57 +2819,5 @@ export class OscilloscopeApp {
       `${String(folded.length)} more: ${folded.map((chip) => chip.text).join(", ")}`,
     );
     host.replaceChildren(...nodes.slice(0, shown), more);
-  }
-
-  // The renderer, or undefined with the message shown when the web view gives the page no
-  // WebGL2 or the shaders do not build.
-  private createRenderer(
-    style: TraceStyle,
-    view: () => TraceView,
-  ): TraceRenderer | undefined {
-    try {
-      return new TraceRenderer(this.traceCanvas, style, view);
-    } catch (error) {
-      if (error instanceof TraceMemoryError) {
-        this.showGraphicsMessage(graphicsMessages.memory);
-        return undefined;
-      }
-      this.showGraphicsMessage(graphicsMessages.noWebGL2);
-      return undefined;
-    }
-  }
-
-  // Shows the graphics message, unless an engine error is showing, which outranks it (see
-  // engineError): every way the graphics fail, at start, when lost, or rebuilt in vain, comes here.
-  private showGraphicsMessage(text: string): void {
-    if (this.engineError) {
-      return;
-    }
-    element("message-title").textContent = "Graphics unavailable";
-    element("message-text").textContent = text;
-    element("message").hidden = false;
-    this.graphicsMessage = true;
-  }
-
-  private showError(message: ErrorMessage): void {
-    this.graphicsMessage = false;
-    this.engineError = true;
-    const texts: Record<string, [string, string]> = {
-      protocolMismatch: [
-        "Version mismatch",
-        `${message.message} Reinstall the plugin so both parts come from the same release.`,
-      ],
-      engineUnavailable: [
-        "Display unavailable",
-        "The editor cannot reach the plugin's signal in this host. Audio still passes through unchanged.",
-      ],
-    };
-    const [title, text] = texts[message.code] ?? [
-      "Display error",
-      message.message,
-    ];
-    element("message-title").textContent = title;
-    element("message-text").textContent = text;
-    element("message").hidden = false;
   }
 }

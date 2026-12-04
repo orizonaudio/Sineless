@@ -1189,12 +1189,12 @@ through unchanged, and the editor says what happened in place of the traces.
 
 | Failure | What the user sees | Where |
 | --- | --- | --- |
-| The editor finds no engine (AD-10) | "Display unavailable" | Editor, `app.ts` |
+| The editor finds no engine (AD-10) | "Display unavailable" | Editor, `drawing-state.ts` |
 | The page and the plugin come from different releases | "Version mismatch", and the session stays stopped | Session |
-| No WebGL2, the shaders fail to build, or the graphics memory for the traces cannot be allocated (at start, when the window grows or when more traces are shown) | "Graphics unavailable" | `app.ts` |
-| The graphics context is lost (GPU reset, driver update) | "Graphics unavailable" until the context is back, then the last frame is drawn again; it stays if the restored context cannot draw | `app.ts` |
-| Native drawing stops (macOS 14+, AD-30): a removed GPU, revoked access, command buffers failing for half a second, refused graphics memory | "Graphics unavailable": close and reopen the editor; the last picture stays under the message, and the page's readouts stay live from frames it fetches again | `TraceLayerMac.mm`, `EditorCore`, `app.ts` |
-| An engine error and a graphics failure together | The engine error, which says what to do; the graphics message never replaces it | `app.ts` |
+| No WebGL2, the shaders fail to build, or the graphics memory for the traces cannot be allocated (at start, when the window grows or when more traces are shown) | "Graphics unavailable" | `drawing-state.ts` |
+| The graphics context is lost (GPU reset, driver update) | "Graphics unavailable" until the context is back, then the last frame is drawn again; it stays if the restored context cannot draw | `drawing-state.ts` |
+| Native drawing stops (macOS 14+, AD-30): a removed GPU, revoked access, command buffers failing for half a second, refused graphics memory | "Graphics unavailable": close and reopen the editor; the last picture stays under the message, and the page's readouts stay live from frames it fetches again | `TraceLayerMac.mm`, `EditorCore`, `drawing-state.ts` |
+| An engine error and a graphics failure together | The engine error, which says what to do; the graphics message never replaces it | `drawing-state.ts` |
 | The page's process ends (macOS memory pressure, a crash) | The page loads afresh, says `hello` and gets the session's state again; after 3 failures within a minute it is not reloaded and the editor says to reopen it | `WebViewMac.mm`, `WebViewWin.cpp` |
 | WebView2's browser process exits (Windows) | A native message to close and reopen the editor; every view sharing that process is affected | `WebViewWin.cpp` |
 | No WebView2 Runtime, or WebView2 fails to start (Windows) | A native message saying what is needed | `WebViewWin.cpp` |
