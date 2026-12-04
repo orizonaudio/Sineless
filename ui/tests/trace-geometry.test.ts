@@ -855,6 +855,43 @@ describe("cancellation bands", () => {
     expect(marks[0]?.[1]).toBeCloseTo(seconds, 6);
   });
 
+  // In a sweep the audio right of the playhead is the cycle before's, here one that cancelled
+  // throughout. A mark is judged from the audio within a window of it, so beside low tones its
+  // end can move while the playhead is near; a window past it, what is yet to be replaced
+  // further on cannot move it.
+  test("keep a mark where it is once the playhead is a window past it", () => {
+    const seconds = 12 * w;
+    const from = 3 * w;
+    const samplesPerColumn = Math.round((rate * w) / 25);
+    const first = tone(low);
+    const second = cancelling(first, tone(2.37 * low, 0.8), from, 2 * w);
+    const before = tone(1.7 * low, 0.9);
+    const sweptTo = (playhead: number) => {
+      const swept =
+        (now: Signal, old: Signal): Signal =>
+        (t) =>
+          t < playhead ? now(t) : old(t);
+      return marksOf(
+        columnsOf(
+          [swept(first, before), swept(second, (t) => -before(t))],
+          seconds,
+          samplesPerColumn,
+        ),
+        seconds,
+      );
+    };
+    const [mark] = sweptTo(seconds);
+    // A window past the mark's end, and the gap that would still be bridged.
+    const settled =
+      (mark?.[1] ?? 0) +
+      w +
+      ((cancellationBridgedPoints + 2) * samplesPerColumn) / rate;
+    expect(settled).toBeLessThan(seconds);
+    expect(sweptTo(settled)[0]).toEqual(mark);
+    // With the playhead at its end, the mark runs on into the cycle before's cancelling.
+    expect(sweptTo(mark?.[1] ?? 0)[0]?.[1]).toBeCloseTo(seconds, 6);
+  });
+
   // A Compare frame of min/max columns with these peak levels per column, for the two tracks and
   // their sum, each column judged alone.
   const columnsFrame = (a: number[], b: number[], sum: number[]) => {
