@@ -221,6 +221,9 @@ export interface MockOptions {
   readonly schedule?: (work: () => void) => void;
   // The host's sample rate; mockSampleRate by default.
   readonly sampleRate?: number;
+  // Settings the instance starts with in place of the defaults, as a project restores them. Each is
+  // one the engine accepts: mockOptionsFromQuery passes only those. None by default.
+  readonly settings?: Readonly<Partial<Record<SettingName, SettingValue>>>;
   // The track's channels: 1 for a mono track, whose R repeats L and which shows L alone.
   readonly inputChannels?: 1 | 2;
   // Samples of this track that are not finite (NaN or infinite) in what each frame measures, as
@@ -334,6 +337,7 @@ export class MockTransport implements Transport {
     this.nativeTraces = options.nativeTraces ?? false;
     this.frameBarcode = options.frameBarcode ?? false;
     this.about = options.about ?? { version: "preview", contact: true };
+    Object.assign(this.settings, options.settings);
     const group = [
       ...tracksOf(options.trackCount ?? mockTracks.length),
       ...(options.bassAfter === true ? [bassAfter] : []),
