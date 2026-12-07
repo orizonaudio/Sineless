@@ -5,7 +5,7 @@ import type { LaneLabel, TrackEntry } from "../../protocol/src/messages.ts";
 import {
   LaneSets,
   sumLaneId,
-  viewLabelId,
+  viewColorTokens,
   type LanedFrame,
 } from "../src/view/lane-sets.ts";
 import { fallbackPalette } from "../src/view/lanes.ts";
@@ -145,13 +145,15 @@ describe("the lane labels", () => {
       viewNames[ChannelView.left],
       viewNames[ChannelView.side],
     ]);
-    expect(labels.map((label) => label.id)).toEqual([
-      viewLabelId - ChannelView.left,
-      viewLabelId - ChannelView.side,
-    ]);
+    // A label is found by its id when the pointer is on it: each view's is its own, and none
+    // is a track's id (0 or more) or Compare's lane's.
+    const ids = labels.map((label) => label.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.every((id) => id < 0 && id !== sumLaneId)).toBe(true);
+    // The swatch is the colour the view's trace is drawn in.
     expect(labels.map((label) => label.swatch)).toEqual([
-      "var(--sl-left)",
-      "var(--sl-side)",
+      `var(${viewColorTokens.left})`,
+      `var(${viewColorTokens.side})`,
     ]);
   });
 
