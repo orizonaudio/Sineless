@@ -89,36 +89,18 @@ export interface Shown {
   readonly triggerPoint: number;
 }
 
-function sameNames(
-  first: readonly ViewName[],
-  second: readonly ViewName[],
-): boolean {
-  return (
-    first.length === second.length &&
-    first.every((name, index) => name === second[index])
-  );
-}
-
-// What `frame` says, with `asked` where it says nothing. `before` is the answer for the frame
-// before: its arrays are given again while what they were made from is unchanged (the views
-// drawn; the count of traces, the layout and Compare; the lanes), so that a frame which changes
-// none of it does not look like a change to what compares them.
+// What `frame` says, with `asked` where it says nothing.
 export function shownOf(
   frame: Frame | undefined,
   laneSets: LaneSets,
   asked: Asked,
-  before?: Shown,
 ): Shown {
   const laneCount = frame?.lanes.length ?? 0;
   const viewCount = frame?.views.size ?? 0;
-  const drawn =
+  const views =
     frame !== undefined && viewCount > 0
       ? viewOrder.filter((name) => frame.views.has(ChannelView[name]))
       : asked.channelViews;
-  const views =
-    before !== undefined && sameNames(before.views, drawn)
-      ? before.views
-      : drawn;
   let viewsMask = 0;
   for (const view of frame?.views.keys() ?? []) {
     viewsMask |= 1 << view;
@@ -133,10 +115,6 @@ export function shownOf(
         ? Math.max(1, views.length)
         : emptyLanes;
   const compared = frame?.comparison !== undefined;
-  const sameLanes =
-    before?.traceCount === traceCount &&
-    before.layout === layout &&
-    before.compared === compared;
   const lanes = laneSets.lanesOf(frame);
   const own = lanes.findIndex((lane) => lane.own);
   const single = frame !== undefined && frame.laneSet === 0;
@@ -151,12 +129,8 @@ export function shownOf(
     traceCount,
     emptyLanes,
     layout,
-    screenLanes: sameLanes
-      ? before.screenLanes
-      : screenLanes(traceCount, layout, compared),
-    traceLanes: sameLanes
-      ? before.traceLanes
-      : traceLanes(traceCount, layout, compared),
+    screenLanes: screenLanes(traceCount, layout, compared),
+    traceLanes: traceLanes(traceCount, layout, compared),
     lanes,
     labels: laneSets.labelsOf(frame),
     ownLane: Math.max(0, own),

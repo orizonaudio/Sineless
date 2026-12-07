@@ -623,7 +623,7 @@ export class OscilloscopeApp {
   }
 
   private reshow(frame = this.shown.frame): void {
-    this.shown = shownOf(frame, this.laneSets, this.asked(), this.shown);
+    this.shown = shownOf(frame, this.laneSets, this.asked());
   }
 
   private request(name: SettingName, value: SettingValue): void {

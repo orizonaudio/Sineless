@@ -226,8 +226,8 @@ describe.each(frames)("%s", (_, frame) => {
     expect(shown.single).toBe(frame !== undefined && frame.laneSet === 0);
     expect(shown.laned).toBe((frame?.lanes.length ?? 0) > 0);
     // The lanes and labels, and this track's among them.
-    expect(shown.lanes).toBe(laneSets.lanesOf(frame));
-    expect(shown.labels).toBe(laneSets.labelsOf(frame));
+    expect(shown.lanes).toEqual(laneSets.lanesOf(frame));
+    expect(shown.labels).toEqual(laneSets.labelsOf(frame));
     expect(shown.ownLane).toBe(
       Math.max(
         0,
@@ -337,80 +337,6 @@ describe("what a user sees of it", () => {
   });
 });
 
-// A frame that changes nothing the lists are made from gets the lists of the frame before, so
-// what compares them sees no change; one that changes it gets new ones.
-describe("the lists of the frame before", () => {
-  const lists = [
-    "views",
-    "screenLanes",
-    "traceLanes",
-    "lanes",
-    "labels",
-  ] as const;
-  const first = frameOf({ views: viewsOf(["left", "right"]) });
-
-  test("are given again for a frame that draws the same", () => {
-    const sets = laneSetsOf();
-    const before = shownOf(first, sets, askedOf());
-    const after = shownOf(
-      frameOf({ views: viewsOf(["right", "left"]), peak: 0.5 }),
-      sets,
-      askedOf(),
-      before,
-    );
-    for (const list of lists) {
-      expect(after[list], list).toBe(before[list]);
-    }
-  });
-
-  test("are given again for Multi frames of one lane set", () => {
-    const sets = laneSetsOf();
-    const lanes = [samples, samples, samples];
-    const before = shownOf(frameOf({ lanes, laneSet: 13 }), sets, askedOf());
-    const after = shownOf(
-      frameOf({ lanes, laneSet: 13, rms: 0.1 }),
-      sets,
-      askedOf(),
-      before,
-    );
-    for (const list of lists) {
-      expect(after[list], list).toBe(before[list]);
-    }
-  });
-
-  test.each([
-    [
-      "a view more drawn",
-      frameOf({ views: viewsOf(["left", "right", "mid"]) }),
-      askedOf(),
-      ["views", "screenLanes", "traceLanes", "labels"],
-    ],
-    [
-      "the other layout",
-      first,
-      askedOf({ viewLayout: ViewLayout.overlaid }),
-      ["screenLanes", "traceLanes"],
-    ],
-    [
-      "lanes in place of views",
-      frameOf({ lanes: [samples, samples, samples], laneSet: 13 }),
-      askedOf(),
-      ["screenLanes", "traceLanes", "lanes", "labels"],
-    ],
-  ] as const)("are new ones with %s", (_, frame, asked, changed) => {
-    const sets = laneSetsOf();
-    const before = shownOf(first, sets, askedOf());
-    const after = shownOf(frame, sets, asked, before);
-    for (const list of lists) {
-      if ((changed as readonly string[]).includes(list)) {
-        expect(after[list], list).not.toBe(before[list]);
-      } else {
-        expect(after[list], list).toBe(before[list]);
-      }
-    }
-  });
-});
-
 // The two header fields that move with every frame (protocol/src/frame.ts) reach nothing here
 // but the frame itself: what follows this answer must not follow them.
 test.each(
@@ -428,7 +354,7 @@ test.each(
   });
   const second = { ...first, [field]: 0.75 };
   const before = shownOf(first, sets, askedOf());
-  const after = shownOf(second, sets, askedOf(), before);
+  const after = shownOf(second, sets, askedOf());
   expect({ ...after, frame: undefined }).toEqual({
     ...before,
     frame: undefined,

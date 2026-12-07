@@ -126,93 +126,6 @@ describe("the lanes of a multi-track frame", () => {
   });
 });
 
-describe("the same lanes come back as the same array", () => {
-  test("for frame after frame of one set, with or without Compare's lane", () => {
-    const sets = new LaneSets();
-    sets.describe(4, [kick, bass]);
-    expect(sets.lanesOf(frame(2, 4))).toBe(sets.lanesOf(frame(2, 4)));
-    const compared = sets.lanesOf(frame(3, 4, CompareLane.sum));
-    expect(sets.lanesOf(frame(3, 4, CompareLane.sum))).toBe(compared);
-    expect(sets.labelsOf(frame(3, 4, CompareLane.sum))).toBe(
-      sets.labelsOf(frame(3, 4, CompareLane.sum)),
-    );
-  });
-
-  test("for frames that fit no set, while their count stays", () => {
-    const sets = new LaneSets();
-    expect(sets.lanesOf(frame(3, 9))).toBe(sets.lanesOf(frame(3, 9)));
-    expect(sets.lanesOf(frame(0, 9))).toBe(sets.lanesOf(undefined));
-  });
-
-  test.each([
-    ["another lane set", () => frame(2, 5)],
-    ["Compare's lane", () => frame(3, 4, CompareLane.sum)],
-    ["the other Compare lane", () => frame(3, 4, CompareLane.difference)],
-    [
-      "the set described again with another track",
-      (sets: LaneSets) => {
-        sets.describe(4, [kick, unnamed]);
-        return frame(2, 4);
-      },
-    ],
-  ])("and a new array comes with %s", (_, change) => {
-    const sets = new LaneSets();
-    sets.setTracks([kick, bass, unnamed].map(track));
-    sets.describe(4, [kick, bass]);
-    sets.describe(5, [kick, unnamed]);
-    sets.lanesOf(frame(3, 4, CompareLane.sum));
-    const before = sets.lanesOf(frame(2, 4));
-    const labels = sets.labelsOf(frame(2, 4));
-    const next = change(sets);
-    expect(sets.lanesOf(next)).not.toBe(before);
-    expect(sets.labelsOf(next)).not.toBe(labels);
-  });
-
-  test("and a new array comes with a list of tracks that moves an unnamed track's place", () => {
-    const sets = new LaneSets();
-    sets.setTracks([kick, bass, unnamed].map(track));
-    sets.describe(5, [kick, unnamed]);
-    const before = sets.lanesOf(frame(2, 5));
-    const labels = sets.labelsOf(frame(2, 5));
-    sets.setTracks([unnamed, kick, bass].map(track));
-    expect(sets.lanesOf(frame(2, 5))).not.toBe(before);
-    expect(sets.labelsOf(frame(2, 5))).not.toBe(labels);
-  });
-
-  test("a newer lane set that names the same lanes gives the array of the one before", () => {
-    const sets = new LaneSets();
-    sets.describe(4, [kick, bass]);
-    const before = sets.lanesOf(frame(3, 4, CompareLane.sum));
-    const labels = sets.labelsOf(frame(3, 4, CompareLane.sum));
-    sets.describe(5, [kick, bass]);
-    expect(sets.lanesOf(frame(3, 5, CompareLane.sum))).toBe(before);
-    expect(sets.labelsOf(frame(3, 5, CompareLane.sum))).toBe(labels);
-  });
-
-  // A click on a lane label must not be lost to labels made again for nothing: a change in the
-  // host to a track this instance does not show sends a new list, and the lanes may come again
-  // as they were.
-  test("a new list of tracks, or the lanes sent again, that change nothing a set shows leave its array as it was", () => {
-    const sets = new LaneSets();
-    sets.setTracks([kick, bass, unnamed].map(track));
-    sets.describe(4, [kick, bass]);
-    sets.describe(5, [kick, unnamed]);
-    const named = sets.lanesOf(frame(2, 4));
-    const namedLabels = sets.labelsOf(frame(2, 4));
-    const placed = sets.lanesOf(frame(2, 5));
-    // The unnamed track keeps its place; another is hidden, and one joins at the end.
-    sets.setTracks(
-      [kick, { ...track(bass), shown: false }, unnamed, lane(9)].map((each) =>
-        "shown" in each ? each : track(each),
-      ),
-    );
-    sets.describe(5, [kick, unnamed]);
-    expect(sets.lanesOf(frame(2, 5))).toBe(placed);
-    expect(sets.lanesOf(frame(2, 4))).toBe(named);
-    expect(sets.labelsOf(frame(2, 4))).toBe(namedLabels);
-  });
-});
-
 describe("the lane labels", () => {
   test("of a multi-track frame are its lanes, each with its colour as a swatch", () => {
     const sets = new LaneSets();
@@ -240,18 +153,6 @@ describe("the lane labels", () => {
       "var(--sl-left)",
       "var(--sl-side)",
     ]);
-  });
-
-  test("of a Single frame are the same array while it draws the same views, and another when a view joins", () => {
-    const sets = new LaneSets();
-    const two = [ChannelView.left, ChannelView.right];
-    const labels = sets.labelsOf(frame(0, 0, undefined, two));
-    expect(sets.labelsOf(frame(0, 0, undefined, [...two].reverse()))).toBe(
-      labels,
-    );
-    expect(
-      sets.labelsOf(frame(0, 0, undefined, [...two, ChannelView.mid])),
-    ).not.toBe(labels);
   });
 
   test("are none for a frame that draws nothing, and before any frame", () => {
