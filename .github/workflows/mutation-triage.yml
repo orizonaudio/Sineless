@@ -149,7 +149,7 @@ jobs:
           ref: ${{ steps.pr.outputs.base }}
           persist-credentials: false
       - if: steps.pr.outputs.action == 'triage'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       # The reports of the CI run that completed, each by name into the folder the collect step
@@ -280,7 +280,7 @@ jobs:
       - name: Triage
         if: steps.pr.outputs.action == 'triage' && steps.collect.outputs.count != '0'
         id: triage
-        uses: anthropics/claude-code-action@4d75e5f390ee76b2e09c1980ecc99ff3a2e088c8 # v1.0.275
+        uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df # v1.0.294
         env:
           CLAUDE_CODE_EFFORT_LEVEL: medium
           CLAUDE_CODE_SUBAGENT_MODEL: claude-opus-5-5
@@ -335,7 +335,7 @@ jobs:
       - name: Verify
         if: steps.pr.outputs.action == 'triage' && steps.collect.outputs.count != '0' && steps.gaps.outputs.count != '0'
         id: verify
-        uses: anthropics/claude-code-action@4d75e5f390ee76b2e09c1980ecc99ff3a2e088c8 # v1.0.275
+        uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df # v1.0.294
         env:
           CLAUDE_CODE_EFFORT_LEVEL: medium
           CLAUDE_CODE_SUBAGENT_MODEL: claude-opus-5-5
