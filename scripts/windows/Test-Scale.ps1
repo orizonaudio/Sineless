@@ -1,5 +1,6 @@
-# The editor checks at the current display scale: EditorTest.* on windows-arm64 (and windows-x64
-# with -X64), then Sineless's editor in REAPER at its default and its minimum size.
+# The editor checks at the current display scale: every editor test on windows-arm64 (and
+# windows-x64 with -X64), then Sineless's editor in REAPER at its default and its minimum size.
+# Some of the tests can fail only on a display scaled above 100 % and skip at 100 %.
 #
 #   Test-Scale.ps1 [-X64] [-Config build\reaper-test] [-Results build\scale-results]
 #
@@ -35,8 +36,8 @@ $presets = @('windows-arm64') + $(if ($X64) { @('windows-x64') } else { @() })
 if ($ShotsOnly) { $presets = @() }
 foreach ($preset in $presets) {
     $log = Join-Path $target "editor-tests-$preset.txt"
-    & "build\$preset\bin\Release\editor_tests.exe" --gtest_filter=EditorTest.* *> $log
-    $summary = Select-String -Path $log -Pattern '^\[  (PASSED|FAILED)  \]|^\[  FAILED  \]|display scale' |
+    & "build\$preset\bin\Release\editor_tests.exe" *> $log
+    $summary = Select-String -Path $log -Pattern '^\[  (PASSED|FAILED)  \]|^\[  (FAILED|SKIPPED) +\]|display scale' |
         ForEach-Object Line
     "$preset (exit $LASTEXITCODE):"
     $summary | ForEach-Object { "  $_" }

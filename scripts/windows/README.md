@@ -6,7 +6,7 @@ inside REAPER, PowerShell starts REAPER, answers its dialogs, takes screenshots 
 | Script | Does |
 | --- | --- |
 | `Test-Reaper.ps1` | The whole run, once per mode (`-Modes Default, Dedicated`). |
-| `Test-Scale.ps1` | At the current display scale: `EditorTest.*` (windows-arm64, and windows-x64 with `-X64`), then Sineless's editor in REAPER at its default and minimum size. `-ShotsOnly` skips the tests. |
+| `Test-Scale.ps1` | At the current display scale: every editor test (windows-arm64, and windows-x64 with `-X64`), then Sineless's editor in REAPER at its default and minimum size. `-ShotsOnly` skips the tests. |
 | `Run-Reaper.ps1` | Starts REAPER with its own configuration and a ReaScript; answers the first-run audio prompt; reports ReaScript errors; waits for the script's done file. `-RunAs Dedicated` runs Sineless in a process of its own. |
 | `sineless-session.lua` | The ReaScript. Phases (`SINELESS_PHASE`): `session`, `verify`, `shots`, `keys`; see its header. |
 | `Measure-Reaper.ps1` | REAPER's private memory, handles and threads, Sineless's WebView2 processes, and with `-Modules` the Sineless binary REAPER loaded. |
