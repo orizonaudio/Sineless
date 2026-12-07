@@ -275,6 +275,92 @@ describe("what a user sees of it", () => {
   });
 });
 
+// A frame that changes nothing the lists are made from gets the lists of the frame before, so
+// what compares them sees no change; one that changes it gets new ones.
+describe("the lists of the frame before", () => {
+  const lists = ["views", "screenLanes", "traceLanes", "labels"] as const;
+  const first = frameOf({ views: viewsOf(["left", "right"]) });
+
+  test("are given again for a frame that draws the same", () => {
+    const sets = laneSetsOf();
+    const before = shownOf(first, sets, askedOf());
+    const after = shownOf(
+      frameOf({ views: viewsOf(["right", "left"]), peak: 0.5 }),
+      sets,
+      askedOf(),
+      before,
+    );
+    for (const list of lists) {
+      expect(after[list], list).toBe(before[list]);
+    }
+  });
+
+  test("are given again for Multi frames of one lane set", () => {
+    const sets = laneSetsOf();
+    const lanes = [samples, samples, samples];
+    const before = shownOf(frameOf({ lanes, laneSet: 13 }), sets, askedOf());
+    const after = shownOf(
+      frameOf({ lanes, laneSet: 13, rms: 0.1 }),
+      sets,
+      askedOf(),
+      before,
+    );
+    for (const list of lists) {
+      expect(after[list], list).toBe(before[list]);
+    }
+  });
+
+  test.each([
+    [
+      "a view more drawn",
+      frameOf({ views: viewsOf(["left", "right", "mid"]) }),
+      askedOf(),
+      ["views", "screenLanes", "traceLanes", "labels"],
+    ],
+    [
+      "the other layout",
+      first,
+      askedOf({ viewLayout: ViewLayout.overlaid }),
+      ["screenLanes", "traceLanes"],
+    ],
+    // The views stay: a frame of lanes names none, and those asked for are the ones drawn before.
+    [
+      "lanes in place of views",
+      frameOf({ lanes: [samples, samples, samples], laneSet: 13 }),
+      askedOf(),
+      ["screenLanes", "traceLanes", "labels"],
+    ],
+  ] as const)("are new ones with %s", (_, frame, asked, changed) => {
+    const sets = laneSetsOf();
+    const before = shownOf(first, sets, askedOf());
+    const after = shownOf(frame, sets, asked, before);
+    for (const list of lists) {
+      if ((changed as readonly string[]).includes(list)) {
+        expect(after[list], list).not.toBe(before[list]);
+      } else {
+        expect(after[list], list).toBe(before[list]);
+      }
+    }
+  });
+});
+
+// Overlaid, Compare's lane has a lane of its own below the tracks': with as many traces as
+// before, the screen is still laid out again.
+test("Compare coming on among as many traces, overlaid, gives its lane a place of its own", () => {
+  const sets = laneSetsOf();
+  const asked = askedOf({ viewLayout: ViewLayout.overlaid });
+  const lanes = [samples, samples, samples];
+  const before = shownOf(frameOf({ lanes, laneSet: 13 }), sets, asked);
+  const after = shownOf(
+    frameOf({ lanes, laneSet: 13, comparison: comparisonOf(CompareLane.sum) }),
+    sets,
+    asked,
+    before,
+  );
+  expect(before.screenLanes).toHaveLength(1);
+  expect(after.screenLanes).toHaveLength(2);
+});
+
 // The two header fields that move with every frame (protocol/src/frame.ts) reach nothing here
 // but the frame itself: what follows this answer must not follow them.
 test.each(
