@@ -43,8 +43,9 @@ using namespace orizon::fuzz::host;
 
 namespace {
 
-// Enough steps for a few freezes, rate changes and tracks coming and going between frames, while
-// an input stays well under libFuzzer's timeout at the highest rate, in both worlds.
+// Enough steps for a few freezes, rate changes and tracks coming and going between frames. These
+// caps bound an input's cost, which sets the host fuzzer's limit in scripts/fuzz.sh (timeoutFor):
+// nine frames that each recompute a whole span, in both worlds, are the slowest inputs.
 constexpr std::size_t kMaxSteps = 96;
 constexpr std::size_t kMaxFrames = 8;
 // Advances observe block stamps without producing a frame, so the paced edge's block clock can
