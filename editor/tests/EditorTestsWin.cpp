@@ -1138,31 +1138,64 @@ const auto kParentName = [](const ::testing::TestParamInfo<bool>& info) {
 INSTANTIATE_TEST_SUITE_P(Parents, PointerHoldTest, ::testing::Bool(), kParentName);
 
 // The scale a hold measures travel with when the tests give none: the one the page draws at.
-// Meaningful on a display scaled above 100 %; the scale is printed.
+// On the display's own scale it is meaningful above 100 %; the scale is printed.
 class MeasuredPointerScaleTest : public PointerHoldTest
 {
 protected:
     void SetUp() override { open(0); }
+
+    // A pointer moved 30 physical pixels up is reported as that many of the page's pixels.
+    void expectTravelInThePagesPixels()
+    {
+        const double pageScale = std::stod(evaluate(*view, "String(devicePixelRatio)"));
+        std::cout << "the page draws at " << pageScale << " physical pixels per CSS pixel\n";
+        EXPECT_DOUBLE_EQ(pointerScaleForTests(*view), pageScale);
+
+        startHold();
+        ASSERT_TRUE(waitFor([&] { return travels() == "0 false"; }));
+        pointer.at.y -= 30;
+        // As the view reports it: in thousandths of a CSS pixel.
+        const std::string expected =
+            evaluate(*view, "String(" + std::to_string(std::llround(-30 / pageScale * 1000)) +
+                                " / 1000) + ' false'");
+        EXPECT_TRUE(waitFor([&] { return travels().ends_with(expected); }))
+            << travels() << ", expected " << expected;
+    }
 };
 
 TEST_P(MeasuredPointerScaleTest, MeasuresTravelAtTheScaleThePageDrawsAt)
 {
-    const double pageScale = std::stod(evaluate(*view, "String(devicePixelRatio)"));
-    std::cout << "the page draws at " << pageScale << " physical pixels per CSS pixel\n";
-    EXPECT_DOUBLE_EQ(pointerScaleForTests(*view), pageScale);
-
-    startHold();
-    ASSERT_TRUE(waitFor([&] { return travels() == "0 false"; }));
-    pointer.at.y -= 25;
-    // As the view reports it: in thousandths of a CSS pixel.
-    const std::string expected =
-        evaluate(*view, "String(" + std::to_string(std::llround(-25 / pageScale * 1000)) +
-                            " / 1000) + ' false'");
-    EXPECT_TRUE(waitFor([&] { return travels().ends_with(expected); }))
-        << travels() << ", expected " << expected;
+    expectTravelInThePagesPixels();
 }
 
 INSTANTIATE_TEST_SUITE_P(Parents, MeasuredPointerScaleTest, ::testing::Bool(), kParentName);
+
+// The same with the editor told its window is on a display at 150 %, so that the scale is not 1
+// on a display at 100 % either. Under a per-monitor-aware window only: a DPI-unaware one has no
+// scale of its own to be told.
+class ScaledEditorPointerTest : public MeasuredPointerScaleTest
+{
+protected:
+    void SetUp() override
+    {
+        EditorCore::setDisplayScaleForTests([](void*) { return 1.5; });
+        MeasuredPointerScaleTest::SetUp();
+    }
+
+    void TearDown() override
+    {
+        MeasuredPointerScaleTest::TearDown();
+        EditorCore::setDisplayScaleForTests({});
+    }
+};
+
+TEST_P(ScaledEditorPointerTest, MeasuresTravelInThePagesPixelsOnAScaledDisplay)
+{
+    ASSERT_EQ(evaluate(*view, "String(devicePixelRatio)"), "1.5");
+    expectTravelInThePagesPixels();
+}
+
+INSTANTIATE_TEST_SUITE_P(Parents, ScaledEditorPointerTest, ::testing::Values(false), kParentName);
 
 } // namespace
 } // namespace orizon::editor
