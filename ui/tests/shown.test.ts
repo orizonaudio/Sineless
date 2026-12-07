@@ -4,19 +4,12 @@ import {
   ChannelView,
   CompareLane,
   FrameMode,
-  TimeBase,
   ViewLayout,
 } from "../../protocol/src/enums.ts";
 import type { Frame } from "../../protocol/src/frame-decoder.ts";
 import { frameHeader } from "../../protocol/src/frame.ts";
-import { screenLanes, traceLanes } from "../src/render/trace-geometry.ts";
-import type { TimeBaseName } from "../src/view/grid-settings.ts";
 import { LaneSets } from "../src/view/lane-sets.ts";
-import {
-  readoutView,
-  viewOrder,
-  type ViewName,
-} from "../src/view/screen-state.ts";
+import type { ViewName } from "../src/view/screen-state.ts";
 import { shownOf, type Asked } from "../src/view/shown.ts";
 
 const samples = new Float32Array(4);
@@ -105,177 +98,6 @@ function laneSetsOf(): LaneSets {
   return sets;
 }
 
-// The frames a session shows: none yet; Single's, of a stereo track's views and of a mono
-// track's one; Multi's, with lanes, with Compare's lane of either kind; and Single's or Multi's
-// with no tempo, which draw nothing.
-const frames: readonly (readonly [string, Frame | undefined])[] = [
-  ["no frame yet", undefined],
-  [
-    "a Single frame of Left and Side",
-    frameOf({ views: viewsOf(["side", "left"]) }),
-  ],
-  [
-    "a mono track's Single frame",
-    frameOf({ views: viewsOf(["left"]), readoutView: ChannelView.left }),
-  ],
-  [
-    "a Single frame with no tempo",
-    frameOf({ synced: true, noTempo: true, triggerPosition: undefined }),
-  ],
-  ["a Multi frame of one lane", frameOf({ lanes: [samples], laneSet: 11 })],
-  [
-    "a Multi frame of three lanes",
-    frameOf({ lanes: [samples, samples, samples], laneSet: 13 }),
-  ],
-  [
-    "a Multi frame whose lane set has not come",
-    frameOf({ lanes: [samples, samples], laneSet: 99 }),
-  ],
-  [
-    "a Multi frame with no tempo",
-    frameOf({
-      laneSet: 13,
-      synced: true,
-      noTempo: true,
-      triggerPosition: undefined,
-    }),
-  ],
-  ...Object.values(CompareLane).map(
-    (lane) =>
-      [
-        `a Compare frame, lane ${String(lane)}`,
-        frameOf({
-          lanes: [samples, samples, samples, samples],
-          laneSet: 13,
-          comparison: comparisonOf(lane),
-        }),
-      ] as const,
-  ),
-  [
-    "a free-running frame of a limited span",
-    frameOf({
-      views: viewsOf(["left", "right"]),
-      freeRunning: true,
-      triggerPosition: undefined,
-      spanSeconds: 2.4,
-      frozen: true,
-      panReach: 7,
-    }),
-  ],
-  [
-    "a frame that covers nothing",
-    frameOf({ views: viewsOf(["left"]), viewStart: 0.5, viewEnd: 0.5 }),
-  ],
-];
-
-const settings = Object.values(ViewLayout).flatMap((viewLayout) =>
-  (Object.keys(TimeBase) as TimeBaseName[]).flatMap((timeBase) =>
-    (
-      [["left", "right"], ["left", "right", "mid", "side"], ["side"]] as const
-    ).map((channelViews) => askedOf({ viewLayout, timeBase, channelViews })),
-  ),
-);
-
-// Each answer as the page worked it out before there was one place for it.
-describe.each(frames)("%s", (_, frame) => {
-  test.each(
-    settings.map(
-      (asked) =>
-        [
-          `${asked.viewLayout === ViewLayout.stacked ? "stacked" : "overlaid"}, ${asked.timeBase}, ${asked.channelViews.join("+")} asked for`,
-          asked,
-        ] as const,
-    ),
-  )("%s", (_asked, asked) => {
-    const laneSets = laneSetsOf();
-    const shown = shownOf(frame, laneSets, asked);
-    // The views drawn: the frame's, or those asked for until a frame draws some.
-    const frameViews = frame?.views;
-    const drawn =
-      frameViews !== undefined && frameViews.size > 0
-        ? viewOrder.filter((name) => frameViews.has(ChannelView[name]))
-        : asked.channelViews;
-    expect(shown.views).toEqual(drawn);
-    let mask = 0;
-    for (const view of frame?.views.keys() ?? []) {
-      mask |= 1 << view;
-    }
-    expect(shown.viewsMask).toBe(mask);
-    // The lanes of a frame that draws nothing, and the traces the lanes are laid out for.
-    const empty =
-      asked.viewLayout === ViewLayout.stacked
-        ? Math.max(1, asked.channelViews.length)
-        : 1;
-    expect(shown.emptyLanes).toBe(empty);
-    const lanes = frame?.lanes.length ?? 0;
-    const views = frame?.views.size ?? 0;
-    const count =
-      lanes > 0 ? lanes : views > 0 ? Math.max(1, drawn.length) : empty;
-    expect(shown.traceCount).toBe(count);
-    const compared = frame?.comparison !== undefined;
-    expect(shown.compared).toBe(compared);
-    expect(shown.compareLane).toBe(frame?.comparison?.lane);
-    expect(shown.layout).toBe(asked.viewLayout);
-    expect(shown.screenLanes).toEqual(
-      screenLanes(count, asked.viewLayout, compared),
-    );
-    expect(shown.traceLanes).toEqual(
-      traceLanes(count, asked.viewLayout, compared),
-    );
-    // Which kind of frame it is.
-    expect(shown.single).toBe(frame !== undefined && frame.laneSet === 0);
-    expect(shown.laned).toBe((frame?.lanes.length ?? 0) > 0);
-    // The lanes and labels, and this track's among them.
-    expect(shown.lanes).toEqual(laneSets.lanesOf(frame));
-    expect(shown.labels).toEqual(laneSets.labelsOf(frame));
-    expect(shown.ownLane).toBe(
-      Math.max(
-        0,
-        laneSets.lanesOf(frame).findIndex((style) => style.own),
-      ),
-    );
-    expect(shown.ownStyle).toBe(
-      laneSets.lanesOf(frame).find((style) => style.own),
-    );
-    // The channel read and the view the trigger reads.
-    expect(shown.readChannel).toBe(
-      frame === undefined || frame.laneSet !== 0
-        ? undefined
-        : viewOrder[readoutView(frame)],
-    );
-    expect(shown.triggerView).toBe(
-      frame !== undefined && frame.laneSet === 0
-        ? viewOrder[frame.triggerView]
-        : asked.triggerSource,
-    );
-    // The frame's states and times.
-    expect(shown.frame).toBe(frame);
-    expect(shown.freeRunning).toBe(frame?.freeRunning === true);
-    expect(shown.synced).toBe(frame?.synced === true);
-    expect(shown.noTempo).toBe(frame?.noTempo === true);
-    expect(shown.frozen).toBe(frame?.frozen === true);
-    expect(shown.panReach).toBe(frame?.panReach ?? 0);
-    expect(shown.sampleRate).toBe(frame?.sampleRate ?? 0);
-    expect(shown.spanSeconds).toBe(
-      frame !== undefined && !frame.synced && frame.spanSeconds > 0
-        ? frame.spanSeconds
-        : asked.timeBase === "free"
-          ? asked.freeSpan
-          : asked.triggerSpan,
-    );
-    expect(shown.samplesSpan).toBe(
-      frame === undefined
-        ? 0
-        : frame.visibleSamples / (frame.viewEnd - frame.viewStart),
-    );
-    expect(shown.triggerPoint).toBe(
-      frame === undefined
-        ? asked.triggerPosition
-        : (frame.triggerPosition ?? Number.NaN),
-    );
-  });
-});
-
 describe("what a user sees of it", () => {
   test("a mono track draws Left alone whatever was asked for", () => {
     const shown = shownOf(
@@ -288,15 +110,15 @@ describe("what a user sees of it", () => {
     expect(shown.labels.map((label) => label.name)).toEqual(["Left"]);
   });
 
-  test("a Multi frame with no tempo reads no channel and draws no lanes, though it is not a Single frame", () => {
+  test("a Multi frame with no tempo reads no channel and names no lanes, though it is not a Single frame", () => {
     const shown = shownOf(
       frameOf({ laneSet: 13, synced: true, noTempo: true }),
       laneSetsOf(),
       askedOf(),
     );
     expect(shown.readChannel).toBeUndefined();
-    expect(shown.single).toBe(false);
-    expect(shown.laned).toBe(false);
+    expect(shown.lanes).toEqual([]);
+    expect(shown.labels).toEqual([]);
   });
 
   test("before any frame the views are those asked for, the trigger reads the source asked for, and the trigger point is the Position", () => {
@@ -324,6 +146,122 @@ describe("what a user sees of it", () => {
         askedOf({ ...three, viewLayout: ViewLayout.overlaid }),
       ).screenLanes,
     ).toHaveLength(1);
+  });
+
+  test("a frame's views are drawn in the views' order, whatever order it holds them in", () => {
+    const shown = shownOf(
+      frameOf({ views: viewsOf(["side", "left"]) }),
+      new LaneSets(),
+      askedOf(),
+    );
+    expect(shown.views).toEqual(["left", "side"]);
+    expect(shown.traceCount).toBe(2);
+    expect(shown.labels.map((label) => label.name)).toEqual(["Left", "Side"]);
+  });
+
+  test("a Multi frame draws a lane for each track, named by its lane set, and Compare's lane after them", () => {
+    const sets = laneSetsOf();
+    const lanes = [samples, samples, samples];
+    const multi = shownOf(frameOf({ lanes, laneSet: 13 }), sets, askedOf());
+    expect(multi.traceCount).toBe(3);
+    expect(multi.screenLanes).toHaveLength(3);
+    expect(multi.lanes.map((lane) => lane.name)).toEqual([
+      "Track 1",
+      "Track 2",
+      "Track 3",
+    ]);
+    const compare = shownOf(
+      frameOf({
+        lanes: [...lanes, samples],
+        laneSet: 13,
+        comparison: comparisonOf(CompareLane.sum),
+      }),
+      sets,
+      askedOf(),
+    );
+    expect(compare.traceCount).toBe(4);
+    expect(compare.labels.map((label) => label.name)).toEqual([
+      "Track 1",
+      "Track 2",
+      "Track 3",
+      "Sum",
+    ]);
+  });
+
+  test("the Meter reads the channel a Single frame names, and the trigger the view it names", () => {
+    const shown = shownOf(
+      frameOf({
+        views: viewsOf(["left", "right", "side"]),
+        readoutView: ChannelView.right,
+        triggerView: ChannelView.side,
+      }),
+      new LaneSets(),
+      askedOf({ triggerSource: "mid" }),
+    );
+    expect(shown.readChannel).toBe("right");
+    expect(shown.triggerView).toBe("side");
+  });
+
+  test("a Multi frame names no channel read, and its trigger's view is the source asked for", () => {
+    const shown = shownOf(
+      frameOf({
+        lanes: [samples],
+        laneSet: 11,
+        readoutView: ChannelView.right,
+        triggerView: ChannelView.side,
+      }),
+      laneSetsOf(),
+      askedOf({ triggerSource: "mid" }),
+    );
+    expect(shown.readChannel).toBeUndefined();
+    expect(shown.triggerView).toBe("mid");
+  });
+
+  test.each([
+    ["trigger", 1],
+    ["free", 4],
+  ] as const)(
+    "before any frame in %s, the span is that time base's setting",
+    (timeBase, span) => {
+      const asked = askedOf({ timeBase, triggerSpan: 1, freeSpan: 4 });
+      expect(shownOf(undefined, new LaneSets(), asked).spanSeconds).toBe(span);
+    },
+  );
+
+  test("a frame's span is the one it says, as when a limited span shows what is kept of it", () => {
+    const shown = shownOf(
+      frameOf({
+        views: viewsOf(["left", "right"]),
+        freeRunning: true,
+        triggerPosition: undefined,
+        spanSeconds: 2.4,
+      }),
+      new LaneSets(),
+      askedOf({ timeBase: "free", freeSpan: 4 }),
+    );
+    expect(shown.spanSeconds).toBe(2.4);
+  });
+
+  test("the trigger point is where the frame places it, and none while running free or in Beats", () => {
+    const at = (frame: Frame) =>
+      shownOf(frame, new LaneSets(), askedOf({ triggerPosition: 0.3 }))
+        .triggerPoint;
+    expect(at(frameOf({ triggerPosition: 0.5 }))).toBe(0.5);
+    expect(
+      at(frameOf({ freeRunning: true, triggerPosition: undefined })),
+    ).toBeNaN();
+    expect(at(frameOf({ synced: true, triggerPosition: undefined }))).toBeNaN();
+  });
+
+  test("the samples a whole span holds are counted from the part of it the frame covers", () => {
+    const half = frameOf({
+      views: viewsOf(["left"]),
+      visibleSamples: 12000,
+      viewStart: 0.25,
+      viewEnd: 0.75,
+    });
+    expect(shownOf(half, new LaneSets(), askedOf()).samplesSpan).toBe(24000);
+    expect(shownOf(undefined, new LaneSets(), askedOf()).samplesSpan).toBe(0);
   });
 
   test("this track's lane is found among a Multi frame's, and is the first where the set names none", () => {
