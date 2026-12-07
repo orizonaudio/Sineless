@@ -5,6 +5,8 @@
 import { beforeAll, describe, expect, test } from "vitest";
 import { userEvent } from "vitest/browser";
 
+import type { LanesMessage } from "../../../protocol/src/messages.ts";
+import { MockTransport } from "../../src/bridge/mock-transport.ts";
 import {
   byId,
   choice,
@@ -109,6 +111,28 @@ describe("the trigger source on a stereo track", () => {
     },
   );
 
+  // A host's automation or a preset sets the views in one step: as many lanes as before, with the
+  // source's view in another of them.
+  test("moves to its view's new lane when the views drawn change in one step", async () => {
+    await setPressed(byId("freeze"), false);
+    await showViews(["L", "R"]);
+    await useSource("R");
+    await settle();
+    const second = markerTop();
+    try {
+      app.transport.send({
+        type: "setSetting",
+        name: "channelViews",
+        value: ["right", "mid"],
+      });
+      // R's lane is now the first.
+      await expect.poll(markerTop).toBeLessThan(second);
+      expect(markerColour()).toBe(colourOf["R"]);
+    } finally {
+      await showViews(["L", "R"]);
+    }
+  });
+
   // Multi, Compare off or on, triggers on this track's Mid: the row is hidden, and the marker takes
   // the own lane's colour, whatever the source.
   test.each(displays.filter((display) => display !== "Single"))(
@@ -127,6 +151,73 @@ describe("the trigger source on a stereo track", () => {
       expect((await sourceRow()).lit).toBe("R");
     },
   );
+});
+
+// In Multi the marker is this track's: it has the colour of its lane and sits in it. Both follow
+// what the host does to the track, which reaches the page as the lanes described again.
+describe("the trigger marker in Multi", () => {
+  let app: Started;
+  let described: LanesMessage | undefined;
+  // The lanes of the frames now showing, as the engine last described them.
+  const lanesNow = () => {
+    expect(described).toBeDefined();
+    return described as LanesMessage;
+  };
+
+  beforeAll(async () => {
+    const engine = new MockTransport();
+    const listen = engine.onMessage.bind(engine);
+    engine.onMessage = (handler) => {
+      listen((message) => {
+        if (message.type === "lanes") {
+          described = message as unknown as LanesMessage;
+        }
+        handler(message);
+      });
+    };
+    app = await startApp({}, engine);
+    await press(choice("time-base", "Trig"));
+    await press(choice("layout", "Stack"));
+  });
+
+  test.each(displays.filter((display) => display !== "Single"))(
+    "in %s takes this track's new colour when the host recolours the track",
+    async (mode) => {
+      await showDisplay(mode);
+      await settle();
+      const now = lanesNow();
+      expect(markerColour()).not.toBe("#123456");
+      try {
+        app.deliver({
+          ...now,
+          lanes: now.lanes.map((lane) =>
+            lane.own ? { ...lane, colour: 0x123456 } : lane,
+          ),
+        });
+        expect(markerColour()).toBe("#123456");
+        // And keeps it through the frames that follow.
+        await settle();
+        expect(markerColour()).toBe("#123456");
+      } finally {
+        app.deliver({ ...now });
+      }
+    },
+  );
+
+  test("moves to this track's lane when the host moves the track below another", async () => {
+    await showDisplay("Multi");
+    await settle();
+    const now = lanesNow();
+    const first = markerTop();
+    const [own, next, ...rest] = now.lanes;
+    expect(own?.own).toBe(true);
+    try {
+      app.deliver({ ...now, lanes: [next, own, ...rest] });
+      expect(markerTop(), "the second lane is below").toBeGreaterThan(first);
+    } finally {
+      app.deliver({ ...now });
+    }
+  });
 });
 
 describe("the trigger source on a mono track", () => {
