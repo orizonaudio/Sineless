@@ -2,7 +2,7 @@
 // label after the summing gain, and the hover readout's row on the sum's lane (FR-15.5, FR-15.6,
 // FR-16.1). Both say what the shading shows, so a figure stands beside the lane exactly when a
 // stretch of it is shaded.
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import { FrameMode } from "../../../protocol/src/enums.ts";
@@ -14,6 +14,7 @@ import {
 } from "../../../protocol/src/limits.ts";
 import { sumCancellation } from "../../src/render/trace-geometry.ts";
 import { formatGain } from "../../src/view/format.ts";
+import { helpTexts } from "../../src/view/help.ts";
 import {
   beforeApp,
   byId,
@@ -108,6 +109,46 @@ describe("the depth of the sum's shading", () => {
     await userEvent.click(previewFix() as HTMLElement);
     await settle();
     await expect.poll(() => depth()?.textContent).toBe("deepest −8.0 dB");
+  });
+
+  // With Help on, the pointer resting on the figure brings up what it means: the help written
+  // for the depth, not none, and not the screen's or the summing gain's.
+  test("explains itself when the pointer rests on it with Help on", async () => {
+    await freeze(false);
+    await compare(["Kick 2"]);
+    await expect.poll(() => depth()?.textContent).toMatch(/dB$/u);
+    const help = byId("help");
+    const wasOn = help.getAttribute("aria-pressed") === "true";
+    if (!wasOn) {
+      await userEvent.click(help);
+    }
+    try {
+      const figure = depth() as HTMLElement;
+      const box = figure.getBoundingClientRect();
+      figure.dispatchEvent(
+        new PointerEvent("pointermove", {
+          pointerId: 1,
+          bubbles: true,
+          buttons: 0,
+          clientX: box.left + box.width / 2,
+          clientY: box.top + box.height / 2,
+        }),
+      );
+      // The tip waits for the pointer to rest, and timers run late in a busy browser.
+      await vi.waitFor(
+        () => {
+          expect(byId("help-tip").hidden).toBe(false);
+          expect(byId("help-tip").textContent).toContain(
+            helpTexts.sumDepth.lead,
+          );
+        },
+        { timeout: 5000 },
+      );
+    } finally {
+      if (!wasOn) {
+        await userEvent.click(help);
+      }
+    }
   });
 
   // The hi-hats share nothing with the kick: no stretch of their sum is shaded.
