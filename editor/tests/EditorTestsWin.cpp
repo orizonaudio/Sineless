@@ -1189,6 +1189,46 @@ TEST_P(PointerHoldTest, ShowsThePointerWhenTheBrowserExitsDuringAHold)
     endsWhenAProcessEnds(true);
 }
 
+// A host calls the editor as a thread of whatever DPI awareness the window being served has, and
+// not the same one for the page's request as for the view's timer. The pointer is read and placed
+// in the screen's own pixels in each: read in two units, a click alone counted as travel and the
+// pointer came back a quarter further from the screen's corner (Live's Auto-Scale at 125 %). The
+// pointer is placed where it already is, so it moves only if the units differ. Meaningful on a
+// display scaled above 100 %; the scale is printed.
+TEST(PointerControlWinTest, ReadsAndPlacesThePointerInScreenPixelsInAnyDpiAwareness)
+{
+    const auto readAs = [](DPI_AWARENESS_CONTEXT context) {
+        const ScopedDpiAwareness awareness(context);
+        return realPointerPositionForTests();
+    };
+    {
+        const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        std::cout << "system display scale " << GetDpiForSystem() / 96.0 << "\n";
+    }
+    // Again if the pointer moved by itself meanwhile: someone may be using the mouse.
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        const ScreenPoint aware = readAs(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if (aware.x == 0 && aware.y == 0) {
+            GTEST_SKIP() << "the pointer is at the screen's corner, where every unit agrees";
+        }
+        const ScreenPoint unaware = readAs(DPI_AWARENESS_CONTEXT_UNAWARE);
+        {
+            const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_UNAWARE);
+            placeRealPointerForTests(aware);
+        }
+        const ScreenPoint placed = readAs(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        const bool same = unaware.x == aware.x && unaware.y == aware.y && placed.x == aware.x &&
+                          placed.y == aware.y;
+        if (same || attempt == 4) {
+            EXPECT_EQ(unaware.x, aware.x) << "read as a DPI-unaware thread";
+            EXPECT_EQ(unaware.y, aware.y);
+            EXPECT_EQ(placed.x, aware.x) << "placed where it was, as a DPI-unaware thread";
+            EXPECT_EQ(placed.y, aware.y);
+            break;
+        }
+    }
+}
+
 const auto kParentName = [](const ::testing::TestParamInfo<bool>& info) {
     return info.param ? "DpiUnawareParent" : "PerMonitorAwareParent";
 };

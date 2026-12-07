@@ -6,6 +6,7 @@
 namespace orizon::editor {
 
 class PointerControl;
+struct ScreenPoint;
 class WebView;
 
 // For tests: the folder WebView2 looks for its browser in, instead of the installed runtime; empty
@@ -22,6 +23,11 @@ bool terminateProcessForTests(WebView& view, bool browser);
 // pixels per CSS pixel they measure its travel with (0: the scale the page draws at).
 void setPointerControlForTests(PointerControl* physical, std::function<bool()> shiftDown,
                                double scale);
+
+// For tests: where the real pointer is, as a hold reads it, and the real pointer placed, as a hold
+// places it: in physical pixels of the screen.
+ScreenPoint realPointerPositionForTests();
+void placeRealPointerForTests(ScreenPoint point);
 
 // For tests: the physical pixels per CSS pixel a hold in this view would measure travel with now.
 double pointerScaleForTests(WebView& view);

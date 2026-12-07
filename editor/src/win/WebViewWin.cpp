@@ -196,6 +196,30 @@ std::string narrow(std::wstring_view text)
     return utf8;
 }
 
+// Runs the enclosed calls as a per-monitor-aware thread, where sizes and the pointer's position
+// are in the screen's own pixels. A host calls the editor in whatever awareness the window being
+// served has: under a DPI-unaware one (Live's Auto-Scale) the thread is given, and takes, the
+// pointer's position in 96-dpi units, also from GetPhysicalCursorPos and SetPhysicalCursorPos.
+// JUCE and VSTGUI also give the thread one awareness around these calls, their own window's.
+class ScreenPixels
+{
+public:
+    ScreenPixels()
+        : previous(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+    {}
+    ~ScreenPixels()
+    {
+        if (previous != nullptr) {
+            SetThreadDpiAwarenessContext(previous);
+        }
+    }
+    ScreenPixels(const ScreenPixels&) = delete;
+    ScreenPixels& operator=(const ScreenPixels&) = delete;
+
+private:
+    DPI_AWARENESS_CONTEXT previous;
+};
+
 // The real pointer, in physical pixels of the screen, y down. WebView2 gives the editor's process
 // no mouse events and Windows has no call that dissociates the pointer from the mouse, so a hold
 // reads positions and moves the pointer back (the view's timer does), as iPlug2 does on Windows.
@@ -206,8 +230,9 @@ class PointerControlWin final : public PointerControl
 public:
     ScreenPoint position() override
     {
+        const ScreenPixels pixels;
         POINT point{};
-        GetPhysicalCursorPos(&point);
+        GetCursorPos(&point);
         return {.x = static_cast<double>(point.x), .y = static_cast<double>(point.y)};
     }
     // GetAsyncKeyState reads the physical buttons, whichever is the primary one.
@@ -231,8 +256,9 @@ public:
     void unfreeze() override {}
     void warp(ScreenPoint point) override
     {
-        SetPhysicalCursorPos(static_cast<int>(std::lround(point.x)),
-                             static_cast<int>(std::lround(point.y)));
+        const ScreenPixels pixels;
+        SetCursorPos(static_cast<int>(std::lround(point.x)),
+                     static_cast<int>(std::lround(point.y)));
     }
 };
 
@@ -977,25 +1003,21 @@ void WebViewWin::forwardPageKey(std::wstring_view report)
     PostMessageW(parent, isDown ? WM_KEYDOWN : WM_KEYUP, key, keyData);
 }
 
-// The container's width in physical pixels over the page's in CSS pixels. Read as a
-// per-monitor-aware thread: a DPI-unaware host window reports its size in 96-dpi units.
+// The container's width in physical pixels over the page's in CSS pixels: a DPI-unaware host
+// window reports its size in 96-dpi units to a thread in its own awareness.
 double WebViewWin::pointerScale() const
 {
     if (scaleForTests > 0) {
         return scaleForTests;
     }
+    const ScreenPixels pixels;
     RECT client{};
-    const DPI_AWARENESS_CONTEXT previous =
-        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     GetClientRect(container, &client);
-    if (previous != nullptr) {
-        SetThreadDpiAwarenessContext(previous);
-    }
     return static_cast<double>(client.right) * scale / width;
 }
 
 // The page asked for the hold: a value was pressed. The press is where the pointer is now: no
-// mouse event reaches this process, and the page's own screen coordinates differ by hosting mode.
+// mouse event reaches this process.
 void WebViewWin::startPointerHold()
 {
     if (pointerHold->holding()) {
@@ -1133,6 +1155,16 @@ void setPointerControlForTests(PointerControl* physical, std::function<bool()> s
                                double scale)
 {
     pointerForTests() = {.physical = physical, .shiftDown = std::move(shiftDown), .scale = scale};
+}
+
+ScreenPoint realPointerPositionForTests()
+{
+    return PointerControlWin().position();
+}
+
+void placeRealPointerForTests(ScreenPoint point)
+{
+    PointerControlWin().warp(point);
 }
 
 double pointerScaleForTests(WebView& view)
