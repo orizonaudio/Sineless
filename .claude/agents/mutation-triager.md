@@ -45,10 +45,11 @@ running.
 
 The TypeScript mutants are run against the unit tests only (vitest.mutation.config.ts): the app
 tests in `ui/tests/app/` drive real browsers, far too slowly to run once per mutant, so a mutant
-in code only they reach, such as most of `ui/src/app.ts`, comes back as no coverage although an
-app test may well notice it. Before calling such a mutant a gap, look for the app test that
-would fail with it; if there is one, the verdict is **tested**. Likewise each C++ mutant of the
-engine, plugin or editor runs on Linux against its own module's tests only
+in code only they reach, such as most of `ui/src/app.ts`, `ui/src/screen/`, `ui/src/controls/`,
+`ui/src/render/drawing-state.ts` and `ui/src/render/trace-view.ts`, comes back as no coverage
+although an app test may well notice it. Before calling such a mutant a gap, look for the app
+test that would fail with it; if there is one, the verdict is **tested**. Likewise each C++
+mutant of the engine, plugin or editor runs on Linux against its own module's tests only
 (scripts/mutation-cpp.sh): `engine_tests`, `plugin_tests` or `editor_tests`. Another module's
 tests, the macOS and Windows editor tests (`editor/tests/EditorTests.mm`,
 `editor/tests/EditorTestsWin.cpp`) and the fuzzers do not run: one of them that would fail with a
