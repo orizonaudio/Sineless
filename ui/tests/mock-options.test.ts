@@ -102,11 +102,20 @@ describe("mock options from the address", () => {
     });
   });
 
+  // Release versions such as 0.11.0 have parts of more than one digit, in any place.
   test("About reports the version the address names, if it is a release's", () => {
-    expect(mockOptionsFromQuery("?version=1.2.3").about).toEqual({
-      version: "1.2.3",
-      contact: true,
-    });
+    for (const version of [
+      "1.2.3",
+      "0.11.0",
+      "10.0.0",
+      "1.2.34",
+      "12.34.567",
+    ]) {
+      expect(mockOptionsFromQuery(`?version=${version}`).about).toEqual({
+        version,
+        contact: true,
+      });
+    }
     for (const version of ["1.2", "v1.2.3", "1.2.3-beta", ""]) {
       expect(mockOptionsFromQuery(`?version=${version}`).about).toBeUndefined();
     }
