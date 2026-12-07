@@ -872,4 +872,27 @@ describe("the hover readout on Compare's sum", () => {
     expect(beside?.value).toBe("+5.1 dB");
     expect(beside?.warn).toBeUndefined();
   });
+  // A track beside its own flipped copy, which is ordinary: nothing is left of the sum, or only
+  // what float rounding leaves. The row then says the sum is gone, as the summing gain does,
+  // and does not give that residue a depth; a null that is deep but real still reads as one.
+  test.each([
+    ["nothing", 0, `${minus}∞ dB`],
+    ["what float rounding leaves", 5e-9, `${minus}∞ dB`],
+    ["a millionth of the track", 5e-7, `${minus}120.0 dB`],
+  ])("reads a sum of which %s is left", (_, left, value) => {
+    // Columns as long as the shading's window: a track and its flipped copy at 0.5.
+    const lanes = [0.5, 0.5, left].map((peak) =>
+      Float32Array.from([-peak, peak, -peak, peak, -peak, peak]),
+    );
+    const frame = rawFrame(lanes[0] ?? new Float32Array(), {
+      mode: FrameMode.minMax,
+      pointCount: 3,
+      visibleSamples: 3 * sampleRate * w,
+      lanes,
+      comparison: comparing(CompareLane.sum),
+    });
+    const read = row(at(frame, 0.5, 0.75));
+    expect(read?.value).toBe(value);
+    expect(read?.warn).toBe(true);
+  });
 });
