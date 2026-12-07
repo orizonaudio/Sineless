@@ -1240,6 +1240,21 @@ TEST(PointerControlWinTest, ReadsAndPlacesThePointerInScreenPixelsInAnyDpiAwaren
     }
 }
 
+// A hold lasts while the button the user pressed the value with is down. With the buttons
+// switched for the left hand that is the right button: read from the left one, the hold would
+// never start and the drag would follow a moving pointer.
+TEST(PointerControlWinTest, HoldsWhileTheButtonALeftHandedSetupPressesWithIsDown)
+{
+    const bool down = true;
+    const bool up = false;
+    // Switched for the left hand: the right button is the one.
+    EXPECT_TRUE(primaryButtonHeld(true, up, down));
+    EXPECT_FALSE(primaryButtonHeld(true, down, up)) << "the secondary button";
+    // As Windows comes: the left one.
+    EXPECT_TRUE(primaryButtonHeld(false, down, up));
+    EXPECT_FALSE(primaryButtonHeld(false, up, down)) << "the secondary button";
+}
+
 const auto kParentName = [](const ::testing::TestParamInfo<bool>& info) {
     return info.param ? "DpiUnawareParent" : "PerMonitorAwareParent";
 };
