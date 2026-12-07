@@ -19,8 +19,10 @@ const shown = (id: string) => byId(id).querySelector(".on")?.textContent;
 
 async function startAt(search: string): Promise<void> {
   const transport = browserTransport(windowAt(search));
-  expect(transport).toBeInstanceOf(MockTransport);
-  await startApp({}, transport as MockTransport);
+  if (!(transport instanceof MockTransport)) {
+    throw new Error("a browser with no native channel runs on the mock");
+  }
+  await startApp({}, transport);
   await settle();
 }
 
