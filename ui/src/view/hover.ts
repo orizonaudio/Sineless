@@ -16,13 +16,16 @@ import {
   traceInScreenLane,
   traceLanes,
   pointPosition,
+  type SumCancellation,
 } from "../render/trace-geometry.ts";
 import { noteName, type ReadoutRow } from "./cursors.ts";
 import {
   formatClock,
   formatDbfs,
+  formatGain,
   formatHertz,
   formatSeconds,
+  toDb,
 } from "./format.ts";
 import { secondsAt } from "./axis-labels.ts";
 import { laneFraction } from "./lane-pixels.ts";
@@ -47,6 +50,9 @@ export interface HoverContext {
   readonly layout: ViewLayout;
   readonly view: ViewWindow;
   readonly a4: number;
+  // What the frame's sum cancels (sumCancellation), asked for only when the trace read is the
+  // sum's lane; absent where no caller has a sum to read (Single).
+  readonly cancellation?: () => SumCancellation | undefined;
 }
 
 // A cycle needs this many min/max columns to be measured from them: each crossing is only known
@@ -147,6 +153,24 @@ export function risingCrossings(frame: Frame, values: Float32Array): number[] {
   return crossings;
 }
 
+// The point of the frame at span position `position`: its min/max column, or the nearest raw
+// point. Undefined off the frame.
+export function pointAt(frame: Frame, position: number): number | undefined {
+  const covered = frame.viewEnd - frame.viewStart;
+  if (frame.pointCount === 0 || covered <= 0) {
+    return undefined;
+  }
+  const along = (position - frame.viewStart) / covered;
+  const point =
+    frame.mode === FrameMode.minMax
+      ? Math.floor(along * frame.pointCount)
+      : Math.round(
+          (frame.startFraction + along * frame.visibleSamples) *
+            frame.pointsPerSample,
+        );
+  return point < 0 || point >= frame.pointCount ? undefined : point;
+}
+
 // The peak level of `values` at span position `position`: the column's larger magnitude, or the
 // magnitude of the nearest raw point.
 export function levelAt(
@@ -154,29 +178,16 @@ export function levelAt(
   values: Float32Array,
   position: number,
 ): number | undefined {
-  const covered = frame.viewEnd - frame.viewStart;
-  if (frame.pointCount === 0 || covered <= 0) {
+  const point = pointAt(frame, position);
+  if (point === undefined) {
     return undefined;
   }
-  const along = (position - frame.viewStart) / covered;
-  if (frame.mode === FrameMode.minMax) {
-    const column = Math.floor(along * frame.pointCount);
-    if (column < 0 || column >= frame.pointCount) {
-      return undefined;
-    }
-    return Math.max(
-      Math.abs(values[column * 2] ?? 0),
-      Math.abs(values[column * 2 + 1] ?? 0),
-    );
-  }
-  const index = Math.round(
-    (frame.startFraction + along * frame.visibleSamples) *
-      frame.pointsPerSample,
-  );
-  if (index < 0 || index >= frame.pointCount) {
-    return undefined;
-  }
-  return Math.abs(values[index] ?? 0);
+  return frame.mode === FrameMode.minMax
+    ? Math.max(
+        Math.abs(values[point * 2] ?? 0),
+        Math.abs(values[point * 2 + 1] ?? 0),
+      )
+    : Math.abs(values[point] ?? 0);
 }
 
 // The span position actually read for `position`: the centre of its min/max column, or the
@@ -185,26 +196,13 @@ export function readPosition(
   frame: Frame,
   position: number,
 ): number | undefined {
-  const covered = frame.viewEnd - frame.viewStart;
-  if (frame.pointCount === 0 || covered <= 0) {
+  const point = pointAt(frame, position);
+  if (point === undefined) {
     return undefined;
   }
-  const along = (position - frame.viewStart) / covered;
-  if (frame.mode === FrameMode.minMax) {
-    const column = Math.floor(along * frame.pointCount);
-    if (column < 0 || column >= frame.pointCount) {
-      return undefined;
-    }
-    return columnPosition(frame, column + 0.5);
-  }
-  const index = Math.round(
-    (frame.startFraction + along * frame.visibleSamples) *
-      frame.pointsPerSample,
-  );
-  if (index < 0 || index >= frame.pointCount) {
-    return undefined;
-  }
-  return pointPosition(frame, index);
+  return frame.mode === FrameMode.minMax
+    ? columnPosition(frame, point + 0.5)
+    : pointPosition(frame, point);
 }
 
 // The cycle around `position`, as fractions of the span: from the last rising crossing at or
@@ -356,6 +354,26 @@ export function hoverReadout(
   const level = levelAt(frame, trace.values, position);
   if (level !== undefined) {
     rows.push({ label: "Level", value: `${formatDbfs(level)} dBFS` });
+  }
+
+  // On Compare's sum: its level against the louder track's at the point Level reads, from the
+  // levels the shading compares (over its window, so not Level's instant), in the shading's
+  // colour inside a shaded stretch, a bridged gap included, whatever it reads there.
+  const cancellation =
+    index === traces.length - 1 ? context.cancellation?.() : undefined;
+  if (cancellation !== undefined) {
+    const point = pointAt(frame, position);
+    const ratio =
+      point === undefined
+        ? Number.NaN
+        : (cancellation.ratio[point] ?? Number.NaN);
+    rows.push({
+      label: "vs louder",
+      value: formatGain(toDb(ratio)),
+      ...(point !== undefined && cancellation.shaded[point] === true
+        ? { warn: true as const }
+        : {}),
+    });
   }
 
   // The cycle around the pointer; its rows stay, a dash each, where none is found, so the readout

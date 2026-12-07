@@ -332,10 +332,24 @@ export function cancellationLevels(
   return levels;
 }
 
-export function cancellationBands(
-  frame: Frame,
-  layout: TraceLayout,
-): Float32Array {
+// What Compare's sum cancels, point by point: the one answer the shading (cancellationBands), the
+// sum's label and the hover readout all read, so a figure never disagrees with the shading.
+export interface SumCancellation {
+  // The sum's level over the louder track's (linear; the levels are cancellationLevels', peaks
+  // over the shading's window, so 1 is the louder track alone and not "harmless": unrelated
+  // tracks peak above it). NaN where a level is not finite or the louder track's is at or under
+  // the quiet limit: nothing to judge there.
+  readonly ratio: Float64Array;
+  // Whether the shading marks the point, bridged gaps included.
+  readonly shaded: readonly boolean[];
+  // The least ratio among the points that cancel, those only bridged apart (a quiet or unmeasured
+  // point inside a gap says nothing of how deep the stretch is); NaN when none cancels.
+  readonly deepest: number;
+}
+
+// Undefined for a frame with no sum to judge: no comparison, the difference showing, or fewer
+// than two tracks.
+export function sumCancellation(frame: Frame): SumCancellation | undefined {
   const sum = frame.lanes.at(-1);
   const tracks = frame.lanes.slice(0, -1);
   // Whether the tracks are related is not asked: that says whether one shift or flip would fix
@@ -349,7 +363,7 @@ export function cancellationBands(
     !sum ||
     tracks.length < 2
   ) {
-    return new Float32Array();
+    return undefined;
   }
   const levelSum = cancellationLevels(frame, sum);
   const louder = new Float32Array(frame.pointCount);
@@ -366,24 +380,42 @@ export function cancellationBands(
   const audible =
     quietRatio *
     Math.max(0, ...louder.filter((level) => Number.isFinite(level)));
-  const cancelling = Array.from(
-    louder,
-    (level, point) =>
-      measured(point) &&
-      level > audible &&
-      (levelSum[point] ?? 0) < cancellationRatio * level,
-  );
+  const ratio = new Float64Array(frame.pointCount);
+  const shaded: boolean[] = [];
+  let deepest = Number.NaN;
+  louder.forEach((level, point) => {
+    const sumLevel = levelSum[point] ?? 0;
+    const judged = measured(point) && level > audible;
+    const share = judged ? sumLevel / level : Number.NaN;
+    ratio[point] = share;
+    const cancels = judged && sumLevel < cancellationRatio * level;
+    shaded.push(cancels);
+    if (cancels && (Number.isNaN(deepest) || share < deepest)) {
+      deepest = share;
+    }
+  });
   // Short gaps inside a cancelling stretch belong to it: of columns, or of samples, whatever the
   // points drawn between them.
   const bridged = bridgedGap * frame.pointsPerSample;
-  for (let point = 1; point < cancelling.length; point++) {
-    if (cancelling[point] === true || cancelling[point - 1] !== true) {
+  for (let point = 1; point < shaded.length; point++) {
+    if (shaded[point] === true || shaded[point - 1] !== true) {
       continue;
     }
-    const resume = cancelling.indexOf(true, point);
+    const resume = shaded.indexOf(true, point);
     if (resume > point && resume - point <= bridged) {
-      cancelling.fill(true, point, resume);
+      shaded.fill(true, point, resume);
     }
+  }
+  return { ratio, shaded, deepest };
+}
+
+export function cancellationBands(
+  frame: Frame,
+  layout: TraceLayout,
+): Float32Array {
+  const cancelling = sumCancellation(frame)?.shaded;
+  if (cancelling === undefined) {
+    return new Float32Array();
   }
   const count = frame.lanes.length;
   const lane = traceLanes(count, layout.layout, true)[count - 1] ?? {

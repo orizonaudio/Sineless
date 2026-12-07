@@ -207,6 +207,16 @@ export function helpTextsFor(mac: boolean) {
         `Shaded yellow where the sum stays over ${shadedUnder} dB under the louder track for ${shadedFor} or more, whatever this reads.`,
       ],
     },
+    sumDepth: {
+      title: "Deepest cancelling",
+      lead: "How far under the louder track the sum falls, at its deepest shaded point.",
+      choices: [{ name: "—", text: "nothing is shaded" }],
+      notes: [
+        "Peak levels over the shading's window, as the shading compares them; not the summing gain.",
+        "It counts everything shown, in Beats the dimmed previous pass too.",
+        "The hover readout gives it at the pointer: above 0 where the sum is over the louder track, yellow where shaded.",
+      ],
+    },
     align: {
       title: "Align",
       lead: "Lines each other track up with this one before taking the difference.",
@@ -601,6 +611,7 @@ export function helpTextsFor(mac: boolean) {
         "It shows the position, the level, and the length, frequency and note of the cycle around it.",
         "A dotted line marks the column or point read, and a faint band the cycle measured.",
         "Overlaid, the trace read is brought to the front and the others dimmed.",
+        "On Compare's sum, also its level against the louder track's.",
       ],
     },
     readoutSource: {

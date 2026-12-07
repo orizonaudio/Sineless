@@ -9,10 +9,12 @@ import {
 import type { Frame } from "../../protocol/src/frame-decoder.ts";
 import {
   analysisGateDbfs,
+  cancellationWindowSeconds,
   crossingHysteresis,
   periodTolerance,
   defaultTriggerPosition,
 } from "../../protocol/src/limits.ts";
+import { sumCancellation } from "../src/render/trace-geometry.ts";
 import {
   cycleAt,
   cycleBounds,
@@ -713,5 +715,161 @@ describe("hover readout", () => {
       0.5,
     );
     expect(lines(readout)[0]).toBe(`Time ${minus}2.5 ms`);
+  });
+});
+
+// With Compare on Sum, the readout on the sum's lane also says how far the sum is under or over
+// the louder track at the pointer: the depth of the shading there.
+describe("the hover readout on Compare's sum", () => {
+  const w = cancellationWindowSeconds;
+  // Ten windows of a kick-like tone and a second track: silent, then half the first flipped
+  // (the sum 6 dB under it), silent, the first again in step (the sum 6 dB over it), silent;
+  // over the last window and a half both all but silent.
+  const seconds = 10 * w;
+  const samples = Math.round(seconds * sampleRate);
+  const first = (t: number) =>
+    (t < 8.5 * w ? 0.5 : 0.005) * Math.sin((2 * Math.PI * 40 * t) / w);
+  const second = (t: number) =>
+    t >= 2 * w && t < 5 * w
+      ? -0.5 * first(t)
+      : t >= 6 * w && t < 8 * w
+        ? first(t)
+        : 0;
+  const sum = (t: number) => first(t) + second(t);
+  const comparing = (lane: CompareLane) =>
+    ({ lane, matches: [] }) as unknown as Frame["comparison"];
+  // The three lanes as raw points, or as min/max columns of a millisecond.
+  const frames = {
+    raw: () => {
+      const held = (signal: (t: number) => number) =>
+        Float32Array.from({ length: samples }, (_, i) =>
+          signal(i / sampleRate),
+        );
+      const lanes = [held(first), held(second), held(sum)];
+      return rawFrame(lanes[0] ?? new Float32Array(), {
+        lanes,
+        comparison: comparing(CompareLane.sum),
+      });
+    },
+    minMax: () => {
+      const perColumn = sampleRate / 1000;
+      const columns = samples / perColumn;
+      const held = (signal: (t: number) => number) => {
+        const values = new Float32Array(columns * 2);
+        for (let column = 0; column < columns; column++) {
+          let low = Infinity;
+          let high = -Infinity;
+          for (let i = 0; i < perColumn; i++) {
+            const value = signal((column * perColumn + i) / sampleRate);
+            low = Math.min(low, value);
+            high = Math.max(high, value);
+          }
+          values[column * 2] = low;
+          values[column * 2 + 1] = high;
+        }
+        return values;
+      };
+      const lanes = [held(first), held(second), held(sum)];
+      return rawFrame(lanes[0] ?? new Float32Array(), {
+        mode: FrameMode.minMax,
+        pointCount: columns,
+        visibleSamples: samples,
+        lanes,
+        comparison: comparing(CompareLane.sum),
+      });
+    },
+  } as const;
+  // The readout at `x`, in the tracks' half (`y` 0.25) or the sum's (0.75), as the app asks for
+  // it: the tracks overlaid, the sum's lane below them.
+  const at = (frame: Frame, x: number, y: number) =>
+    hoverReadout(
+      {
+        frame,
+        traces: [
+          { name: "Kick", values: frame.lanes[0] ?? new Float32Array() },
+          { name: "Bass", values: frame.lanes[1] ?? new Float32Array() },
+          { name: "Sum", values: frame.lanes[2] ?? new Float32Array() },
+        ],
+        overlaid: 0,
+        layout: ViewLayout.overlaid,
+        view: fullView,
+        a4: 440,
+        cancellation: () => sumCancellation(frame),
+      },
+      x,
+      y,
+    );
+  const row = (readout: HoverReadout | undefined) =>
+    readout?.rows.find(({ label }) => label === "vs louder");
+
+  describe.each([
+    ["raw", frames.raw],
+    ["min/max", frames.minMax],
+  ] as const)("in a %s frame", (_, make) => {
+    test.each([
+      ["inside a stretch that cancels by half", 0.35, `${minus}6.0 dB`, true],
+      ["where the tracks are in step", 0.7, "+6.0 dB", undefined],
+      ["where only one track sounds", 0.1, "0.0 dB", undefined],
+      ["where both are too quiet to judge", 0.94, "—", undefined],
+    ] as const)(
+      "reads the sum against the louder track %s",
+      (_, x, value, warn) => {
+        const readout = at(make(), x, 0.75);
+        expect(readout?.title).toBe("Sum");
+        expect(row(readout)?.value).toBe(value);
+        // Yellow inside the shading, as the lane is there.
+        expect(row(readout)?.warn).toBe(warn);
+      },
+    );
+
+    test("puts the row after the level it goes with", () => {
+      const labels = at(make(), 0.35, 0.75)?.rows.map(({ label }) => label);
+      expect(labels?.slice(0, 3)).toEqual(["Time", "Level", "vs louder"]);
+    });
+
+    test("has no such row on a track's lane", () => {
+      const readout = at(make(), 0.35, 0.25);
+      expect(readout?.title).toBe("Kick");
+      expect(row(readout)).toBeUndefined();
+    });
+
+    test("has no such row while the difference shows", () => {
+      const frame = {
+        ...make(),
+        comparison: comparing(CompareLane.difference),
+      };
+      const readout = at(frame, 0.35, 0.75);
+      expect(readout?.title).toBe("Sum");
+      expect(row(readout)).toBeUndefined();
+    });
+  });
+  // The lane's shading runs across a short gap between two cancelling stretches, and the row
+  // keeps the shading's colour there, whatever it reads: the pointer is in the yellow.
+  test("keeps the shading's colour across a gap the shading bridges", () => {
+    // Five columns, each as long as the shading's window and so judged alone: two tracks at 0.5
+    // and 0.4, and a sum that cancels in the first and third columns and is loud in the second.
+    const peaks = [
+      [0.5, 0.5, 0.5, 0.5, 0.5],
+      [0.4, 0.4, 0.4, 0.4, 0.4],
+      [0.1, 0.9, 0.1, 0.9, 0.9],
+    ];
+    const lanes = peaks.map((lane) =>
+      Float32Array.from(lane.flatMap((peak) => [-peak, peak])),
+    );
+    const frame = rawFrame(lanes[0] ?? new Float32Array(), {
+      mode: FrameMode.minMax,
+      pointCount: 5,
+      visibleSamples: 5 * sampleRate * w,
+      lanes,
+      comparison: comparing(CompareLane.sum),
+    });
+    // The second column: over the louder track, and inside the shading.
+    const bridged = row(at(frame, 0.3, 0.75));
+    expect(bridged?.value).toBe("+5.1 dB");
+    expect(bridged?.warn).toBe(true);
+    // The fourth: as loud, and past the shading's end.
+    const beside = row(at(frame, 0.7, 0.75));
+    expect(beside?.value).toBe("+5.1 dB");
+    expect(beside?.warn).toBeUndefined();
   });
 });

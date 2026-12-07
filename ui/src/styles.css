@@ -882,6 +882,13 @@ button[aria-pressed="true"]:focus-visible {
   color: var(--sl-ink);
 }
 
+/* The depth of the sum's shading, its place held for the longest figure above the gain floor
+   ("deepest −139.9 dB", in the value font's equal-width characters), so that Preview fix after
+   it stays put as the figure changes. */
+.lane-label .deepest {
+  min-width: 17ch;
+}
+
 /* A lane's name with its number among its track's instances, one piece wherever a lane is named
    (the labels, Compare's check boxes, the hover readout): the number small and lowered. */
 .lane-name,
@@ -1036,6 +1043,11 @@ button[aria-pressed="true"]:focus-visible {
 .hover-readout .cursor-row b,
 .cursor-readout .cursor-row b {
   font-weight: 500;
+}
+
+/* The sum's level against the louder track's, inside Compare's shading. */
+.hover-readout .cursor-row b.cancels {
+  color: var(--sl-warn);
 }
 
 .cursor-readout .cursor-rule {

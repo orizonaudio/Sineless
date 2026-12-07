@@ -15,6 +15,8 @@ export const levelFloorDbfs = -120;
 // exact cancellation as -Infinity); only the UI's formatter applies this. Compare's null depth
 // (the difference of the compared tracks against this track, in dB) is floored here too: the same
 // kind of ratio of a combined signal to its parts, with the same residue left by float rounding.
+// So is the depth of the sum's shading (the sum's peak level against the louder track's, in dB,
+// on the sum's label and in the hover readout): again a combined signal against one of its parts.
 export const gainFloorDb = -140;
 
 // Analysis leaves out audio whose RMS level (dBFS) is at or below this: Compare does not match
