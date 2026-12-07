@@ -81,8 +81,9 @@ describe("mock options from the address", () => {
     },
   );
 
-  // Number() would read these as numbers; the address writes a number as decimal text only.
-  test.each(["0x10", "1e-3", ".5", "+1", "5."])(
+  // Number() would read each as a number the vertical scale accepts (-60 to +6 dB); the address
+  // writes a number as decimal text only.
+  test.each(["0x5", "1e-3", ".5", "+1", "5."])(
     "a number written as %s is refused",
     (text) => {
       expect(
