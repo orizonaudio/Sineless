@@ -42,7 +42,7 @@ latency.
 | VST3 subcategory | `Fx\|Analyzer` |
 | Audio Unit | Effect (`aufx`), subtype `Snls`, manufacturer `Oriz`, factory `SinelessFactory`; the codes are saved in projects and never change |
 | Repository | github.com/orizonaudio/Sineless |
-| Release assets | `Sineless-<version>-macOS.zip`, `Sineless-<version>-Windows.zip`, `SHA256SUMS.txt`, build provenance |
+| Release assets | `Sineless-<version>-macOS.zip`, `Sineless-<version>-Windows.zip`, `Sineless-<version>-web.zip` (the editor's page for a browser), `SHA256SUMS.txt`, build provenance |
 
 The CMake project (`OrizonOscilloscope`) and npm package (`orizon-oscilloscope`) keep their
 original internal names.
@@ -771,7 +771,7 @@ How state is read, migrated and validated is in 8.4.
 ```mermaid
 flowchart LR
   Tag["v* tag"] --> Version["release-version:<br/>tag names the CMake version,<br/>commit is on main"]
-  Version --> Mac["release-macos:<br/>universal, ad-hoc signed"]
+  Version --> Mac["release-macos:<br/>universal, ad-hoc signed;<br/>the page's web build"]
   Version --> Win["release-windows:<br/>x64"]
   Mac --> Draft["release-draft:<br/>SHA256SUMS.txt,<br/>build provenance,<br/>draft release"]
   Win --> Draft
@@ -790,6 +790,10 @@ flowchart LR
   `%LOCALAPPDATA%\Orizon Audio\Sineless\WebView2-<n>` (8.7).
 - The macOS bundle is ad-hoc signed (no Developer ID, so users clear the quarantine flag); the
   Windows bundle is not signed.
+- Each release also carries `Sineless-<version>-web.zip`: the editor's page alone, built with paths
+  relative to it, which runs in a browser on its built-in mock (§5, `ui`). The website's controls
+  reference shows it in a frame, from that release's zip, started in the state each page describes;
+  `release-macos` fails if the build names an absolute path.
 - Each release carries `SHA256SUMS.txt` and a build provenance attestation, also attached as
   `Sineless-<version>.intoto.jsonl` so a download can be checked from the files alone with
   `gh attestation verify`.
