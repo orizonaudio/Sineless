@@ -224,6 +224,11 @@ export interface MockOptions {
   // Settings the instance starts with in place of the defaults, as a project restores them. Each is
   // one the engine accepts: mockOptionsFromQuery passes only those. None by default.
   readonly settings?: Readonly<Partial<Record<SettingName, SettingValue>>>;
+  // Whether the mock stops sending frames while the page is out of view: scrolled away in a frame,
+  // or its frame hidden. The draw loop draws only on arriving frames, so the page then does no
+  // work. Browsers leave a same-origin frame's animation frames running out of view (Chromium) or
+  // hidden (Chromium, WebKit). Off by default; the browser's own page turns it on.
+  readonly pauseOutOfView?: boolean;
   // The track's channels: 1 for a mono track, whose R repeats L and which shows L alone.
   readonly inputChannels?: 1 | 2;
   // Samples of this track that are not finite (NaN or infinite) in what each frame measures, as
@@ -300,6 +305,10 @@ export class MockTransport implements Transport {
   private shown: readonly number[] = [];
   private tracksKey = "";
   private previewFix = false;
+  // Whether the page is in view, as an IntersectionObserver last said; in view until it says
+  // otherwise. A request for a frame made out of view waits in `held` until the page is back.
+  private inView = true;
+  private held = false;
   private readonly sampleRate: number;
   private inputChannels: 1 | 2;
   private readonly brokenSamples: number;
@@ -337,6 +346,18 @@ export class MockTransport implements Transport {
     this.nativeTraces = options.nativeTraces ?? false;
     this.frameBarcode = options.frameBarcode ?? false;
     this.about = options.about ?? { version: "preview", contact: true };
+    if (
+      options.pauseOutOfView === true &&
+      typeof IntersectionObserver !== "undefined"
+    ) {
+      // The implicit root: the top-level viewport, through any frames the page is in.
+      new IntersectionObserver((entries) => {
+        const latest = entries.at(-1);
+        if (latest !== undefined) {
+          this.setInView(latest.isIntersecting);
+        }
+      }).observe(document.documentElement);
+    }
     Object.assign(this.settings, options.settings);
     const group = [
       ...tracksOf(options.trackCount ?? mockTracks.length),
@@ -400,9 +421,22 @@ export class MockTransport implements Transport {
   }
 
   requestFrame(): void {
+    if (!this.inView) {
+      this.held = true;
+      return;
+    }
     this.schedule(() => {
       this.sendFrame();
     });
+  }
+
+  // The page came into view or left it; a request held while out of view is answered on return.
+  setInView(inView: boolean): void {
+    this.inView = inView;
+    if (inView && this.held) {
+      this.held = false;
+      this.requestFrame();
+    }
   }
 
   private reply(message: ControlMessage): void {

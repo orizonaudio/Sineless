@@ -1,6 +1,6 @@
 // The transport the page runs on: inside the plugin, the native channel (WKWebView on macOS,
 // WebView2 on Windows); in a browser, the mock, started in the state the page's address asks for
-// (mock-options.ts). Kept apart from main.ts, which starts the page on import, so that a test can
+// (mock-options.ts) and idle while the page is out of view. Kept apart from main.ts, which starts the page on import, so that a test can
 // run the same choice.
 import { mockOptionsFromQuery } from "./mock-options.ts";
 import { MockTransport } from "./mock-transport.ts";
@@ -18,5 +18,8 @@ export function browserTransport(window: Window): Transport {
   const channel = window.webkit?.messageHandlers["orizon"] ?? webview;
   return channel !== undefined
     ? new NativeTransport({ channel, receiver: window })
-    : new MockTransport(mockOptionsFromQuery(window.location.search));
+    : new MockTransport({
+        ...mockOptionsFromQuery(window.location.search),
+        pauseOutOfView: true,
+      });
 }
