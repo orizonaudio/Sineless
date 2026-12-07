@@ -718,6 +718,29 @@ describe("hover readout", () => {
   });
 });
 
+// Zoomed out, a column of the picture holds its lowest and its highest sample, and its level is
+// the louder of the two. A kick's first swing is as often downward as upward.
+describe("the hover's level in a zoomed-out view", () => {
+  // 96 columns, quiet but for the one read, whose downward swing is the louder.
+  const columns = 96;
+  const frame = rawFrame(new Float32Array(480), {
+    mode: FrameMode.minMax,
+    pointCount: columns,
+  });
+  test.each([1, 2, 47, 94])(
+    "is a downward swing's when that is the louder, in column %i of the view",
+    (column) => {
+      const peaks = new Float32Array(columns * 2).fill(0.1);
+      peaks[column * 2] = -0.9;
+      const x = (column + 0.5) / columns;
+      expect(levelAt(frame, peaks, x)).toBeCloseTo(0.9, 6);
+      expect(lines(hoverReadout(context(frame, peaks), x, 0.5))).toContain(
+        `Level ${minus}0.9 dBFS`,
+      );
+    },
+  );
+});
+
 // With Compare on Sum, the readout on the sum's lane also says how far the sum is under or over
 // the louder track at the pointer: the depth of the shading there.
 describe("the hover readout on Compare's sum", () => {
