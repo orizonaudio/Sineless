@@ -7,8 +7,9 @@
 # New inputs that reach new code are kept in build/fuzz/corpus/<fuzzer>, so later runs start from
 # where earlier ones got to; CI keeps that corpus between runs (the fuzz job and fuzz-nightly.yml).
 # --prune shrinks it to the fewest inputs that reach the same code (libFuzzer's -merge=1), as the
-# nightly run does before keeping it. A crash, a sanitizer report or a failed invariant stops that
-# fuzzer and saves the input as build/fuzz/artifacts/<fuzzer>-crash-<hash> (in the nightly run,
+# nightly run does before keeping it. A crash, a sanitizer report, a failed invariant or an input
+# that runs past its fuzzer's limit (timeoutFor) stops that fuzzer and saves the input as
+# build/fuzz/artifacts/<fuzzer>-crash-<hash> or -timeout-<hash> (in the nightly run,
 # scripts/fuzz-failure-issue.sh then reports it as an issue); reproduce it with
 #   build/fuzz/engine/tests/fuzz/<fuzzer> build/fuzz/artifacts/<fuzzer>-crash-<hash>
 set -uo pipefail
@@ -17,6 +18,21 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 build="$root/build/fuzz"
 bin="$build/engine/tests/fuzz"
 prune=false
+
+# How long one input may run before it fails the run as a hang: 25 seconds, OSS-Fuzz's default, for
+# every target but the host fuzzer, whose inputs legitimately stack up to nine frames that each
+# recompute a whole span (a rate change in Compare, the longest beat span at 20 BPM). Its slowest
+# such input took 88 seconds on the CI runner under the sanitizers and coverage, alongside the other
+# fuzzers, so it gets twice that. It stays well under 360 seconds: past that, a hang starting as the
+# nightly run ends outlasts the step's 40 minutes before libFuzzer's alarm, which ticks every half
+# limit, saves its input. The prune uses the same limits, since merging drops an input that times
+# out.
+timeoutFor() {
+    case "$1" in
+    host_fuzzer) echo 180 ;;
+    *) echo 25 ;;
+    esac
+}
 if [ "${1:-}" = --prune ]; then
     prune=true
     shift
@@ -38,7 +54,8 @@ if $prune; then
         pruned="$build/corpus/$fuzzer.pruned"
         rm -rf "$pruned"
         mkdir -p "$pruned"
-        "$bin/$fuzzer" -merge=1 -max_len=4096 -rss_limit_mb=2048 -timeout=10 "$pruned" "$corpus" \
+        "$bin/$fuzzer" -merge=1 -max_len=4096 -rss_limit_mb=2048 \
+            -timeout="$(timeoutFor "$fuzzer")" "$pruned" "$corpus" \
             >"$build/logs/$fuzzer-prune.log" 2>&1 || {
             echo "Pruning $fuzzer failed:" >&2
             tail -n 40 "$build/logs/$fuzzer-prune.log" >&2
@@ -101,7 +118,7 @@ for fuzzer in "${fuzzers[@]}"; do
         $(budget "$fuzzer") \
         -max_len=4096 \
         -rss_limit_mb=2048 \
-        -timeout=10 \
+        -timeout="$(timeoutFor "$fuzzer")" \
         -print_final_stats=1 \
         -artifact_prefix="$build/artifacts/$fuzzer-" \
         >"$build/logs/$fuzzer.log" 2>&1 &
