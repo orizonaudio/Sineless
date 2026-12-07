@@ -1,6 +1,6 @@
 // The grid under the traces, where the page draws it, the level and time labels, and the trigger
-// line. They are drawn again whenever asked: unlike the parts the refresh runs, they do not yet
-// follow what they read by themselves.
+// line. Each is drawn again when something it reads has changed (show), as the other parts the
+// refresh runs.
 import type { Frame } from "../../../protocol/src/frame-decoder.ts";
 import { element, token } from "../dom.ts";
 import type { PageState } from "../page-state.ts";
@@ -16,40 +16,75 @@ import { Inputs } from "../view/inputs.ts";
 import { musicalGrid } from "../view/musical-grid.ts";
 import { toScreen } from "../view/zoom.ts";
 
-type Page = Pick<PageState, "store" | "shown" | "view" | "nativeTraces">;
+type Page = Pick<
+  PageState,
+  "store" | "shown" | "view" | "nativeTraces" | "sized" | "fonts" | "palette"
+>;
 
 export class Axis {
   private readonly page: Page;
+  // What the grid was last drawn from, and what the labels and the trigger line were last
+  // placed from.
+  private readonly gridFrom = new Inputs();
+  private readonly labelsFrom = new Inputs();
   // The span in seconds the time labels were last placed for.
   private labelledSpan = 0;
   // The trigger point the time labels were last placed for.
   private labelledZero = Number.NaN;
-  // The cycle of the sweep the grid and the bar labels were last drawn for.
+  // The cycle of the sweep last drawn, and how many it has started: Beats' lines and labels are
+  // laid out from the cycle, taken when its first frame is drawn (sweep).
   private readonly cycleShown = new Inputs();
-  // The lanes the grid was last drawn for.
-  private drawnLaneCount = 0;
+  private cycles = 0;
 
   constructor(page: Page) {
     this.page = page;
   }
 
-  // A frame came: the grid and the axis labels are drawn again where it moves them. The host's
-  // tempo arriving, or not yet (`hadTempo`: whether the frame before had one); a track joined or
-  // left, or the views drawn changed (a track turned mono): the lanes, the grid and the labels
-  // change with it. `wasFree`: whether the frame before ran free.
-  followFrame(frame: Frame, wasFree: boolean, hadTempo: boolean): void {
-    const span = this.page.shown.spanSeconds;
+  // The grid, and the labels with the trigger line, each drawn again when something it reads has
+  // changed. The grid: who draws it; the grid's settings; the lanes; Beats' layout; the size (a
+  // sized canvas is a cleared one) and the colours. The labels and the line: the same but the
+  // colours, and the time base's span and trigger point, whether the sweep runs free, the level
+  // scale, and the fonts they are measured in.
+  show(): void {
+    const { page } = this;
+    const { shown } = page;
+    const grid = this.gridChoice();
+    const lanes = shown.screenLanes.length;
+    // What Beats' lines and labels are laid out from besides the grid's settings (musicalLayout).
+    // The cycle's numbers are the frame's, but a new cycle counts from the draw of its first
+    // frame, so that the grid changes with the traces and not a tick before them.
+    const musical = [
+      page.store.get("timeBase"),
+      shown.synced,
+      shown.noTempo,
+      this.cycles,
+      page.view,
+      page.sized,
+    ];
     if (
-      frame.noTempo === hadTempo ||
-      this.page.shown.screenLanes.length !== this.drawnLaneCount
+      this.gridFrom.changed(
+        page.nativeTraces,
+        grid.type,
+        grid.time,
+        grid.division,
+        lanes,
+        ...musical,
+        page.palette,
+      )
     ) {
-      this.draw();
-    } else if (
-      // A limited span labels the axis anew; a change below what the labels show does not.
-      frame.freeRunning !== wasFree ||
-      Math.abs(span - this.labelledSpan) > 1e-3 * this.labelledSpan ||
-      this.triggerPointMoved()
-    ) {
+      this.drawGrid();
+    }
+    const changed = this.labelsFrom.changed(
+      shown.freeRunning,
+      grid.type,
+      grid.time,
+      grid.division,
+      page.store.number("verticalScale"),
+      lanes,
+      ...musical,
+      page.fonts,
+    );
+    if (changed || this.spanMoved() || this.triggerPointMoved()) {
       this.placeLabels();
     }
   }
@@ -91,32 +126,27 @@ export class Axis {
     );
   }
 
-  // The grid and the axis labels, drawn again whenever this is called: at the settings that move
-  // them, a frame with another tempo state or count of lanes, a new cycle of the sweep, the
-  // engine's lists and snapshot, a new view and a new size. Unlike the parts refresh() runs, they
-  // do not yet follow what they read by themselves.
-  draw(): void {
+  private drawGrid(): void {
     // In native mode the editor draws the grid with the traces.
-    if (!this.page.nativeTraces) {
-      const grid = this.gridChoice();
-      drawGrid(
-        element("grid") as HTMLCanvasElement,
-        this.page.shown.screenLanes.length,
-        { grid: token("--sl-grid"), axis: token("--sl-grid-strong") },
-        {
-          type: grid.type,
-          level: grid.level,
-          columns: gridColumns[grid.time],
-          verticalLines: this.musicalLayout()?.lines,
-        },
-      );
+    if (this.page.nativeTraces) {
+      return;
     }
-    this.drawnLaneCount = this.page.shown.screenLanes.length;
-    this.placeLabels();
+    const grid = this.gridChoice();
+    drawGrid(
+      element("grid") as HTMLCanvasElement,
+      this.page.shown.screenLanes.length,
+      { grid: token("--sl-grid"), axis: token("--sl-grid-strong") },
+      {
+        type: grid.type,
+        level: grid.level,
+        columns: gridColumns[grid.time],
+        verticalLines: this.musicalLayout()?.lines,
+      },
+    );
   }
 
-  // Redraws grid and labels when a tempo-synced sweep starts a new cycle. The playhead itself is
-  // drawn with the traces.
+  // A frame was drawn: when it starts a new cycle of a tempo-synced sweep, the grid and the bar
+  // labels are the new cycle's from here. The playhead itself is drawn with the traces.
   sweep(frame: Frame): void {
     if (!frame.synced || frame.cursor === undefined) {
       return;
@@ -130,8 +160,18 @@ export class Axis {
         frame.cycleSeconds.toFixed(3),
       )
     ) {
-      this.draw();
+      this.cycles++;
+      this.show();
     }
+  }
+
+  // Whether the span moved since the labels were placed: a limited span labels the axis anew; a
+  // change below what the labels show does not.
+  private spanMoved(): boolean {
+    return (
+      Math.abs(this.page.shown.spanSeconds - this.labelledSpan) >
+      1e-3 * this.labelledSpan
+    );
   }
 
   // Whether the trigger point moved since the labels were placed: by more than float rounding,

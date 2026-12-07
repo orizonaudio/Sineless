@@ -38,7 +38,7 @@ import { ViewInput } from "./screen/view-input.ts";
 import type { Rgba, TraceStyle, TraceView } from "./render/trace-renderer.ts";
 import { TraceViewTeller } from "./render/trace-view.ts";
 import type { SettingsStore } from "./store/settings-store.ts";
-import { isGridSetting, type TimeBaseName } from "./view/grid-settings.ts";
+import type { TimeBaseName } from "./view/grid-settings.ts";
 import { Inputs } from "./view/inputs.ts";
 import { LaneSets, viewColorTokens } from "./view/lane-sets.ts";
 import { cssColour } from "./view/lanes.ts";
@@ -73,6 +73,10 @@ export class OscilloscopeApp implements PageState {
   );
   // The screen's size and the pixel ratio the canvases were last sized for.
   sized: Sized | undefined;
+  // How many times fonts finished loading, and whether the stylesheet's colours are in (0 until
+  // they are): what is measured in the first and drawn in the second follows them.
+  fonts = 0;
+  palette = 0;
   // What the editor is told to draw the traces as this page would.
   private readonly traceViewTeller: TraceViewTeller;
   private readonly loop: RenderLoop;
@@ -244,7 +248,6 @@ export class OscilloscopeApp implements PageState {
         backend.pan(seconds);
       },
       changed: () => {
-        this.axis.draw();
         if (this.shown.frame !== undefined) {
           this.axis.sweep(this.shown.frame);
         }
@@ -282,6 +285,18 @@ export class OscilloscopeApp implements PageState {
       this.loop.redrawNow();
     }).observe(this.screen);
     this.watchPixelRatio();
+    // The page's fonts load when text is first laid out in them, after the labels were measured
+    // in the fonts that stand in until then. A load announces itself (`loading`), and the set's
+    // `ready` promise of that moment is fulfilled when it ends; the one of now covers a load
+    // begun before this listener. Not `loadingdone`: WebKit sends none.
+    const fontsIn = (): void => {
+      this.fonts++;
+      this.refresh();
+    };
+    void document.fonts.ready.then(fontsIn);
+    document.fonts.addEventListener("loading", () => {
+      void document.fonts.ready.then(fontsIn);
+    });
     window.setInterval(() => {
       // Without frames too: the chips say when none arrive.
       if (this.status.due()) {
@@ -360,8 +375,8 @@ export class OscilloscopeApp implements PageState {
   }
 
   // What a setting does beside being shown on its control: Preview fix ends when the sum leaves
-  // the screen, a new span starts unzoomed, and the grid and the axis labels are drawn again for
-  // the settings that move them. What else the screen draws from it follows in refresh().
+  // the screen, and a new span starts unzoomed. What the screen draws from it follows in
+  // refresh().
   private followSetting(name: SettingName): void {
     if (
       name === "displayMode" ||
@@ -385,20 +400,6 @@ export class OscilloscopeApp implements PageState {
       isZoomed(this.view)
     ) {
       this.viewInput.setView(fullView);
-    }
-    // Settings that move the grid, labels or trigger line; the engine's next frame follows.
-    const screenSettings: SettingName[] = [
-      "verticalScale",
-      "viewLayout",
-      "traceShape",
-      "channelViews",
-      "triggerSpan",
-      "freeSpan",
-      "triggerMode",
-      "timeBase",
-    ];
-    if (screenSettings.includes(name) || isGridSetting(name)) {
-      this.axis.draw();
     }
   }
 
@@ -442,7 +443,6 @@ export class OscilloscopeApp implements PageState {
       canvas.height = Math.round(height * ratio);
     }
     this.backend.setViewport(width, ratio);
-    this.axis.draw();
     // What is placed in pixels follows the size; the cleared canvases are drawn again; and the
     // editor is told the line width, which is in device pixels: a move to a display of another
     // ratio changes it.
@@ -475,15 +475,12 @@ export class OscilloscopeApp implements PageState {
 
   private listenToBackend(): void {
     this.backend.on("frame", (frame) => {
-      const wasFree = this.shown.freeRunning;
-      const hadTempo = !this.shown.noTempo;
       this.reshow(frame);
       this.status.frameArrived();
       this.debug.lastFrame = frame;
       this.debug.frameCount++;
       this.viewInput.followFrame(frame);
       this.loop.submit(frame);
-      this.axis.followFrame(frame, wasFree, hadTempo);
       this.refresh(this.status.due());
     });
     this.backend.on("error", (message) => {
@@ -495,13 +492,11 @@ export class OscilloscopeApp implements PageState {
       this.reshow();
       this.controls.updateTrackList();
       this.controls.updateGroupSummary();
-      this.axis.draw();
       this.refresh();
     });
     this.backend.on("lanes", (message) => {
       this.laneSets.describe(message.laneSet, message.lanes);
       this.reshow();
-      this.axis.draw();
       this.refresh();
     });
     this.backend.on("snapshot", (message) => {
@@ -525,7 +520,6 @@ export class OscilloscopeApp implements PageState {
       // offer, and are no setting: they come here.
       this.inputChannels = message.inputChannels;
       this.controls.updateViewList();
-      this.axis.draw();
       if (this.drawing.chooseRenderer(this.nativeTraces)) {
         this.loop.invalidate();
       }
@@ -543,19 +537,22 @@ export class OscilloscopeApp implements PageState {
   }
 
   // Brings everything the page shows up to date with what it is drawn from, in one fixed order,
-  // each part after those whose results it reads: the controls that follow the frame; the chips
-  // and the Meter's sample, which decide whether the page waits; the lane labels; Compare's
-  // figures; the hover, which names the trace it reads; the highlight; the trigger marker; the
-  // cursors' lines; the corner readout; the traces drawn again; what the editor is told.
+  // each part after those whose results it reads: the grid, the axis labels and the trigger
+  // line; the controls that follow the frame; the chips and the Meter's sample, which decide
+  // whether the page waits; the lane labels; Compare's figures; the hover, which names the trace
+  // it reads; the highlight; the trigger marker; the cursors' lines; the corner readout; the
+  // traces drawn again; what the editor is told.
   //
   // Each part does nothing unless something it reads has changed, so this is called at the end of
   // whatever may have changed anything. The parts that sample the audio (the chips, the Meter,
   // Compare's figures, the hover, the cursors' times) are read again on the readout schedule
   // (`scheduled`), or at once when the view, the lanes or the display changed; the hover also
   // with the pointer, and the corner readout with the cursors, the Meter's switch and A4.
-  //
-  // The grid and the axis labels are not among them: they are drawn where the axis is asked to.
   private refresh(scheduled = false): void {
+    // In development the stylesheet may apply after start-up; its colours are in from then on.
+    if (this.palette === 0 && token("--sl-grid") !== "") {
+      this.palette = 1;
+    }
     const atOnce = this.passFrom.changed(
       this.view,
       this.laneSets.described,
@@ -563,6 +560,7 @@ export class OscilloscopeApp implements PageState {
       this.store.get("compare"),
     );
     const pass = scheduled || atOnce;
+    this.axis.show();
     this.controls.showFrameControls();
     if (pass) {
       this.status.sample();

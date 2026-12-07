@@ -13,7 +13,14 @@ import {
 import type { SettingValue } from "../../../protocol/src/messages.ts";
 import type { SettingName } from "../../../protocol/src/settings.ts";
 import { mockBarQuarterNotes } from "../../src/bridge/mock-transport.ts";
-import { beforeApp, byId, settle, startApp, type Started } from "./harness.ts";
+import {
+  beforeApp,
+  byId,
+  inTimeBase,
+  settle,
+  startApp,
+  type Started,
+} from "./harness.ts";
 
 async function set(
   app: Started,
@@ -92,6 +99,29 @@ describe("in Beats, a 4-bar sweep of 4/4", () => {
     expect(verticalLines()).toHaveLength(count);
   });
 });
+
+// Back in Beats within the sweep's cycle, as on a stopped host where no new cycle comes, the grid
+// is Beats' again, not the equal divisions of the time base left. The engine's clock stands
+// still, one second into the cycle, so no new cycle comes however long the steps take.
+test.each(["Trig", "Free"])(
+  "back in Beats from %s in the same cycle, the grid draws the beats again",
+  async (other) => {
+    const app = await startApp({ now: () => 1 });
+    await set(app, "beatSpan", "fourBars");
+    const beats = 4 * mockBarQuarterNotes - 1;
+    expect(verticalLines()).toHaveLength(beats);
+    const cycle = window.orizonDebug?.lastFrame?.cycleStart;
+
+    await inTimeBase(other);
+    await settle(6);
+    await inTimeBase("Beats");
+    await expect.poll(() => window.orizonDebug?.lastFrame?.synced).toBe(true);
+    await settle(6);
+    // Still the cycle the grid was first drawn in: a new one would redraw it anyway.
+    expect(window.orizonDebug?.lastFrame?.cycleStart).toBe(cycle);
+    expect(verticalLines()).toHaveLength(beats);
+  },
+);
 
 test("Triplets draws a quarter bar in sixths, strong on the thirds, labelled in thirds", async () => {
   const app = await startApp();

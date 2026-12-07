@@ -190,3 +190,33 @@ describe("with no time labels", () => {
     expect(levelTexts()).toEqual(expectedLevelTexts(layout, lanes));
   });
 });
+
+// The labels are set in the page's own font, which loads when it is first needed, and the level
+// labels to leave out are found by measuring the time labels. A font that comes in after they
+// were placed has them measured again: here the time labels grow as a font of other metrics
+// would make them, and the level labels they now reach are left out.
+test("a font that arrives after the labels were placed has the level labels measured again", async () => {
+  await startApp();
+  await inTimeBase("Trig");
+  await settle();
+  const before = levelLabels().length;
+  expect(before).toBeGreaterThan(1);
+  expect(timeLabels().length).toBeGreaterThan(0);
+
+  const taller = document.createElement("style");
+  taller.textContent =
+    '#labels .axis-label[style*="bottom"] { font-size: 200px; }';
+  const late = new FontFace(
+    "Late",
+    `url(${new URL("../../src/fonts/Geist.woff2", import.meta.url).href})`,
+  );
+  try {
+    document.head.append(taller);
+    document.fonts.add(late);
+    await late.load();
+    await expect.poll(() => levelLabels().length).toBeLessThan(before);
+  } finally {
+    taller.remove();
+    document.fonts.delete(late);
+  }
+});
