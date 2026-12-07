@@ -13,7 +13,8 @@
 -- Phase "verify" (SINELESS_PHASE=verify, project given on the command line): compares each
 -- Sineless's chunk with chunks.txt, writes verify.txt, then quits.
 -- Phase "shots" (SINELESS_PHASE=shots): only the 4 tracks and a screenshot of track 1's editor at its
--- default size, then at its minimum size, for the display-scale checks.
+-- default size, then at its minimum size, for the display-scale checks, and the Sineless modules
+-- REAPER loaded (measure.txt).
 
 local scriptDir = debug.getinfo(1, "S").source:match("^@(.*[\\/])")
 local out = reaper.GetResourcePath() .. "/sineless-out/"
@@ -117,15 +118,15 @@ local function toBase64(data)
   end) .. ({"", "==", "="})[#data % 3 + 1])
 end
 
--- Gives a Sineless its own settings: edits of the same length in the JSON of its state, so that
--- the sizes in REAPER's and the plugin's headers stay right.
-local function setSinelessState(track, fx, group, freeSpan)
+-- Gives a Sineless its own setting (its Free span): an edit of the same length in the JSON of its
+-- state, so that the sizes in REAPER's and the plugin's headers stay right.
+local function setSinelessState(track, fx, freeSpan)
   local ok, chunk = reaper.TrackFX_GetNamedConfigParm(track, fx, "vst_chunk")
   if not ok then return false end
   local data = fromBase64(chunk)
-  local edited = data:gsub('"group": "%a"', '"group": "' .. group .. '"', 1)
-    :gsub('"freeSpan": %d%.%d', '"freeSpan": ' .. string.format("%.1f", freeSpan), 1)
-  if #edited ~= #data then return false end
+  local edited, edits = data:gsub('"freeSpan": %d%.%d',
+    '"freeSpan": ' .. string.format("%.1f", freeSpan), 1)
+  if edits ~= 1 or #edited ~= #data then return false end
   return reaper.TrackFX_SetNamedConfigParm(track, fx, "vst_chunk", toBase64(edited))
 end
 
@@ -133,7 +134,7 @@ local function sinelessSettings(track)
   local ok, chunk = reaper.TrackFX_GetNamedConfigParm(track, sinelessOn(track), "vst_chunk")
   if not ok then return "(no chunk)" end
   local data = fromBase64(chunk)
-  return (data:match('"group": "%a"') or "?") .. ", " .. (data:match('"freeSpan": [%d%.]+') or "?")
+  return data:match('"freeSpan": [%d%.]+') or "?"
 end
 
 local function floatTitle(trackNumber)
@@ -165,11 +166,11 @@ local function buildProject()
     local scopeFx = reaper.TrackFX_AddByName(track, sineless, false, -1)
     say("track", i, "fx", toneFx, scopeFx, "params", reaper.TrackFX_GetNumParams(track, scopeFx))
   end
-  -- Distinct Sineless states: groups A to D, and Free spans (used in the Free time base).
-  local groups, spans = {"a", "b", "c", "d"}, {1, 2, 4, 0.5}
+  -- Distinct Sineless states: a Free span each (used in the Free time base).
+  local spans = {1, 2, 4, 0.5}
   for i = 1, 4 do
     local track = reaper.GetTrack(0, i - 1)
-    local set = setSinelessState(track, sinelessOn(track), groups[i], spans[i])
+    local set = setSinelessState(track, sinelessOn(track), spans[i])
     say("track", i, "state set", set, "->", sinelessSettings(track))
   end
   say("project rate", reaper.GetSetProjectInfo(0, "PROJECT_SRATE", 0, false),
@@ -266,6 +267,7 @@ local function shots()
   powershellInBackground("Resize-Window.ps1", '-Title "' .. floatTitle(1) .. '" -ShrinkHeight 250')
   wait(10)
   capture("editor-minimum", floatTitle(1))
+  measure("editor-open", true) -- Which copy of Sineless the pictures are of.
   reaper.TrackFX_Show(track, sinelessOn(track), 2)
   reaper.OnStopButton()
 end
