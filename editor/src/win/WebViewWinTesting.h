@@ -24,6 +24,11 @@ bool terminateProcessForTests(WebView& view, bool browser);
 void setPointerControlForTests(PointerControl* physical, std::function<bool()> shiftDown,
                                double scale);
 
+// Whether the button the user presses a value with is held, from the two physical buttons: with
+// Windows' "switch primary and secondary buttons" on, a left-handed setup, it is the right one.
+// Declared here for the tests; the real pointer reads the three from the system.
+bool primaryButtonHeld(bool buttonsSwapped, bool leftHeld, bool rightHeld);
+
 // For tests: where the real pointer is, as a hold reads it, and the real pointer placed, as a hold
 // places it: in physical pixels of the screen.
 ScreenPoint realPointerPositionForTests();

@@ -238,8 +238,9 @@ public:
     // GetAsyncKeyState reads the physical buttons, whichever is the primary one.
     bool primaryButtonDown() override
     {
-        const int button = GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON;
-        return (GetAsyncKeyState(button) & 0x8000) != 0;
+        const auto held = [](int button) { return (GetAsyncKeyState(button) & 0x8000) != 0; };
+        return primaryButtonHeld(GetSystemMetrics(SM_SWAPBUTTON) != 0, held(VK_LBUTTON),
+                                 held(VK_RBUTTON));
     }
     double now() override
     {
@@ -1155,6 +1156,11 @@ void setPointerControlForTests(PointerControl* physical, std::function<bool()> s
                                double scale)
 {
     pointerForTests() = {.physical = physical, .shiftDown = std::move(shiftDown), .scale = scale};
+}
+
+bool primaryButtonHeld(bool buttonsSwapped, bool leftHeld, bool rightHeld)
+{
+    return buttonsSwapped ? rightHeld : leftHeld;
 }
 
 ScreenPoint realPointerPositionForTests()
