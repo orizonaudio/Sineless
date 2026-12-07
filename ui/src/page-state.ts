@@ -38,6 +38,10 @@ export interface PageState {
   // Whether the editor draws the traces itself (macOS), as its snapshot said.
   readonly nativeTraces: boolean;
   readonly sized: Sized | undefined;
+  // Raised each time fonts finish loading: text measured before is measured again.
+  readonly fonts: number;
+  // Raised when the colour tokens may have changed: once, when the stylesheet first applies.
+  readonly palette: number;
   // The screen's height in CSS px, as the canvases were last sized for: what is placed in a lane
   // by pixels is scaled by it.
   readonly screenHeight: number;

@@ -1,7 +1,7 @@
 // The grid the page draws under its own traces (WebGL mode: Windows, and macOS before 14): the time
 // divisions, each lane's level lines and its zero line, in the grid and axis colours, where the
 // shared geometry puts them, and nothing left of a layout it no longer shows.
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import { gridLines } from "../../src/view/grid.ts";
 import {
@@ -102,6 +102,37 @@ test("the page draws its grid where the lines belong, in their colours, and clea
   const { at } = gridPixels();
   for (const line of gone) {
     expect(at(3, line.y)[3], `old line at ${String(line.y)}`).toBe(0);
+  }
+});
+
+// Sizing a canvas clears it. After the screen changes size the grid is drawn again at the new
+// size, and the level labels are placed for the new height, with no frame needed: a held picture
+// (frozen, or waiting for a trigger) gets none.
+test("after the screen changes size, the grid is drawn and the level labels are placed for the new size", async () => {
+  const app = await startApp();
+  await inTimeBase("Trig");
+  await press(choice("layout", "Stack"));
+  await settle();
+  const screen = byId("screen");
+  const levelTops = () =>
+    [...byId("labels").querySelectorAll<HTMLElement>(".axis-label")]
+      .filter((label) => label.style.top !== "")
+      .map((label) => Number.parseFloat(label.style.top));
+  app.holdFrames(true);
+  try {
+    const height = screen.clientHeight;
+    const lowest = Math.max(...levelTops());
+    screen.style.height = `${String(height - 120)}px`;
+    await expect
+      .poll(() => (byId("grid") as HTMLCanvasElement).height)
+      .toBe(Math.round((height - 120) * window.devicePixelRatio));
+    await vi.waitFor(() => {
+      expectLinesDrawn(2);
+    });
+    expect(Math.max(...levelTops())).toBeLessThan(lowest);
+  } finally {
+    screen.style.height = "";
+    app.holdFrames(false);
   }
 });
 

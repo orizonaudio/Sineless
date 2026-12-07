@@ -12,6 +12,7 @@ import {
   inTimeBase,
   settle,
   startApp,
+  startBeforeFrames,
   typeInto,
 } from "./harness.ts";
 
@@ -79,4 +80,28 @@ describe("the trigger position", () => {
     await userEvent.click(byId("freeze"));
     await expect.poll(chips).not.toContain("Frozen");
   });
+});
+
+// In Trig, Normal or Single on a track silent since the editor opened, the engine sends no frame
+// until something triggers. Until then the line and the labels stand where the Position setting
+// puts the trigger point, and follow it.
+test("before the first frame, the trigger line and the time labels' zero follow the Position", async () => {
+  const app = await startBeforeFrames();
+  for (const [name, value] of [
+    ["triggerPosition", 0.1],
+    ["timeBase", "trigger"],
+    ["triggerSpan", 0.1],
+  ] as const) {
+    app.deliver({ type: "stateChanged", name, value });
+  }
+  expect(lastFrame()).toBeUndefined();
+  expect(lineAt()).toBeCloseTo(0.1, 3);
+
+  app.deliver({ type: "stateChanged", name: "triggerPosition", value: 0.5 });
+  expect(lastFrame()).toBeUndefined();
+  expect(lineAt()).toBeCloseTo(0.5, 3);
+  expect(byId("trigger-line").hidden).toBe(false);
+  expect(labelTexts()).toEqual(
+    timeLabels(0.1, false, fullView, 0.5).map((label) => label.text),
+  );
 });
