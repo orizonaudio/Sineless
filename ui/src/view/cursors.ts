@@ -93,6 +93,8 @@ export function noteName(hertz: number, a4 = 440): string | undefined {
 export interface ReadoutRow {
   readonly label: string;
   readonly value: string;
+  // The value marks a problem (the hover readout's row inside Compare's shading).
+  readonly warn?: true;
 }
 
 // The readout rows: where A and B are (`times`, when known), the distance between them, its

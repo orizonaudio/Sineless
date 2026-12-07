@@ -9,6 +9,7 @@ import { CompareLane } from "../../protocol/src/enums.ts";
 import type { Frame, Match } from "../../protocol/src/frame-decoder.ts";
 import {
   cancellationBridgedPoints,
+  cancellationDb,
   cancellationQuietShare,
   cancellationWindowSeconds,
   maxLanes,
@@ -28,6 +29,7 @@ import {
   pointPosition,
   screenLaneOf,
   screenLanes,
+  sumCancellation,
   traceInScreenLane,
   traceLanes,
   tracesPerPass,
@@ -1130,6 +1132,286 @@ describe("cancellation bands", () => {
     expect(
       cancellationBands({ ...plain, comparison: undefined }, layout),
     ).toHaveLength(0);
+  });
+
+  // How deep the shaded stretches cancel: the figure on the sum's label, and the hover readout's
+  // at the pointer. Both read sumCancellation, as the shading does.
+  describe("the depth of the shading", () => {
+    // The second track is the first times -k for `length` seconds from `from` and silent
+    // elsewhere: there the sum is 1 - k of the louder track, and beside it the louder track alone.
+    const reduced =
+      (first: Signal, k: number, from: number, length: number): Signal =>
+      (t) =>
+        t >= from && t < from + length ? -k * first(t) : 0;
+    // Half cancelled (6 dB under), nine tenths (20 dB under), and all of it (nothing left).
+    const shares = [0.5, 0.9, 1];
+    // Within a hundredth (0.09 dB), or exactly nothing.
+    const reads = (ratio: number | undefined, expected: number) => {
+      if (expected === 0) {
+        expect(ratio).toBe(0);
+      } else {
+        expect(Math.abs((ratio ?? Number.NaN) / expected - 1)).toBeLessThan(
+          0.01,
+        );
+      }
+    };
+    // Whether the points from `start` to `end` (seconds; `pointSeconds` a point) are all `shaded`,
+    // and what the first of them reads.
+    const stretch = (
+      shown: Frame,
+      pointSeconds: number,
+      start: number,
+      end: number,
+    ) => {
+      const found = sumCancellation(shown);
+      const first = Math.ceil(start / pointSeconds);
+      const last = Math.floor(end / pointSeconds) - 1;
+      expect(last).toBeGreaterThanOrEqual(first);
+      const points = Array.from(
+        { length: last - first + 1 },
+        (_, index) => first + index,
+      );
+      return {
+        deepest: found?.deepest,
+        ratios: points.map((point) => found?.ratio[point]),
+        shaded: points.map((point) => found?.shaded[point]),
+      };
+    };
+
+    describe.each(rates)("at %i Hz", (sampleRate) => {
+      test.each(columnKinds(sampleRate))(
+        "read how far under the louder track the sum is where it cancels: %s",
+        (_, samplesPerColumn) => {
+          const column = samplesPerColumn / sampleRate;
+          // Read a window, or two columns, inside the stretch's ends: whole points of it.
+          const margin = Math.max(w, 2 * column);
+          const long = 2 * margin + Math.max(2 * w, 2 * column);
+          const from = Math.ceil(long / column) * column;
+          const seconds = 2 * from + long;
+          const first = tone(high);
+          for (const k of shares) {
+            const shown = columnsOf(
+              [first, reduced(first, k, from, long)],
+              seconds,
+              samplesPerColumn,
+              unrelatedMatches,
+              sampleRate,
+            );
+            const inside = stretch(
+              shown,
+              column,
+              from + margin,
+              from + long - margin,
+            );
+            for (const ratio of inside.ratios) {
+              reads(ratio, 1 - k);
+            }
+            expect(inside.shaded).not.toContain(false);
+            reads(inside.deepest, 1 - k);
+            // Beside it the sum is the louder track alone: level with it, and not shaded.
+            const beside = stretch(shown, column, 0, from - margin);
+            for (const ratio of beside.ratios) {
+              reads(ratio, 1);
+            }
+            expect(beside.shaded).not.toContain(true);
+          }
+        },
+      );
+    });
+
+    test.each(
+      [44100, 48000].flatMap((sampleRate) =>
+        [1, 2].map((pointsPerSample) => [sampleRate, pointsPerSample] as const),
+      ),
+    )(
+      "read it in a raw view at %i Hz, %i points a sample",
+      (sampleRate, pointsPerSample) => {
+        const seconds = 5.6 * w;
+        const samples = Math.round(seconds * sampleRate);
+        const from = 1.3 * w;
+        const long = 3 * w;
+        const first = tone(high);
+        for (const k of shares) {
+          const tracks = [first, reduced(first, k, from, long)];
+          const held = (signal: Signal) =>
+            Float32Array.from({ length: samples * pointsPerSample }, (_, i) =>
+              signal(Math.floor(i / pointsPerSample) / sampleRate),
+            );
+          const shown = {
+            ...frame(FrameMode.raw, [[ChannelView.left, [0]]]),
+            sampleRate,
+            pointCount: samples * pointsPerSample,
+            visibleSamples: samples,
+            pointsPerSample,
+            views: new Map(),
+            lanes: [
+              ...tracks.map(held),
+              held((t) => tracks.reduce((sum, track) => sum + track(t), 0)),
+            ],
+            comparison: {
+              ...asSum,
+              sumGain: 0,
+              fixedGain: 0,
+              matches: unrelatedMatches,
+            },
+          };
+          const point = 1 / (sampleRate * pointsPerSample);
+          const inside = stretch(shown, point, from + w, from + long - w);
+          for (const ratio of inside.ratios) {
+            reads(ratio, 1 - k);
+          }
+          expect(inside.shaded).not.toContain(false);
+          reads(inside.deepest, 1 - k);
+        }
+      },
+    );
+
+    test("read tracks in step as over the louder one, with no depth to show", () => {
+      const first = tone(high);
+      const seconds = 6 * w;
+      const samplesPerColumn = Math.round((rate * w) / 25);
+      const shown = columnsOf([first, first], seconds, samplesPerColumn);
+      const all = stretch(shown, samplesPerColumn / rate, 0, seconds);
+      for (const ratio of all.ratios) {
+        reads(ratio, 2);
+      }
+      expect(all.shaded).not.toContain(true);
+      expect(all.deepest).toBeNaN();
+    });
+
+    // The label shows a depth exactly when the lane shows a shaded stretch, and the depth is
+    // then past what the shading asks: a figure never stands beside an unshaded lane, nor a dash
+    // beside a shaded one.
+    let state = 2463534242;
+    const noise: Signal = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return (state >>> 8) / (1 << 23) - 1;
+    };
+    const few = 4;
+    const part = Math.round((rate * w) / 25);
+    test.each([
+      [
+        "a stretch that cancels",
+        () =>
+          columnsOf(
+            [
+              tone(high),
+              cancelling(tone(high), tone(2.37 * high, 0.8), 4 * w, 3 * w),
+            ],
+            12 * w,
+            part,
+          ),
+      ],
+      [
+        "low tones out of step",
+        () => columnsOf([tone(low), tone(low, 1, Math.PI / 2)], 12 * w, few),
+      ],
+      [
+        "tones that beat",
+        () => columnsOf([tone(high), tone(1.01 * high)], 12 * w, part),
+      ],
+      ["unrelated noise", () => columnsOf([noise, noise], 12 * w, few)],
+      [
+        "a view shorter than the window that cancels",
+        () => columnsOf([tone(high), tone(high, 0.9, Math.PI)], 0.5 * w, few),
+      ],
+      [
+        "a view shorter than the window that does not",
+        () => columnsOf([tone(high), tone(2.37 * high, 0.8)], 0.5 * w, few),
+      ],
+    ] as const)(
+      "give a depth exactly when something is shaded: %s",
+      (_, make) => {
+        const shown = make();
+        const shadedSomewhere = cancellationBands(shown, layout).length > 0;
+        const deepest = sumCancellation(shown)?.deepest ?? Number.NaN;
+        expect(Number.isNaN(deepest)).toBe(!shadedSomewhere);
+        if (shadedSomewhere) {
+          expect(deepest).toBeLessThan(10 ** (cancellationDb / 20));
+        }
+      },
+    );
+
+    // Columns each judged alone, of these peaks: two tracks and their sum.
+    const judgedAlone = (lanes: readonly (readonly number[])[]) => {
+      const count = lanes[0]?.length ?? 0;
+      return {
+        ...compareFrame([]),
+        ...alone(count),
+        pointCount: count,
+        lanes: lanes.map((peaks) =>
+          Float32Array.from(peaks.flatMap((peak) => [-peak, peak])),
+        ),
+      };
+    };
+
+    test("take the depth from the points that cancel, not from a gap bridged between them", () => {
+      // Columns 0, 1 and 4 cancel (to a fifth, a tenth and a fifth of the louder track). Between
+      // them one column is not measured and one is loud: both are shaded with the stretch, and
+      // neither says how deep it is.
+      const found = sumCancellation(
+        judgedAlone([
+          [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+          [0.4, 0.4, Number.NaN, 0.4, 0.4, 0.4, 0.4],
+          [0.1, 0.05, Number.NaN, 0.9, 0.1, 0.9, 0.9],
+        ]),
+      );
+      expect(found?.shaded).toEqual([
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+      ]);
+      expect(found?.ratio[2]).toBeNaN();
+      expect(found?.ratio[3]).toBeCloseTo(1.8, 5);
+      expect(found?.deepest).toBeCloseTo(0.1, 5);
+    });
+
+    test("read nothing where the tracks are too quiet to judge", () => {
+      const found = sumCancellation(
+        judgedAlone([
+          [0.5, 0.01, 0.5],
+          [0.4, 0.01, 0.4],
+          [0.9, 0, 0.9],
+        ]),
+      );
+      expect(found?.ratio[1]).toBeNaN();
+      expect(found?.shaded).toEqual([false, false, false]);
+      expect(found?.deepest).toBeNaN();
+    });
+
+    test("read nothing where the sum is not finite, and the rest as it is", () => {
+      const found = sumCancellation(
+        judgedAlone([
+          [0.5, 0.5, 0.5],
+          [0.4, 0.4, 0.4],
+          [0.9, Number.POSITIVE_INFINITY, 0.1],
+        ]),
+      );
+      expect(found?.ratio[1]).toBeNaN();
+      expect(found?.ratio[0]).toBeCloseTo(1.8, 5);
+      expect(found?.deepest).toBeCloseTo(0.2, 5);
+    });
+
+    test("have nothing to say without a sum of two tracks or more", () => {
+      const compared = compareFrame([0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1]);
+      expect(sumCancellation(compared)).toBeDefined();
+      expect(
+        sumCancellation({ ...compared, comparison: undefined }),
+      ).toBeUndefined();
+      expect(
+        sumCancellation({
+          ...compared,
+          comparison: { ...compared.comparison, lane: CompareLane.difference },
+        }),
+      ).toBeUndefined();
+      expect(
+        sumCancellation({ ...compared, lanes: compared.lanes.slice(1) }),
+      ).toBeUndefined();
+    });
   });
 });
 

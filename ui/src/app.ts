@@ -51,7 +51,9 @@ import {
   screenLaneAt,
   screenLaneOf,
   screenLanes,
+  sumCancellation,
   traceInScreenLane,
+  type SumCancellation,
 } from "./render/trace-geometry.ts";
 import {
   TraceMemoryError,
@@ -67,6 +69,7 @@ import {
   formatGain,
   formatOffset,
   parseQuantity,
+  toDb,
 } from "./view/format.ts";
 import {
   cursorReadout,
@@ -421,6 +424,14 @@ export class OscilloscopeApp {
   // Each lane's name, marked while the lane shows samples that are not finite.
   private laneNameNodes: HTMLElement[] = [];
   private sumNode: HTMLElement | undefined;
+  // After the sum's gain: how far under the louder track the sum falls at the deepest point of
+  // its shaded stretches.
+  private depthNode: HTMLElement | undefined;
+  // What the sum of the frame last asked about cancels: the label reads it on the readout
+  // schedule and the hover on every pointer move, and a frame is a new object per message, so
+  // each frame is worked out once.
+  private cancellation:
+    { frame: Frame; value: SumCancellation | undefined } | undefined;
   private laneLabelsKey = "";
   // Multi-track lanes by lane set, as they are named and coloured, and the lane labels.
   private readonly laneSets = new LaneSets();
@@ -1436,6 +1447,7 @@ export class OscilloscopeApp {
     // the sum shows its gain and the fix preview.
     this.matchNodes = [];
     this.sumNode = undefined;
+    this.depthNode = undefined;
     this.laneNameNodes = [];
     const name = (style: LabelStyle, index: number) => {
       const node = document.createElement("span");
@@ -1464,6 +1476,13 @@ export class OscilloscopeApp {
           align.setAttribute("aria-pressed", String(on));
           node.append(align);
         } else {
+          // The depth of the sum's shading, its place held so that Preview fix does not move
+          // as the figure comes and goes.
+          const depth = document.createElement("span");
+          depth.className = "lane-readout deepest";
+          depth.dataset["help"] = "sumDepth";
+          this.depthNode = depth;
+          node.append(depth);
           const preview = button("Preview fix", "previewFix", () => {
             this.previewFix = !this.previewFix;
             this.backend.previewFix(this.previewFix);
@@ -1583,6 +1602,23 @@ export class OscilloscopeApp {
         this.sumNode.className = `lane-readout ${gain < -summingMarginDb ? "cancels" : gain > summingMarginDb ? "reinforces" : ""}`;
       }
     }
+    if (this.depthNode !== undefined) {
+      // NaN, and so a dash, when nothing is shaded or there is no frame yet.
+      const deepest =
+        frame === undefined
+          ? Number.NaN
+          : (this.sumCancellationOf(frame)?.deepest ?? Number.NaN);
+      this.depthNode.textContent = `deepest ${formatGain(toDb(deepest))}`;
+      this.depthNode.classList.toggle("cancels", !Number.isNaN(deepest));
+    }
+  }
+
+  // What `frame`'s sum cancels (sumCancellation), worked out once per frame.
+  private sumCancellationOf(frame: Frame): SumCancellation | undefined {
+    if (this.cancellation?.frame !== frame) {
+      this.cancellation = { frame, value: sumCancellation(frame) };
+    }
+    return this.cancellation.value;
   }
 
   private beatsMode(): boolean {
@@ -1956,6 +1992,7 @@ export class OscilloscopeApp {
       layout: this.layout(),
       view: this.view,
       a4: this.store.number("concertPitch"),
+      cancellation: () => this.sumCancellationOf(frame),
     };
   }
 
@@ -2068,13 +2105,14 @@ export class OscilloscopeApp {
     );
     node.replaceChildren(
       title,
-      ...readout.rows.map(({ label, value }) => {
+      ...readout.rows.map(({ label, value, warn }) => {
         const line = document.createElement("div");
         line.className = "cursor-row";
         const name = document.createElement("span");
         name.textContent = label;
         const shown = document.createElement("b");
         shown.textContent = value;
+        shown.classList.toggle("cancels", warn === true);
         line.append(name, shown);
         return line;
       }),
