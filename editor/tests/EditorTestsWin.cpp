@@ -893,6 +893,11 @@ private:
     double clock = 0;
 };
 
+// Why a test that compares units of the display skips at 100 %.
+constexpr const char* kNeedsAScaledDisplay =
+    "the display is at 100 %, where every DPI awareness reads the same pixels: this needs a "
+    "display scaled above 100 % (scripts\\windows\\Test-Scale.ps1)";
+
 const std::vector<std::string> kHeld{"hide", "freeze"};
 const std::vector<std::string> kHeldAndLetGo{"hide", "freeze", "unfreeze", "show"};
 
@@ -1095,17 +1100,23 @@ TEST_P(PointerHoldTest, ShowsThePointerWhenTheBrowserExitsDuringAHold)
 // not the same one for the page's request as for the view's timer. The pointer is read and placed
 // in the screen's own pixels in each: read in two units, a click alone counted as travel and the
 // pointer came back a quarter further from the screen's corner (Live's Auto-Scale at 125 %). The
-// pointer is placed where it already is, so it moves only if the units differ. Meaningful on a
-// display scaled above 100 %; the scale is printed.
+// pointer is placed where it already is, so it moves only if the units differ. They differ only
+// on a display scaled above 100 %: at 100 % the test says it checked nothing, and the run at each
+// scale (scripts\windows\Test-Scale.ps1) and HOSTS.md's step 5 are where the check is made.
 TEST(PointerControlWinTest, ReadsAndPlacesThePointerInScreenPixelsInAnyDpiAwareness)
 {
     const auto readAs = [](DPI_AWARENESS_CONTEXT context) {
         const ScopedDpiAwareness awareness(context);
         return realPointerPositionForTests();
     };
+    UINT systemDpi = 0;
     {
         const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        std::cout << "system display scale " << GetDpiForSystem() / 96.0 << "\n";
+        systemDpi = GetDpiForSystem();
+    }
+    std::cout << "system display scale " << systemDpi / 96.0 << "\n";
+    if (systemDpi == USER_DEFAULT_SCREEN_DPI) {
+        GTEST_SKIP() << kNeedsAScaledDisplay;
     }
     // Again if the pointer moved by itself meanwhile: someone may be using the mouse.
     for (int attempt = 0; attempt < 5; ++attempt) {
@@ -1138,7 +1149,8 @@ const auto kParentName = [](const ::testing::TestParamInfo<bool>& info) {
 INSTANTIATE_TEST_SUITE_P(Parents, PointerHoldTest, ::testing::Bool(), kParentName);
 
 // The scale a hold measures travel with when the tests give none: the one the page draws at.
-// On the display's own scale it is meaningful above 100 %; the scale is printed.
+// On the display's own scale it differs from 1 only above 100 %; at 100 % the test says it
+// checked nothing.
 class MeasuredPointerScaleTest : public PointerHoldTest
 {
 protected:
@@ -1165,6 +1177,9 @@ protected:
 
 TEST_P(MeasuredPointerScaleTest, MeasuresTravelAtTheScaleThePageDrawsAt)
 {
+    if (evaluate(*view, "String(devicePixelRatio)") == "1") {
+        GTEST_SKIP() << kNeedsAScaledDisplay;
+    }
     expectTravelInThePagesPixels();
 }
 
