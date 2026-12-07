@@ -86,12 +86,27 @@ jobs:
       - run: scripts/package.sh
         env:
           INSTALL_CHECK: "1"
+      # The editor's page alone, for a browser: the website's controls reference shows it in a
+      # frame, running on its built-in mock, from a sub-folder of the site. So its files are named
+      # relative to the page (Vite's base "./"); the plugin's own build keeps absolute paths. Vite
+      # resolves a relative outDir from ui/, hence the absolute one.
+      - name: Web build
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          node node_modules/vite/bin/vite.js build ui --base ./ --outDir "$PWD/build/release/web" --emptyOutDir
+          if grep -l -E '"/assets/|url\(/' build/release/web/index.html build/release/web/assets/*.css; then
+            echo "::error::The web build names an absolute path, which a sub-folder of the site cannot serve."
+            exit 1
+          fi
+          (cd build/release/web && zip -r -X "../Sineless-$VERSION-web.zip" .)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
           path: |
             build/release/Sineless-${{ needs.version.outputs.version }}-macOS.zip
             build/release/Sineless-${{ needs.version.outputs.version }}-macOS.pkg
+            build/release/Sineless-${{ needs.version.outputs.version }}-web.zip
           if-no-files-found: error
 
   windows:
