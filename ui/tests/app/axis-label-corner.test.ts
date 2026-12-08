@@ -220,3 +220,46 @@ test("a font that arrives after the labels were placed has the level labels meas
     document.fonts.delete(late);
   }
 });
+
+// The page's own fonts are often still loading when it starts, a load begun before the page
+// could hear of it: the labels are measured again when that load ends. The page is started once
+// so that its fonts are in and no load announces itself to the second start; the font set's
+// promise of the load is held open for that start and fulfilled once the labels stand, as the
+// time labels grow the way the fonts' metrics would grow them.
+test("fonts still loading when the page starts have the level labels measured again once they are in", async () => {
+  const fonts = document.fonts;
+  await startApp();
+  await inTimeBase("Trig");
+  await settle();
+  await fonts.ready;
+  let arrive: () => void = () => undefined;
+  const loading = new Promise<FontFaceSet>((resolve) => {
+    arrive = () => {
+      resolve(fonts);
+    };
+  });
+  Object.defineProperty(fonts, "ready", {
+    configurable: true,
+    get: () => loading,
+  });
+  const taller = document.createElement("style");
+  taller.textContent =
+    '#labels .axis-label[style*="bottom"] { font-size: 200px; }';
+  try {
+    await startApp();
+    await inTimeBase("Trig");
+    await settle();
+    const before = levelLabels().length;
+    expect(before).toBeGreaterThan(1);
+    expect(timeLabels().length).toBeGreaterThan(0);
+    // The load ends in the step that grows the labels: they are measured again at once, by the
+    // page's own doing, with no frame and no timer in between to do it instead.
+    document.head.append(taller);
+    arrive();
+    await loading;
+    expect(levelLabels().length).toBeLessThan(before);
+  } finally {
+    taller.remove();
+    Reflect.deleteProperty(fonts, "ready");
+  }
+});
