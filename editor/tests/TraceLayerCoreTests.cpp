@@ -249,8 +249,9 @@ TEST(TraceLayerCore, NumbersEachPictureItDrawsWithTheSwitchOn)
     ASSERT_GE(layer.drawn.size(), 30U);
     constexpr std::uint64_t kRange = std::uint64_t{1} << protocol::kBarcodeDataBits;
     for (std::size_t index = 1; index < layer.drawn.size(); ++index) {
-        const auto& before = *layer.drawn[index - 1].barcode;
-        const auto& now = *layer.drawn[index].barcode;
+        ASSERT_TRUE(layer.drawn[index - 1].barcode && layer.drawn[index].barcode);
+        const BarcodeValues before = layer.drawn[index - 1].barcode.value_or(BarcodeValues{});
+        const BarcodeValues now = layer.drawn[index].barcode.value_or(BarcodeValues{});
         EXPECT_EQ(now.picture, before.picture + 1);
         // Drawn for the next refresh's time, in the strip's quarter-milliseconds.
         const std::uint64_t step = (now.drawnFor + kRange - before.drawnFor) % kRange;
@@ -260,8 +261,9 @@ TEST(TraceLayerCore, NumbersEachPictureItDrawsWithTheSwitchOn)
                     refreshes * kPeriod * 1000.0 * protocol::kBarcodeTicksPerMillisecond, 1.0);
     }
     const auto last = layer.core.stats().barcode;
-    ASSERT_TRUE(last);
-    EXPECT_EQ(last->picture, layer.drawn.back().barcode->picture);
+    ASSERT_TRUE(last && layer.drawn.back().barcode);
+    EXPECT_EQ(last.value_or(BarcodeValues{}).picture,
+              layer.drawn.back().barcode.value_or(BarcodeValues{}).picture);
 }
 
 TEST(TraceLayerCore, AsksForFramesAndDrawsEachOneMade)
@@ -345,7 +347,9 @@ TEST(TraceLayerCore, DrawsTheNewestFrameAtTheNextRefreshWhenNoneIsFree)
     // the next barcode number, none used up by the refusal.
     EXPECT_EQ(layer.drawn.back().frame, last.frame + 2);
     EXPECT_EQ(layer.drawn.back().picture, last.picture + 1);
-    EXPECT_EQ(layer.drawn.back().barcode->picture, last.barcode->picture + 1);
+    ASSERT_TRUE(layer.drawn.back().barcode && last.barcode);
+    EXPECT_EQ(layer.drawn.back().barcode.value_or(BarcodeValues{}).picture,
+              last.barcode.value_or(BarcodeValues{}).picture + 1);
     EXPECT_FALSE(layer.core.lost());
 }
 

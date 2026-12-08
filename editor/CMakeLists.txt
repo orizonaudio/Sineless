@@ -170,8 +170,8 @@ if(BUILD_TESTING)
             ORIZON_UI_DIST="${uiOutputDir}")
         add_dependencies(editor_tests layout_probe layout_probe_old_sdk)
     elseif(WIN32)
-        target_sources(editor_tests PRIVATE tests/D3D11TraceRendererTests.cpp
-                                            tests/EditorTestsWin.cpp tests/TraceLayerWinTests.cpp)
+        target_sources(editor_tests PRIVATE tests/D3D11TraceRendererTestsWin.cpp
+                                            tests/EditorTestsWin.cpp tests/TraceLayerTestsWin.cpp)
     endif()
     # The editor tests run alone, though the other tests run in parallel: on Windows every
     # process's views share one WebView2 browser process, which some tests end on purpose, and a

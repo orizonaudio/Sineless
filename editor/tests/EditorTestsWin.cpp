@@ -1631,7 +1631,7 @@ TEST_F(NativeTracesTest, GoesOnAfterItsGraphicsDeviceIsRemoved)
 // Opened and closed again and again, as a user does while working: each time the traces are drawn
 // natively, and nothing is left behind. A layer that left its threads, its events or its graphics
 // device would add handles at every close, and the host's memory would grow with them. Drawn on
-// the software device: a hardware driver may keep handles of its own (TraceLayerWinTests.cpp).
+// the software device: a hardware driver may keep handles of its own (TraceLayerTestsWin.cpp).
 TEST_F(NativeTracesTest, OpensAndClosesLeavingNothingBehind)
 {
     constexpr int kCycles = 24;
