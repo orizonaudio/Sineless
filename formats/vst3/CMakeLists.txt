@@ -1,11 +1,13 @@
-# The VST3 processor, controller and factory.
+# The VST3 processor, controller and factory, and the view (IPlugView) around the format-free
+# editor.
 add_library(vst3 STATIC
     src/Controller.cpp
+    src/Editor.cpp
     src/Processor.cpp
 )
 target_include_directories(vst3 PUBLIC src)
 target_link_libraries(vst3
-    PUBLIC engine editor sdk branding "$<$<PLATFORM_ID:Darwin>:-framework CoreFoundation>"
+    PUBLIC engine editor_core sdk branding "$<$<PLATFORM_ID:Darwin>:-framework CoreFoundation>"
     PRIVATE orizon_warnings
 )
 
@@ -46,6 +48,26 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} "-DRESOURCES=$<TARGET_FILE_DIR:SinelessVST3>/../Resources"
                 -DWINDOWS=${WIN32} -DBRANDED=${SINELESS_BRANDING}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/CarriesItsLicences.cmake)
+
+    # The view's own tests: what it and a VST3 host agree on (the window type, the sizes asked
+    # for, granted and refused, its close). On macOS and Windows they load the real page in a web
+    # view, so they run alone, as the editor's do (editor/CMakeLists.txt), with Metal's API
+    # validation off CI; on Linux, where there is no editor, the view refuses every window type.
+    if(APPLE)
+        add_executable(vst3_view_tests tests/EditorViewTests.mm)
+        target_link_libraries(vst3_view_tests PRIVATE "-framework Cocoa" "-framework WebKit")
+        set_source_files_properties(tests/EditorViewTests.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    elseif(WIN32)
+        add_executable(vst3_view_tests tests/EditorViewTestsWin.cpp)
+    else()
+        add_executable(vst3_view_tests tests/EditorViewTestsLinux.cpp)
+    endif()
+    target_include_directories(vst3_view_tests
+        PRIVATE ${PROJECT_SOURCE_DIR}/editor/tests ${PROJECT_SOURCE_DIR}/editor/src
+                ${PROJECT_SOURCE_DIR}/engine/tests/support)
+    target_link_libraries(vst3_view_tests PRIVATE vst3 orizon_warnings GTest::gtest_main)
+    gtest_discover_tests(vst3_view_tests DISCOVERY_TIMEOUT 30
+                         PROPERTIES RUN_SERIAL TRUE ${ORIZON_LOCAL_METAL_VALIDATION})
 endif()
 
 # The audio-thread benchmark: process() timed against the block deadline. See bench/ProcessBench.cpp.

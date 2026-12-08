@@ -88,16 +88,21 @@ const shared = [
     (path) => path.endsWith(".cpp") && !path.startsWith("engine/tests/fuzz/"),
     true,
   ),
-  ...sources("formats/vst3/tests", (path) => path.endsWith(".cpp")),
+  ...sources(
+    "formats/vst3/tests",
+    (path) => path.endsWith(".cpp") && !path.endsWith("Win.cpp"),
+  ),
   ...sources(
     "editor/tests",
     (path) => path.endsWith(".cpp") && !path.endsWith("Win.cpp"),
   ),
 ];
 
-// Test sources built on macOS alone: the editor's web view and native drawing, and the Audio Unit.
+// Test sources built on macOS alone: the editor's web view and native drawing, the VST3 view in
+// a window, and the Audio Unit.
 const macOnly = [
   ...sources("editor/tests", (path) => path.endsWith(".mm")),
+  ...sources("formats/vst3/tests", (path) => path.endsWith(".mm")),
   ...sources(
     "formats/au/tests",
     (path) => path.endsWith(".cpp") || path.endsWith(".mm"),

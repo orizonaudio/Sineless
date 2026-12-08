@@ -52,9 +52,11 @@ test that would fail with it; if there is one, the verdict is **tested**. Likewi
 mutant of the engine, plugin or editor runs on Linux against its own module's tests only
 (scripts/mutation-cpp.sh): `engine_tests`, `vst3_tests` or `editor_tests`. Another module's
 tests, the macOS and Windows editor tests (`editor/tests/EditorTests.mm`,
-`editor/tests/EditorTestsWin.cpp`) and the fuzzers do not run: one of them that would fail with a
-mutant makes it **tested**. (The editor's view and core, `Editor.cpp` and `EditorCore.cpp`, get
-no mutant at all: only the macOS and Windows tests open their window.) The Audio Unit's
+`editor/tests/EditorTestsWin.cpp`), the VST3 view's (`vst3_view_tests`:
+`formats/vst3/tests/EditorViewTests.mm`, `EditorViewTestsWin.cpp`) and the fuzzers do not run: one
+of them that would fail with a mutant makes it **tested**. (The editor's core and the VST3 view,
+`EditorCore.cpp` and `formats/vst3/src/Editor.cpp`, get no mutant at all: only the macOS and
+Windows tests open their window.) The Audio Unit's
 (`formats/au/src`, scripts/mutation-au.sh) run against `au_tests`, `au_view_tests` and
 `au_component_tests`, all three, so only a test outside them makes one **tested**. Mull mutates
 C++ only: an Objective-C method in `AudioUnitView.mm` gets no mutant, so its lines never appear

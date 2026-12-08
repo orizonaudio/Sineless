@@ -8,7 +8,10 @@
 #include <memory>
 #include <utility>
 
-namespace orizon::editor {
+namespace orizon::vst3 {
+
+using editor::EditorCore;
+using editor::WebView;
 
 // The VST3 editor view: the host's editor window around an EditorCore, which holds everything
 // that is not VST3. Sizes below are in CSS pixels; the editor's rect is in the host's window
@@ -64,4 +67,4 @@ private:
     bool sizedByHost = false; // Set by onSize, for requestSize.
 };
 
-} // namespace orizon::editor
+} // namespace orizon::vst3

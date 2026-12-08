@@ -1,15 +1,15 @@
 // Linux has no editor: the plugin builds there for the checks alone, with stubs for the web view
-// and the UI dispatcher (src/linux/PlatformLinux.cpp) that return none. That is safe only while
-// the editor refuses every Linux window type, so that no host opens it and the stubs are never
-// used.
+// and the UI dispatcher (editor/src/linux/PlatformLinux.cpp) that return none. That is safe only
+// while the editor refuses every Linux window type, so that no host opens it and the stubs are
+// never used.
 
-#include "editor/Editor.h"
+#include "Editor.h"
 #include "engine/Engine.h"
 
 #include <gtest/gtest.h>
 #include <memory>
 
-namespace orizon::editor {
+namespace orizon::vst3 {
 namespace {
 
 using namespace Steinberg;
@@ -26,4 +26,4 @@ TEST(EditorLinux, RefusesEveryWindowType)
 }
 
 } // namespace
-} // namespace orizon::editor
+} // namespace orizon::vst3

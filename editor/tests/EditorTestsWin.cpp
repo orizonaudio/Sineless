@@ -1,23 +1,16 @@
 #include "BareView.h"
 #include "Branding.h"
-#include "FitStates.h"
-#include "ShowTracks.h"
+#include "WinPageTesting.h"
 #include "editor/DisplayScale.h"
-#include "editor/Editor.h"
 #include "editor/PointerHold.h"
 #include "editor/Transport.h"
 #include "editor/UiDispatcher.h"
 #include "editor/WebView.h"
 #include "engine/Engine.h"
-#include "engine/InstanceRegistry.h"
 #include "engine/Version.h"
 #include "win/WebViewWinTesting.h"
 
-// windows.h first: the other Windows headers depend on it.
-// clang-format off
-#define NOMINMAX
-#include <windows.h>
-// clang-format on
+// windows.h comes with WinPageTesting.h, before the other Windows headers.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -38,89 +31,16 @@
 namespace orizon::editor {
 namespace {
 
-using namespace Steinberg;
+using testing::kPageTimeout;
+using testing::pumpUntil;
+using testing::ScopedDpiAwareness;
 
-// WebView2's first start in a fresh profile takes a few seconds.
-constexpr std::chrono::seconds kPageTimeout{60};
-
-bool pumpUntil(const std::function<bool()>& condition, std::chrono::milliseconds timeout)
-{
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!condition() && std::chrono::steady_clock::now() < deadline) {
-        MSG message;
-        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    return condition();
-}
-
-// Runs the enclosed code in the given DPI awareness, as a host opening its plugin window.
-class ScopedDpiAwareness
-{
-public:
-    explicit ScopedDpiAwareness(DPI_AWARENESS_CONTEXT context)
-        : previous(SetThreadDpiAwarenessContext(context))
-    {}
-    ~ScopedDpiAwareness() { SetThreadDpiAwarenessContext(previous); }
-    ScopedDpiAwareness(const ScopedDpiAwareness&) = delete;
-    ScopedDpiAwareness& operator=(const ScopedDpiAwareness&) = delete;
-
-private:
-    DPI_AWARENESS_CONTEXT previous;
-};
-
-class EditorTest : public ::testing::Test
+// The editor with no plugin format around it: the VST3 view's own tests are in
+// formats/vst3/tests/EditorViewTestsWin.cpp.
+class EditorTest : public testing::EditorWindowTest
 {
 protected:
-    static void SetUpTestSuite()
-    {
-        // WebView2 runs in a single-threaded apartment, like a host's UI thread.
-        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        WNDCLASSEXW windowClass{};
-        windowClass.cbSize = sizeof(windowClass);
-        windowClass.lpfnWndProc = &EditorTest::windowProcedure;
-        windowClass.hInstance = GetModuleHandleW(nullptr);
-        windowClass.lpszClassName = L"OrizonEditorTest";
-        RegisterClassExW(&windowClass);
-    }
-
-    // Stands in for the host's window and counts the keystrokes forwarded to it.
-    static LRESULT CALLBACK windowProcedure(HWND handle, UINT message, WPARAM wParam, LPARAM lParam)
-    {
-        if (message == WM_KEYDOWN) {
-            ++hostKeyDowns;
-            return 0;
-        }
-        return DefWindowProcW(handle, message, wParam, lParam);
-    }
-
-    static inline int hostKeyDowns = 0;
-
-    // Shown, as a host's editor window is: the editor pauses the page while it is hidden.
-    static HWND makeWindow()
-    {
-        HWND window = CreateWindowExW(0, L"OrizonEditorTest", L"Sineless test", WS_OVERLAPPEDWINDOW,
-                                      CW_USEDEFAULT, CW_USEDEFAULT, EditorCore::kDefaultWidth,
-                                      EditorCore::kDefaultHeight, nullptr, nullptr,
-                                      GetModuleHandleW(nullptr), nullptr);
-        ShowWindow(window, SW_SHOWNOACTIVATE);
-        return window;
-    }
-
-    // Sizes the window's client area to the editor, as a host does, then attaches the editor.
-    static tresult attach(HWND window, Editor& editor)
-    {
-        RECT frame{0, 0, editor.getRect().getWidth(), editor.getRect().getHeight()};
-        AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(window));
-        SetWindowPos(window, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        return editor.attached(window, kPlatformTypeHWND);
-    }
-
-    // The same for the editor with no plugin format around it.
+    // Sizes the window's client area to the editor, as a host does, then opens the editor in it.
     static void attach(HWND window, BareView& editor)
     {
         RECT frame{0, 0, editor.core.width(), editor.core.height()};
@@ -130,16 +50,6 @@ protected:
         editor.open(window);
     }
 
-    IPtr<Editor>
-    makeEditor(std::vector<std::string>& received,
-               std::shared_ptr<engine::Engine> engine = std::make_shared<engine::Engine>())
-    {
-        return owned(new Editor(std::move(engine), [&received](std::string_view message) {
-            received.emplace_back(message);
-        }));
-    }
-
-    // The editor with no plugin format around it, for what is not the VST3 view's own.
     std::unique_ptr<BareView>
     makeBareView(std::vector<std::string>& received,
                  std::shared_ptr<engine::Engine> engine = std::make_shared<engine::Engine>())
@@ -148,44 +58,7 @@ protected:
             received.emplace_back(message);
         });
     }
-
-    // Evaluates `script` in the page and returns its result as a string ("" if none yet).
-    static std::string evaluate(WebView& view, const std::string& script)
-    {
-        struct Result
-        {
-            bool done = false;
-            std::string value;
-        };
-        auto result = std::make_shared<Result>();
-        view.evaluate(script, [result](std::string value) {
-            result->value = std::move(value);
-            result->done = true;
-        });
-        pumpUntil([&] { return result->done; }, std::chrono::seconds(5));
-        return result->value;
-    }
-
-    static bool hasSnapshot(WebView& view)
-    {
-        return evaluate(view, "String(window.orizonDebug?.snapshot?.type ?? '')") == "snapshot";
-    }
-
-    static bool saw(const std::vector<std::string>& messages, const std::string& type)
-    {
-        return std::ranges::any_of(messages, [&](const std::string& message) {
-            return message.find(R"("type":")" + type + "\"") != std::string::npos;
-        });
-    }
 };
-
-TEST_F(EditorTest, SupportsOnlyHwnd)
-{
-    std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    EXPECT_EQ(editor->isPlatformTypeSupported(kPlatformTypeHWND), kResultTrue);
-    EXPECT_EQ(editor->isPlatformTypeSupported(kPlatformTypeNSView), kResultFalse);
-}
 
 // The page loads from the embedded UI over orizon:// and completes the session handshake.
 TEST_F(EditorTest, LoadsThePageAndCompletesTheHandshake)
@@ -360,219 +233,6 @@ TEST_F(EditorTest, ForwardsKeysToHostUnlessEditableElementHasFocus)
     DestroyWindow(window);
 }
 
-// Stands in for the host's window: records the sizes the editor asks for, and grants them, by
-// calling onSize as the VST3 contract has it or, like some hosts, without; or refuses them.
-class TestFrame final : public IPlugFrame
-{
-public:
-    tresult PLUGIN_API queryInterface(const TUID queried, void** obj) override
-    {
-        if (FUnknownPrivate::iidEqual(queried, IPlugFrame::iid) ||
-            FUnknownPrivate::iidEqual(queried, FUnknown::iid)) {
-            *obj = this;
-            return kResultOk;
-        }
-        *obj = nullptr;
-        return kNoInterface;
-    }
-    uint32 PLUGIN_API addRef() override { return 1; }
-    uint32 PLUGIN_API release() override { return 1; }
-    tresult PLUGIN_API resizeView(IPlugView* view, ViewRect* newSize) override
-    {
-        requested = *newSize;
-        ++requests;
-        if (refuses) {
-            return kResultFalse;
-        }
-        return callsOnSize ? view->onSize(newSize) : kResultTrue;
-    }
-
-    ViewRect requested;
-    int requests = 0;
-    bool callsOnSize = true;
-    bool refuses = false;
-};
-
-// Fifteen stacked tracks, the most Multi shows and more than the default height fits, registered
-// while this lives; `own` is the editor's.
-class StackedTracks
-{
-public:
-    StackedTracks()
-    {
-        own->settings().set(protocol::SettingId::kDisplayMode,
-                            static_cast<double>(protocol::DisplayMode::kMulti));
-        own->settings().set(protocol::SettingId::kViewLayout,
-                            static_cast<double>(protocol::ViewLayout::kStacked));
-        group.push_back(own);
-        for (int track = 1; track < kTracks; ++track) {
-            group.push_back(std::make_shared<engine::Engine>());
-        }
-        for (const auto& engine : group) {
-            engine::InstanceRegistry::shared().add(engine);
-        }
-        engine::showEveryTrack(engine::InstanceRegistry::shared(), *own);
-    }
-    ~StackedTracks()
-    {
-        for (const auto& engine : group) {
-            engine::InstanceRegistry::shared().remove(*engine);
-        }
-    }
-    StackedTracks(const StackedTracks&) = delete;
-    StackedTracks& operator=(const StackedTracks&) = delete;
-
-    static constexpr int kTracks = 15;
-    // The height the lanes need, in CSS pixels (DESIGN.md 1.5).
-    static constexpr int kHeight = Editor::kChromeHeight + kTracks * Editor::kMinimumLaneHeight;
-
-    std::shared_ptr<engine::Engine> own = std::make_shared<engine::Engine>();
-
-private:
-    std::vector<std::shared_ptr<engine::Engine>> group;
-};
-
-// What the page sends when the user drags its resize grip to a size in CSS pixels.
-void dragGrip(WebView& view, int width, int height)
-{
-    view.evaluate("window.chrome.webview.postMessage(JSON.stringify({type: '" +
-                      std::string(messageName(protocol::MessageType::kResize)) + "', width: " +
-                      std::to_string(width) + ", height: " + std::to_string(height) + "})); ''",
-                  [](const std::string&) {});
-}
-
-// The resize grip's size is in CSS pixels: the editor asks the host for it in window units, so
-// the page gets the size the user dragged to whatever the display scaling, and the size is saved,
-// whether the host grants it by calling onSize or without. Meaningful on a display scaled above
-// 100 %; the scale is printed.
-TEST_F(EditorTest, AsksTheHostForTheGripSizeInWindowUnits)
-{
-    const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    for (const bool callsOnSize : {true, false}) {
-        SCOPED_TRACE(callsOnSize ? "host calls onSize" : "host resizes without onSize");
-        HWND window = makeWindow();
-        TestFrame frame; // Outlives the editor, which keeps a pointer to it.
-        frame.callsOnSize = callsOnSize;
-        auto own = std::make_shared<engine::Engine>();
-        std::vector<std::string> received;
-        auto editor = makeEditor(received, own);
-        editor->setFrame(&frame);
-        ASSERT_EQ(attach(window, *editor), kResultTrue);
-        WebView& view = *editor->webView();
-        ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
-        const double scale = displayScale(window);
-        std::cout << "display scale " << scale << "\n";
-        const int requestsBefore = frame.requests;
-
-        const int width = Editor::kDefaultWidth + 300;
-        const int height = Editor::kDefaultHeight + 200;
-        dragGrip(view, width, height);
-        ASSERT_TRUE(pumpUntil([&] { return frame.requests > requestsBefore; }, kPageTimeout));
-        EXPECT_EQ(frame.requested.getWidth(), static_cast<int>(std::ceil(width * scale - 1e-6)));
-        EXPECT_EQ(frame.requested.getHeight(), static_cast<int>(std::ceil(height * scale - 1e-6)));
-        EXPECT_EQ(editor->getRect().getWidth(), frame.requested.getWidth()) << "granted";
-        EXPECT_EQ(editor->getRect().getHeight(), frame.requested.getHeight()) << "granted";
-        EXPECT_TRUE(
-            pumpUntil([&] { return evaluate(view, "String(innerWidth)") == std::to_string(width); },
-                      kPageTimeout))
-            << "the page has the width dragged to, in CSS pixels";
-        EXPECT_EQ(own->editorSize(), (engine::EditorSize{.width = static_cast<double>(width),
-                                                         .height = static_cast<double>(height)}))
-            << "the size dragged to is the size saved";
-        EXPECT_EQ(editor->removed(), kResultOk);
-        DestroyWindow(window);
-    }
-}
-
-// A host that refuses the editor's request leaves the window and the page as they are, and
-// nothing is saved. Meaningful on a display scaled above 100 %; the scale is printed.
-TEST_F(EditorTest, ARefusedResizeChangesNothingAtAnyDisplayScale)
-{
-    const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    const StackedTracks tracks;
-    HWND window = makeWindow();
-    TestFrame frame; // Outlives the editor, which keeps a pointer to it.
-    frame.refuses = true;
-    std::vector<std::string> received;
-    auto editor = makeEditor(received, tracks.own);
-    editor->setFrame(&frame);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
-    const double scale = displayScale(window);
-    std::cout << "display scale " << scale << "\n";
-    const auto units = [scale](double css) {
-        return static_cast<int>(std::ceil(css * scale - 1e-6));
-    };
-    const ViewRect before = editor->getRect();
-    ASSERT_TRUE(pumpUntil(
-        [&] { return frame.requested.getHeight() == units(StackedTracks::kHeight); }, kPageTimeout))
-        << "the editor asks for the room its lanes need";
-    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
-    const int requestsBefore = frame.requests;
-    std::cout << "requests before the grip's: " << requestsBefore << "\n";
-
-    dragGrip(view, 1400, 900);
-    ASSERT_TRUE(pumpUntil(
-        [&] {
-            return frame.requests > requestsBefore && frame.requested.getWidth() == units(1400);
-        },
-        kPageTimeout))
-        << "the editor asks for the size dragged to";
-    EXPECT_EQ(frame.requests, requestsBefore + 1) << "asked once";
-    EXPECT_EQ(editor->getRect().getWidth(), before.getWidth());
-    EXPECT_EQ(editor->getRect().getHeight(), before.getHeight());
-    EXPECT_FALSE(tracks.own->editorSize()) << "nothing is saved";
-    EXPECT_EQ(evaluate(view, "String(innerWidth)"), std::to_string(Editor::kDefaultWidth))
-        << "the page keeps its width";
-
-    EXPECT_EQ(editor->removed(), kResultOk);
-    DestroyWindow(window);
-}
-
-// Stacked lanes grow the window at the display's scale and, once they go, it returns to the size
-// chosen, whether the host grants each size by calling onSize or without; the room asked for is
-// never the size saved, nor is the window at its own size, sent again in window units. Meaningful
-// on a display scaled above 100 %; the scale is printed.
-TEST_F(EditorTest, ReturnsToTheSizeChosenWhenTheLanesGoAtAnyDisplayScale)
-{
-    const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    for (const bool callsOnSize : {true, false}) {
-        SCOPED_TRACE(callsOnSize ? "host calls onSize" : "host resizes without onSize");
-        const StackedTracks tracks;
-        const auto& own = tracks.own;
-        own->setEditorSize(engine::EditorSize{.width = 1200, .height = 500});
-        HWND window = makeWindow();
-        TestFrame frame; // Outlives the editor, which keeps a pointer to it.
-        frame.callsOnSize = callsOnSize;
-        std::vector<std::string> received;
-        auto editor = makeEditor(received, own);
-        editor->setFrame(&frame);
-        ASSERT_EQ(attach(window, *editor), kResultTrue);
-        const double scale = displayScale(window);
-        std::cout << "display scale " << scale << "\n";
-        const auto units = [scale](double css) {
-            return static_cast<int>(std::ceil(css * scale - 1e-6));
-        };
-        ASSERT_TRUE(pumpUntil(
-            [&] { return editor->getRect().getHeight() == units(StackedTracks::kHeight); },
-            kPageTimeout))
-            << "grown for the lanes";
-        ViewRect same = editor->getRect();
-        editor->onSize(&same); // The host sends the size again.
-
-        own->settings().set(protocol::SettingId::kViewLayout,
-                            static_cast<double>(protocol::ViewLayout::kOverlaid));
-        ASSERT_TRUE(
-            pumpUntil([&] { return editor->getRect().getHeight() == units(500); }, kPageTimeout))
-            << "back to the size chosen";
-        EXPECT_EQ(editor->getRect().getWidth(), units(1200));
-        EXPECT_EQ(own->editorSize(), (engine::EditorSize{.width = 1200, .height = 500}));
-
-        EXPECT_EQ(editor->removed(), kResultOk);
-        DestroyWindow(window);
-    }
-}
-
 // The page lays out in CSS pixels at the editor's default size whatever the display scaling, in
 // a DPI-aware host window (sized in physical pixels) and in an unaware one (sized in 96-dpi
 // units, which WebView2 still draws sharp, at the display's scale). Meaningful on a display
@@ -605,65 +265,6 @@ TEST_F(EditorTest, LaysOutAtTheDefaultCssSizeAtAnyDisplayScale)
         editor->close();
         DestroyWindow(window);
     }
-}
-
-// With the embedded fonts as Windows renders them, everything fits, the wordmark included, at the
-// minimum and the default size, in every state that changes the labels' widths.
-TEST_F(EditorTest, FitsTheMinimumAndDefaultSizesInEveryState)
-{
-    const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    auto engine = std::make_shared<engine::Engine>();
-    HWND window = makeWindow();
-    std::vector<std::string> received;
-    auto editor = makeEditor(received, engine);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
-    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
-    const double scale = editor->scaleFactor();
-    std::cout << "display scale " << scale << "\n";
-    // The host gives a size in window units, and the page is as wide in CSS pixels: the two
-    // differ on a display scaled above 100 %.
-    struct Size
-    {
-        std::string_view name;
-        ViewRect window;
-        int cssWidth;
-    };
-    ViewRect minimum(0, 0, 0, 0);
-    editor->checkSizeConstraint(&minimum);
-    const ViewRect standard(0, 0, toWindowUnits(Editor::kDefaultWidth, scale),
-                            toWindowUnits(Editor::kDefaultHeight, scale));
-    const std::array sizes{
-        Size{.name = "the minimum size", .window = minimum, .cssWidth = Editor::kMinimumWidth},
-        Size{.name = "the default size", .window = standard, .cssWidth = Editor::kDefaultWidth},
-    };
-    for (Size size : sizes) {
-        ASSERT_EQ(editor->onSize(&size.window), kResultTrue);
-        ASSERT_TRUE(pumpUntil(
-            [&] { return evaluate(view, "String(innerWidth)") == std::to_string(size.cssWidth); },
-            std::chrono::seconds(5)))
-            << size.name;
-        EXPECT_EQ(evaluate(view, fit::kWordmarkScript), "shown") << "the wordmark at " << size.name;
-        for (const fit::State& state : fit::states()) {
-            engine::Settings settings;
-            for (const auto& [id, value] : state.settings) {
-                ASSERT_TRUE(settings.set(id, value)) << state.name; // Not refused.
-            }
-            engine->settings().replace(settings);
-            // A state sync or more.
-            pumpUntil([] { return false; }, std::chrono::milliseconds(400));
-            if (!state.script.empty()) {
-                evaluate(view, std::string(state.script));
-                pumpUntil([] { return false; }, std::chrono::milliseconds(200));
-            }
-            EXPECT_EQ(evaluate(view, fit::kOverflowScript), "")
-                << state.name << " at " << size.name;
-            EXPECT_LE(std::stoi(evaluate(view, fit::kChromeScript)), Editor::kChromeHeight)
-                << state.name << " at " << size.name;
-        }
-    }
-    EXPECT_EQ(editor->removed(), kResultOk);
-    DestroyWindow(window);
 }
 
 // Hosts hide the editor's window when it is closed or the host is minimised; WebView2 cannot

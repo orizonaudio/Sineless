@@ -4,9 +4,9 @@
 #
 #   Test-Scale.ps1 [-X64] [-Config build\reaper-test] [-Results build\scale-results]
 #
-# Build editor_tests for the presets first. Results land in -Results\<scale>\: the test logs,
-# the screenshots, and scale.txt. The display scale is a Windows setting: change it by hand
-# (Settings > System > Display > Scale) between runs.
+# Build editor_tests and vst3_view_tests for the presets first. Results land in
+# -Results\<scale>\: the test logs, the screenshots, and scale.txt. The display scale is a
+# Windows setting: change it by hand (Settings > System > Display > Scale) between runs.
 param(
     [switch] $X64,
     [switch] $ShotsOnly,
@@ -35,12 +35,15 @@ New-Item -ItemType Directory -Force $target | Out-Null
 $presets = @('windows-arm64') + $(if ($X64) { @('windows-x64') } else { @() })
 if ($ShotsOnly) { $presets = @() }
 foreach ($preset in $presets) {
-    $log = Join-Path $target "editor-tests-$preset.txt"
-    & "build\$preset\bin\Release\editor_tests.exe" *> $log
-    $summary = Select-String -Path $log -Pattern '^\[  (PASSED|FAILED)  \]|^\[  (FAILED|SKIPPED) +\]|display scale' |
-        ForEach-Object Line
-    "$preset (exit $LASTEXITCODE):"
-    $summary | ForEach-Object { "  $_" }
+    # The editor's tests, then the VST3 view's: the sizes it asks its host for at this scale.
+    foreach ($tests in 'editor_tests', 'vst3_view_tests') {
+        $log = Join-Path $target "$($tests -replace '_', '-')-$preset.txt"
+        & "build\$preset\bin\Release\$tests.exe" *> $log
+        $summary = Select-String -Path $log -Pattern '^\[  (PASSED|FAILED)  \]|^\[  (FAILED|SKIPPED) +\]|display scale' |
+            ForEach-Object Line
+        "$tests, $preset (exit $LASTEXITCODE):"
+        $summary | ForEach-Object { "  $_" }
+    }
 }
 
 $out = Join-Path (Resolve-Path $Config).Path 'sineless-out'

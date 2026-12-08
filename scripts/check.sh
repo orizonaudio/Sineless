@@ -82,8 +82,8 @@ macos_lint() {
     # configuring writes all but the protocol's, which is built here.
     cmake --preset asan
     cmake --build --preset asan --target protocol_header
-    git ls-files -co --exclude-standard -- 'editor/src/mac/*' 'editor/*.mm' 'formats/au/*.cpp' \
-        'formats/au/*.mm' |
+    git ls-files -co --exclude-standard -- 'editor/src/mac/*' 'editor/*.mm' 'formats/vst3/*.mm' \
+        'formats/au/*.cpp' 'formats/au/*.mm' |
         xargs -P "$jobs" -n 4 \
             "$LLVM_BIN/clang-tidy" -p build/asan --quiet --extra-arg="-isysroot$(xcrun --show-sdk-path)"
 }

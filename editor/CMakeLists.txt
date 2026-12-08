@@ -31,8 +31,7 @@ add_custom_command(
 )
 
 # The editor whatever the plugin format (editor_core: EditorCore, the webview, the session with
-# the page), and the VST3 view around it (editor), which alone needs the VST3 SDK. The Audio Unit
-# links editor_core.
+# the page). Each format's view around it is in that format's folder (formats/vst3, formats/au).
 add_library(editor_core STATIC
     src/ChosenSize.cpp
     src/DelayReturn.cpp
@@ -69,9 +68,6 @@ else()
     target_sources(editor_core PRIVATE src/linux/PlatformLinux.cpp) # Built for the checks.
 endif()
 
-add_library(editor STATIC src/Editor.cpp)
-target_link_libraries(editor PUBLIC editor_core sdk PRIVATE orizon_warnings)
-
 if(BUILD_TESTING)
     add_executable(editor_tests
         tests/ChosenSizeTests.cpp
@@ -96,7 +92,7 @@ if(BUILD_TESTING)
     # tests/support: BareView, the editor with no plugin format around it.
     target_include_directories(editor_tests PRIVATE src tests/support)
     target_link_libraries(editor_tests
-        PRIVATE editor engine_test_support branding orizon_warnings GTest::gtest_main)
+        PRIVATE editor_core engine_test_support branding orizon_warnings GTest::gtest_main)
     if(APPLE)
         target_sources(editor_tests PRIVATE tests/DisplayWaitTests.mm tests/EditorTests.mm tests/MetalTraceRendererTests.mm
                                             tests/NativeTracesTests.mm tests/TraceLayerTests.mm)
@@ -132,8 +128,6 @@ if(BUILD_TESTING)
         add_dependencies(editor_tests layout_probe layout_probe_old_sdk)
     elseif(WIN32)
         target_sources(editor_tests PRIVATE tests/EditorTestsWin.cpp)
-    else()
-        target_sources(editor_tests PRIVATE tests/EditorTestsLinux.cpp)
     endif()
     # The editor tests run alone, though the other tests run in parallel: on Windows every
     # process's views share one WebView2 browser process, which some tests end on purpose, and a
@@ -158,8 +152,8 @@ if(ORIZON_BENCH AND APPLE)
     add_executable(perf_bench bench/PerfBench.mm)
     target_include_directories(perf_bench PRIVATE src tests/support)
     target_link_libraries(perf_bench
-        PRIVATE editor engine_bench_support orizon_warnings "-framework Cocoa" "-framework WebKit"
-                "-framework IOKit")
+        PRIVATE editor_core engine_bench_support orizon_warnings "-framework Cocoa"
+                "-framework WebKit" "-framework IOKit")
     set_source_files_properties(bench/PerfBench.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     if(BUILD_TESTING)
         # perf_bench refuses a scenario it cannot play, rather than playing another under its name:
@@ -182,7 +176,7 @@ if(ORIZON_BENCH AND APPLE)
     add_executable(showcase showcase/Showcase.mm)
     target_include_directories(showcase PRIVATE tests/support)
     target_link_libraries(showcase
-        PRIVATE editor orizon_warnings "-framework Cocoa" "-framework WebKit"
+        PRIVATE editor_core orizon_warnings "-framework Cocoa" "-framework WebKit"
                 "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo"
                 "-framework CoreText")
     set_source_files_properties(showcase/Showcase.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)

@@ -132,10 +132,13 @@ if ($checks -contains 'glue' -and $hostIsArm) {
     }
     Stage -Name 'Glue tests' -Needs 'Glue build' -Body {
         # A build without the sanitizer would pass as well: it must load the sanitizer's runtime.
-        $tests = 'build\windows-x64-glue\bin\Release\editor_tests.exe'
-        $runtime = dumpbin /nologo /dependents $tests | Where-Object { $_ -match 'clang_rt\.asan' }
-        if (-not $runtime) { throw "$tests is not built with AddressSanitizer." }
-        Write-Host "editor_tests uses $($runtime.Trim())"
+        foreach ($name in 'editor_tests', 'vst3_view_tests') {
+            $tests = "build\windows-x64-glue\bin\Release\$name.exe"
+            $runtime = dumpbin /nologo /dependents $tests |
+                Where-Object { $_ -match 'clang_rt\.asan' }
+            if (-not $runtime) { throw "$tests is not built with AddressSanitizer." }
+            Write-Host "$name uses $($runtime.Trim())"
+        }
         Run ctest --preset windows-x64-glue
     }
 }

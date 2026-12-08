@@ -289,13 +289,14 @@
     {
       "name": "tsan",
       "configurePreset": "tsan",
-      "targets": ["editor_tests", "au_view_tests"]
+      "targets": ["editor_tests", "vst3_view_tests", "au_view_tests"]
     },
     {
       "name": "asan",
       "configurePreset": "asan",
       "targets": [
         "editor_tests",
+        "vst3_view_tests",
         "au_tests",
         "au_view_tests",
         "au_component_tests",
@@ -332,7 +333,7 @@
       "name": "windows-x64-glue",
       "configurePreset": "windows-x64-glue",
       "configuration": "Release",
-      "targets": ["editor_tests"],
+      "targets": ["editor_tests", "vst3_view_tests"],
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
