@@ -432,7 +432,6 @@ jobs:
       CHECKS: main
       SKIP_PERFORMANCE: 1
       SKIP_FORMAT: 1
-      SKIP_APP_TESTS: 1
       SKIP_TYPESCRIPT: 1
       CODE: ${{ needs.changes.outputs.code != 'false' && needs.changes.outputs.tested != 'true' }}
     steps:
@@ -506,7 +505,6 @@ jobs:
       CHECKS: glue
       SKIP_PERFORMANCE: 1
       SKIP_FORMAT: 1
-      SKIP_APP_TESTS: 1
       SKIP_TYPESCRIPT: 1
       CODE: ${{ needs.changes.outputs.code != 'false' && needs.changes.outputs.tested != 'true' }}
     steps:
