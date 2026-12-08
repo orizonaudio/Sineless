@@ -516,6 +516,24 @@ TEST(TraceLayerCore, HidesAndPausesWithThePageAndWaitsForTheNextPagesView)
     EXPECT_TRUE(layer.core.stats().linkRunning);
 }
 
+// The platform is told to start or stop being called only when that changes. The page sends a
+// trace view at every frame while a view is dragged: told to start again at each, a layer would
+// start its wait for the display over every time, and draw nothing while the drag lasts.
+TEST(TraceLayerCore, SaysToStartOrStopOnlyWhenThatChanges)
+{
+    Layer layer;
+    layer.show();
+    ASSERT_TRUE(layer.running);
+    EXPECT_EQ(layer.core.setTraceView(TraceView{}).run, std::nullopt);
+    EXPECT_EQ(layer.core.setPlaced(true, true).run, std::nullopt);
+    EXPECT_EQ(layer.core.setPageShown(true).run, std::nullopt);
+    EXPECT_EQ(layer.core.setPlaced(true, false).run, std::optional<bool>(false));
+    EXPECT_EQ(layer.core.setPlaced(true, false).run, std::nullopt);
+    EXPECT_EQ(layer.core.setTraceView(TraceView{}).run, std::nullopt);
+    EXPECT_EQ(layer.core.setPlaced(true, true).run, std::optional<bool>(true));
+    EXPECT_EQ(layer.core.setPlaced(true, true).run, std::nullopt);
+}
+
 TEST(TraceLayerCore, PausesOffScreenAndHidesOnAScreenShorterThanTheChrome)
 {
     Layer layer;
