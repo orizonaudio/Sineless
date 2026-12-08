@@ -1532,6 +1532,29 @@ TEST_F(NativeTracesTest, HidesTheTracesWhileThePageReloads)
     EXPECT_TRUE(draws()) << state();
 }
 
+// Hosts hide the editor's window when it is closed, and minimising the host hides it too: the
+// layer then stops waking at each refresh and drawing for an editor nobody sees, and starts again
+// once it is shown.
+TEST_F(NativeTracesTest, StopsDrawingWhileTheHostWindowIsHiddenOrMinimised)
+{
+    open();
+    ASSERT_TRUE(draws()) << state();
+    for (const int hide : {SW_HIDE, SW_SHOWMINNOACTIVE}) {
+        SCOPED_TRACE(hide == SW_HIDE ? "hidden" : "minimised");
+        ShowWindow(window, hide);
+        EXPECT_TRUE(pumpPlaying([&] { return !layer->statsForTesting().linkRunning; },
+                                std::chrono::seconds(3)))
+            << state();
+        const std::uint64_t whileHidden = drawn();
+        pumpPlaying([] { return false; }, std::chrono::milliseconds(500));
+        // One picture may have been under way as it stopped.
+        EXPECT_LE(drawn() - whileHidden, 1U) << "no pictures while hidden: " << state();
+
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        EXPECT_TRUE(draws()) << "drawing again once shown: " << state();
+    }
+}
+
 // A page that keeps dying is not reloaded again: the editor's notice says so, and the last traces
 // drawn do not stay behind it.
 TEST_F(NativeTracesTest, HidesTheTracesBehindTheNoticeThatThePageKeepsFailing)
