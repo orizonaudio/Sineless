@@ -53,9 +53,9 @@ Options parse(std::span<const char* const> arguments)
     return options;
 }
 
-IPtr<orizon::plugin::Processor> makeProcessor(double sampleRate, int32 blockSize)
+IPtr<orizon::vst3::Processor> makeProcessor(double sampleRate, int32 blockSize)
 {
-    auto processor = owned(new orizon::plugin::Processor());
+    auto processor = owned(new orizon::vst3::Processor());
     SpeakerArrangement stereo = SpeakerArr::kStereo;
     processor->initialize(nullptr);
     processor->setBusArrangements(&stereo, 1, &stereo, 1);
@@ -88,7 +88,7 @@ double percentile(std::vector<double>& values, double fraction)
 
 Result measure(const Options& options, double sampleRate, int32 blockSize)
 {
-    std::vector<IPtr<orizon::plugin::Processor>> processors;
+    std::vector<IPtr<orizon::vst3::Processor>> processors;
     processors.reserve(static_cast<std::size_t>(options.instances));
     for (int i = 0; i < options.instances; ++i) {
         processors.push_back(makeProcessor(sampleRate, blockSize));

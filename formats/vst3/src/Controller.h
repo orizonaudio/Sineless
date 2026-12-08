@@ -7,7 +7,7 @@
 #include <memory>
 #include <optional>
 
-namespace orizon::plugin {
+namespace orizon::vst3 {
 
 // `known` updated with the track details in one host report. Hosts may split their details over
 // several reports (Live sends the name and the colour separately, each with an empty name in the
@@ -47,4 +47,4 @@ private:
     std::optional<engine::TrackInfo> track;
 };
 
-} // namespace orizon::plugin
+} // namespace orizon::vst3

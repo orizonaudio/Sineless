@@ -5,7 +5,7 @@
 #include <gtest/gtest.h>
 #include <string>
 
-namespace orizon::plugin {
+namespace orizon::vst3 {
 namespace {
 
 using namespace Steinberg;
@@ -76,4 +76,4 @@ TEST(ProcessorState, RejectsANullStream)
 }
 
 } // namespace
-} // namespace orizon::plugin
+} // namespace orizon::vst3

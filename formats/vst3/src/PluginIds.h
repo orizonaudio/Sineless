@@ -3,7 +3,7 @@
 #include "Branding.h"
 #include "pluginterfaces/base/funknown.h"
 
-namespace orizon::plugin {
+namespace orizon::vst3 {
 
 // Fixed forever once released: hosts store these in saved projects. A build without the brand
 // (SINELESS_BRANDING=OFF) takes placeholders, so a fork never shares Sineless's IDs; a fork that
@@ -29,4 +29,4 @@ constexpr const char* kSubCategories = "Fx|Analyzer";
 constexpr const char* kEngineTokenMessage = "OrizonEngineToken";
 constexpr const char* kEngineTokenAttribute = "token";
 
-} // namespace orizon::plugin
+} // namespace orizon::vst3

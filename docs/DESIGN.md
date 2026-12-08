@@ -1207,7 +1207,7 @@ through unchanged, and the editor says what happened in place of the traces.
 | Types, classes | `PascalCase` | `PascalCase` |
 | Functions, variables, members | `camelCase`, no member prefix | `camelCase`; a leading `_` marks an unused parameter |
 | Constants, enumerators | `kPascalCase` | `camelCase`; enum-like `as const` objects are `PascalCase` |
-| Namespaces | lowercase, rooted at `orizon` (`engine`, `plugin`, `editor`, `protocol`) | n/a |
+| Namespaces | lowercase, rooted at `orizon` (`engine`, `editor`, `vst3`, `au`, `protocol`) | n/a |
 | Files | `PascalCase.h`/`.cpp`/`.mm`, named after the main type | `kebab-case.ts` |
 
 The protocol generator maps schema names to the C++ convention. clang-tidy and ESLint enforce

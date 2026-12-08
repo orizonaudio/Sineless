@@ -8,7 +8,7 @@
 #include <array>
 #include <cstring>
 
-namespace orizon::plugin {
+namespace orizon::vst3 {
 
 using namespace Steinberg;
 
@@ -94,4 +94,4 @@ tresult PLUGIN_API Controller::setComponentState(IBStream* /*state*/)
     return kResultOk;
 }
 
-} // namespace orizon::plugin
+} // namespace orizon::vst3
