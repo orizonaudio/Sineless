@@ -1,3 +1,4 @@
+#include "engine/Engine.h"
 #include "engine/SettingJson.h"
 #include "engine/State.h"
 
@@ -1196,6 +1197,94 @@ TEST(State, FallsBackToDefaultsForUnreadableInput)
     for (const char* input : {"", "not json", "[1, 2]", R"({"version": 1})",
                               R"({"settings": "nope"})", R"({"settings": {"timeSpan": 0.5)"}) {
         EXPECT_EQ(deserializeState(input).settings, Settings()) << input;
+    }
+}
+
+// What an instance saves with the host's project and loads from it, whatever its plugin format
+// (saveState, loadState).
+class SavedInstance : public ::testing::TestWithParam<SettingCase>
+{
+};
+
+// A project reopens with each setting as it was left and the editor at the size the user chose.
+TEST_P(SavedInstance, ReopensWithEverySettingAndTheEditorSizeSaved)
+{
+    const auto [setting, value] = GetParam();
+    Engine saved;
+    ASSERT_TRUE(saved.settings().set(setting->id, value)) << "the table's own value is refused";
+    saved.setEditorSize(EditorSize{.width = 1200.0, .height = 500.0});
+
+    Engine opened;
+    loadState(opened, saveState(saved));
+
+    EXPECT_EQ(opened.settings().get().value(setting->id), value);
+    EXPECT_EQ(opened.settings().get(), saved.settings().get());
+    EXPECT_EQ(opened.editorSize(), saved.editorSize());
+}
+
+INSTANTIATE_TEST_SUITE_P(State, SavedInstance, ::testing::ValuesIn(everySettingValue()),
+                         [](const ::testing::TestParamInfo<SettingCase>& info) {
+                             return std::string(info.param.setting->name) + "_" +
+                                    std::to_string(info.index);
+                         });
+
+// A project saved before its editor was ever resized has no size: an instance that had one opens
+// its editor at the default again, not at the size of the project it replaced.
+TEST(SavedInstance, AStateSavedWithoutAnEditorSizeOpensAtTheDefault)
+{
+    Engine saved;
+    Engine opened;
+    opened.setEditorSize(EditorSize{.width = 1200.0, .height = 500.0});
+
+    loadState(opened, saveState(saved));
+
+    EXPECT_EQ(opened.editorSize(), std::nullopt);
+}
+
+class ReleasedProject : public ::testing::TestWithParam<const char*>
+{
+};
+
+// A project saved by any release opens in an instance with the settings and the editor's size
+// its file holds, each as the migrations read it.
+TEST_P(ReleasedProject, OpensEveryReleasedProjectAsItWasSaved)
+{
+    const std::string text = readTestFile(GetParam());
+    ASSERT_FALSE(text.empty());
+    const SavedState expected = deserializeState(text);
+    // Away from what a new instance has, so that a load that changed nothing fails.
+    Engine opened;
+    ASSERT_TRUE(opened.settings().set(SettingId::kTriggerLevel, -0.75));
+    opened.setEditorSize(EditorSize{.width = 2000.0, .height = 900.0});
+
+    loadState(opened, text);
+
+    EXPECT_EQ(opened.settings().get(), expected.settings);
+    EXPECT_EQ(opened.editorSize(), expected.editorSize);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    State, ReleasedProject, ::testing::ValuesIn(kEveryGoldenStateFile),
+    [](const ::testing::TestParamInfo<const char*>& info) {
+        std::string name = info.param;
+        std::ranges::replace_if(
+            name, [](char c) { return !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9'); }, '_');
+        return name;
+    });
+
+// A state the host hands back that is not ours (cut short, another plugin's, empty) leaves a new
+// instance: every setting at its default and the editor at its default size.
+TEST(SavedInstance, AnUnreadableStateOpensWithEveryDefault)
+{
+    for (const char* text : {"", "not json", "[1, 2]", R"({"settings": {"timeSpan": 0.5)"}) {
+        Engine opened;
+        ASSERT_TRUE(opened.settings().set(SettingId::kTriggerLevel, -0.75));
+        opened.setEditorSize(EditorSize{.width = 1200.0, .height = 500.0});
+
+        loadState(opened, text);
+
+        EXPECT_EQ(opened.settings().get(), Settings()) << text;
+        EXPECT_EQ(opened.editorSize(), std::nullopt) << text;
     }
 }
 
