@@ -536,7 +536,9 @@ TEST_F(TraceLayerWinTest, DrawsAtTheDisplaysPixelsInAHostWindowThatIgnoresItsSca
 }
 
 // When the swap chain has no slot free in time for a picture, the picture is drawn at the next
-// refresh that has one, even with no new frame: the traces do not stay a frame behind.
+// refresh that has one, even with no new frame: the traces do not stay a frame behind. The slot
+// held is waited for as the swap chain's is, so the wait's own limit is what ends it: a wait with
+// no limit would hold the layer's thread, and the traces, for as long as the compositor held it.
 TEST_F(TraceLayerWinTest, DrawsThePictureAtTheNextRefreshWhenNoSlotWasFree)
 {
     open();

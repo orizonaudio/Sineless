@@ -147,8 +147,8 @@ struct State final : TraceLayerCore::Surface
     {}
     ~State()
     {
-        for (const HANDLE handle :
-             {stopEvent, vblankEvent, commandEvent, resumeEvent, requestTimer, limitTimer}) {
+        for (const HANDLE handle : {stopEvent, vblankEvent, commandEvent, resumeEvent, requestTimer,
+                                    limitTimer, neverFree}) {
             if (handle != nullptr) {
                 CloseHandle(handle);
             }
@@ -211,6 +211,8 @@ struct State final : TraceLayerCore::Surface
     std::atomic<bool> refuseMemory{false};
     std::atomic<bool> reportRemoved{false};
     std::atomic<int> rendererFailures{0};
+    // A slot held by a test: waited for as the swap chain's is, and never given.
+    HANDLE neverFree = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     // The rate of the display a test says the editor is on now; 0: the one its window is on.
     std::atomic<double> toldDisplayHertz{0.0};
     std::atomic<bool> failDeviceCreation{false};
@@ -348,12 +350,12 @@ bool State::takeSlot()
     if (haveSlot) {
         return true;
     }
-    if (holdSlot.load() > 0) {
+    const bool held = holdSlot.load() > 0;
+    if (held) {
         holdSlot.fetch_sub(1);
-        return false;
     }
     setTimer(limitTimer, TraceLayerWin::kSlotWaitSeconds);
-    const std::array<HANDLE, 3> either{stopEvent, latency, limitTimer};
+    const std::array<HANDLE, 3> either{stopEvent, held ? neverFree : latency, limitTimer};
     const DWORD which = WaitForMultipleObjects(3, either.data(), FALSE, INFINITE);
     CancelWaitableTimer(limitTimer);
     haveSlot = which == WAIT_OBJECT_0 + 1;
