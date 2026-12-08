@@ -267,6 +267,52 @@ TEST_F(EditorTest, LaysOutAtTheDefaultCssSizeAtAnyDisplayScale)
     }
 }
 
+// The page's messages are handled in the host window's DPI awareness, as the host's own calls
+// into the editor are, whatever awareness the thread has when WebView2 calls back: Live's is
+// per-monitor aware under the DPI-unaware window it opens with Auto-Scale on, and a host reads
+// the sizes the editor asks for in the calling thread's units, so a grip drag handled in another
+// awareness gets the window resized wrong. In a test process WebView2 calls back in the parent's
+// awareness, so the message is handed in with the thread as Live's is. Checked at any display
+// scale: it reads the awareness, not a size.
+TEST_F(EditorTest, HandlesPageMessagesInTheHostWindowsDpiAwareness)
+{
+    for (const auto context :
+         {DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_CONTEXT_UNAWARE}) {
+        const bool unaware = context == DPI_AWARENESS_CONTEXT_UNAWARE;
+        SCOPED_TRACE(unaware ? "DPI-unaware parent" : "per-monitor-aware parent");
+        std::optional<DPI_AWARENESS> during;
+        auto editor = std::make_unique<BareView>(
+            std::make_shared<engine::Engine>(), [&during](std::string_view) {
+                during = GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext());
+            });
+        HWND window = nullptr;
+        {
+            // The host opens its window and the editor in the window's awareness.
+            const ScopedDpiAwareness awareness(context);
+            window = makeWindow();
+            attach(window, *editor);
+        }
+        WebView& view = *editor->core.webView();
+        ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
+        during.reset();
+        {
+            const ScopedDpiAwareness perMonitor(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            const std::string resize = R"({"type":")" +
+                                       std::string(messageName(protocol::MessageType::kResize)) +
+                                       R"(","width":1040,"height":580})";
+            ASSERT_TRUE(receivePageMessageForTests(view, resize));
+            EXPECT_EQ(GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()),
+                      DPI_AWARENESS_PER_MONITOR_AWARE)
+                << "the host's thread keeps its DPI awareness";
+        }
+        ASSERT_TRUE(during) << "the message reaches the editor";
+        EXPECT_EQ(*during, unaware ? DPI_AWARENESS_UNAWARE : DPI_AWARENESS_PER_MONITOR_AWARE)
+            << "handled in the window's awareness";
+        editor->close();
+        DestroyWindow(window);
+    }
+}
+
 // Hosts hide the editor's window when it is closed or the host is minimised; WebView2 cannot
 // tell by itself, and the page would keep drawing.
 TEST_F(EditorTest, PausesThePageWhileHidden)

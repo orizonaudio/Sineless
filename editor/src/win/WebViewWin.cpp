@@ -363,6 +363,7 @@ public:
     [[nodiscard]] void* nativeView() const override { return parent; }
     void evaluate(std::string_view script, std::function<void(std::string)> done) override;
     bool terminateProcessForTests(bool browser);
+    void receivePageMessageForTests(std::string_view message);
     // Physical pixels per CSS pixel of the page, as a hold measures the pointer's travel.
     [[nodiscard]] double pointerScale() const;
 
@@ -912,8 +913,12 @@ void WebViewWin::answerFrame(const std::vector<std::byte>& frame)
     frameDeferral.Reset();
 }
 
+// Handled in the host window's DPI awareness, as the host's own calls into the editor are: WebView2
+// calls back in an awareness of its own (per-monitor under Live's DPI-unaware Auto-Scale window),
+// and a host reads the sizes it is asked for, the grip's included, in the calling thread's units.
 void WebViewWin::messageReceived(ICoreWebView2WebMessageReceivedEventArgs* args)
 {
+    const DpiContext dpi(parent);
     LPWSTR source = nullptr;
     const bool isFromUi = SUCCEEDED(args->get_Source(&source)) && source != nullptr &&
                           std::wstring_view(source).starts_with(kUiOrigin);
@@ -1086,6 +1091,45 @@ void WebViewWin::reportTravel(double travel, bool fine, std::function<void()> do
     }
 }
 
+// A message from the page, as WebView2 hands one to the view's handler.
+class PageMessageForTests final : public Microsoft::WRL::RuntimeClass<
+                                      Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+                                      ICoreWebView2WebMessageReceivedEventArgs>
+{
+public:
+    explicit PageMessageForTests(std::wstring message) : message(std::move(message)) {}
+
+    HRESULT STDMETHODCALLTYPE get_Source(LPWSTR* source) override
+    {
+        return copy(kStartUrl, source);
+    }
+    HRESULT STDMETHODCALLTYPE get_WebMessageAsJson(LPWSTR* /*json*/) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE TryGetWebMessageAsString(LPWSTR* text) override
+    {
+        return copy(message, text);
+    }
+
+private:
+    static HRESULT copy(std::wstring_view from, LPWSTR* to)
+    {
+        *to = static_cast<LPWSTR>(CoTaskMemAlloc((from.size() + 1) * sizeof(wchar_t)));
+        if (*to == nullptr) {
+            return E_OUTOFMEMORY;
+        }
+        std::wmemcpy(*to, from.data(), from.size());
+        (*to)[from.size()] = L'\0';
+        return S_OK;
+    }
+
+    std::wstring message;
+};
+
+void WebViewWin::receivePageMessageForTests(std::string_view message)
+{
+    const auto args = Microsoft::WRL::Make<PageMessageForTests>(widen(message));
+    messageReceived(args.Get());
+}
+
 bool WebViewWin::terminateProcessForTests(bool browser)
 {
     if (!core) {
@@ -1177,6 +1221,16 @@ double pointerScaleForTests(WebView& view)
 {
     const auto* windows = dynamic_cast<WebViewWin*>(&view);
     return windows != nullptr ? windows->pointerScale() : 0;
+}
+
+bool receivePageMessageForTests(WebView& view, std::string_view message)
+{
+    auto* windows = dynamic_cast<WebViewWin*>(&view);
+    if (windows == nullptr) {
+        return false;
+    }
+    windows->receivePageMessageForTests(message);
+    return true;
 }
 
 bool terminateProcessForTests(WebView& view, bool browser)
