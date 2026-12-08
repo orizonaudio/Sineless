@@ -1177,8 +1177,10 @@ int run(const Options& options)
                     right[static_cast<std::size_t>(i)] = tracks[track].right[index];
                 }
                 std::array<const float*, 2> channels{left.data(), right.data()};
-                engines[track]->captureRing().write(channels.data(), 2, kBlock);
-                engines[track]->timeline().advance({.playing = true,
+                // No arrival stamped: the film's time is stepped, not real.
+                engines[track]->recordBlock(
+                    channels.data(), 2, 0, kBlock, engine::BlockStamping::none(), kRate, [&] {
+                        return engine::HostTimeline{.playing = true,
                                                     .positionValid = true,
                                                     .quarterNotes = seconds * kTempo / 60.0,
                                                     .tempoValid = true,
@@ -1187,8 +1189,8 @@ int run(const Options& options)
                                                     .numerator = 4,
                                                     .denominator = 4,
                                                     .secondsValid = true,
-                                                    .seconds = seconds},
-                                                   kBlock, kRate);
+                                                    .seconds = seconds};
+                    });
             }
             sample += static_cast<std::uint64_t>(kBlock);
         };

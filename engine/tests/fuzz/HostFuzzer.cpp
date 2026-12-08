@@ -447,16 +447,14 @@ private:
         }
     }
 
-    // As a plugin's process(): capture the block, stamp it (on the simulated clock, so that what
-    // a frame shows depends on the input alone), and advance the musical clock.
+    // As a plugin's process(): the block recorded as a format's glue records it, stamped on the
+    // simulated clock, so that what a frame shows depends on the input alone.
     void playInto(engine::Engine& engine, const std::vector<float>& samples, const Step& step)
     {
         const std::array<const float*, 2> channels{samples.data(), samples.data()};
-        engine::captureBlock(engine.captureRing(), channels.data(), engine.inputChannels(),
-                             step.silent, step.blockSize);
-        engine.blockStamp().publish(
-            {.index = engine.captureRing().writeIndex(), .nanos = clock, .paced = step.paced});
-        engine.timeline().advance(host, step.blockSize, engine.sampleRate());
+        engine.recordBlock(channels.data(), engine.inputChannels(), step.silent, step.blockSize,
+                           engine::BlockStamping::at(clock, step.paced), engine.sampleRate(),
+                           [&] { return host; });
     }
 
     engine::InstanceRegistry registry;

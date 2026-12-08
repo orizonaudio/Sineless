@@ -155,18 +155,21 @@ private:
                          std::span(right).first(count));
             const std::array<const float*, 2> channels{left.data(), right.data()};
             engine::Engine& engine = *engines[track];
-            engine.captureRing().write(channels.data(), scenario.channels, static_cast<int>(count));
-            engine.timeline().advance({.playing = true,
-                                       .positionValid = true,
-                                       .quarterNotes = seconds * scenario.tempo / 60.0,
-                                       .tempoValid = true,
-                                       .tempo = scenario.tempo,
-                                       .timeSignatureValid = true,
-                                       .numerator = 4,
-                                       .denominator = 4,
-                                       .secondsValid = true,
-                                       .seconds = seconds},
-                                      static_cast<int>(count), scenario.rate);
+            // No arrival stamped: the benchmark plays as fast as the analysis runs.
+            engine.recordBlock(channels.data(), scenario.channels, 0, static_cast<int>(count),
+                               engine::BlockStamping::none(), scenario.rate, [&] {
+                                   return engine::HostTimeline{.playing = true,
+                                                               .positionValid = true,
+                                                               .quarterNotes =
+                                                                   seconds * scenario.tempo / 60.0,
+                                                               .tempoValid = true,
+                                                               .tempo = scenario.tempo,
+                                                               .timeSignatureValid = true,
+                                                               .numerator = 4,
+                                                               .denominator = 4,
+                                                               .secondsValid = true,
+                                                               .seconds = seconds};
+                               });
         }
         position += count;
     }
