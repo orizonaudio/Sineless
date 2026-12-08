@@ -499,7 +499,7 @@ Arrows point from a module to what it depends on. Each module is a top-level fol
 
 The build enforces the C++ boundaries (`orizon_forbid_dependencies` in `CMakeLists.txt`): protocol,
 engine and editor fail configuration if they link a module above them; the engine and
-`editor_core` link neither plugin SDK; `au` links neither `plugin`, the VST3 view nor the VST3 SDK;
+`editor_core` link neither plugin SDK; `au` links neither `vst3`, the VST3 view nor the VST3 SDK;
 and only `au` links AudioUnitSDK. What the `ui` page imports, and C++ file names, are kept by review.
 
 ### 5.2 Level 2: engine

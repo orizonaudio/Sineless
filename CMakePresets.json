@@ -373,7 +373,7 @@
       "name": "windows-x64-release",
       "configurePreset": "windows-x64",
       "configuration": "Release",
-      "targets": ["Sineless"],
+      "targets": ["SinelessVST3"],
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -384,7 +384,7 @@
       "name": "windows-arm64-release",
       "configurePreset": "windows-arm64",
       "configuration": "Release",
-      "targets": ["Sineless"],
+      "targets": ["SinelessVST3"],
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -445,7 +445,7 @@
     {
       "name": "mutation",
       "configurePreset": "mutation",
-      "targets": ["engine_tests", "plugin_tests", "editor_tests"],
+      "targets": ["engine_tests", "vst3_tests", "editor_tests"],
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",

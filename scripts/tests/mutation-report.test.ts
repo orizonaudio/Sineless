@@ -75,10 +75,10 @@ describe("the mutation report's command line", () => {
       "--tests",
       "engine_tests",
       "--tests",
-      "plugin_tests",
+      "vst3_tests",
     );
     expect(summary).toContain("| engine_tests | 660 s | 995 s |");
-    expect(summary).toContain("| plugin_tests | — | — |");
+    expect(summary).toContain("| vst3_tests | — | — |");
     expect(summary).not.toContain("[!WARNING]");
   });
 

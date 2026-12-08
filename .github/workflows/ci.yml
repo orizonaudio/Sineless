@@ -556,7 +556,7 @@ jobs:
   # share them out, each an eighth of every file, run one mutant of every changed line before a
   # second (scripts/mutation-run.ts, spreadOrder); the mutation-cpp job reports their results
   # together, those of mutants not reached in time as not run (a partial report, which
-  # the triage never passes). Each mutant runs its own module's tests (engine_tests, plugin_tests
+  # the triage never passes). Each mutant runs its own module's tests (engine_tests, vst3_tests
   # or editor_tests) up to their first failure. Each share first runs them with no mutant, spread
   # over the runner's cores, and stops each mutant at a limit from that time (scripts/mutation-run.ts,
   # limitOf), so that only a mutant that hangs them reaches it; the summary gives each module's
@@ -611,7 +611,7 @@ jobs:
           name: cpp-mutants-tests
           path: |
             build/mutation-cpp/bin/RelWithDebInfo/engine_tests
-            build/mutation-cpp/bin/RelWithDebInfo/plugin_tests
+            build/mutation-cpp/bin/RelWithDebInfo/vst3_tests
             build/mutation-cpp/bin/RelWithDebInfo/editor_tests
           retention-days: 1
 
