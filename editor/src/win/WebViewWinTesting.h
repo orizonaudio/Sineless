@@ -7,6 +7,7 @@ namespace orizon::editor {
 
 class PointerControl;
 struct ScreenPoint;
+class TraceLayerWin;
 class WebView;
 
 // For tests: the folder WebView2 looks for its browser in, instead of the installed runtime; empty
@@ -36,5 +37,8 @@ void placeRealPointerForTests(ScreenPoint point);
 
 // For tests: the physical pixels per CSS pixel a hold in this view would measure travel with now.
 double pointerScaleForTests(WebView& view);
+
+// For tests: the layer the view draws the traces natively with; null where it does not.
+TraceLayerWin* traceLayerForTests(WebView& view);
 
 } // namespace orizon::editor

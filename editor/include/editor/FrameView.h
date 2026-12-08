@@ -10,10 +10,10 @@
 
 namespace orizon::editor {
 
-// What the macOS editor draws natively reads from a frame (protocol/src/frame.ts): the header
-// fields that place the traces, the views or lanes (spans into the frame's bytes), and Compare's
-// matches. A view of the bytes, which must outlive it; nullopt when they are shorter than the
-// header announces, as the page's decoder refuses them.
+// What an editor that draws the traces itself reads from a frame (protocol/src/frame.ts): the
+// header fields that place the traces, the views or lanes (spans into the frame's bytes), and
+// Compare's matches. A view of the bytes, which must outlive it; nullopt when they are shorter than
+// the header announces, as the page's decoder refuses them.
 struct FrameView
 {
     protocol::FrameMode mode = protocol::FrameMode::kRaw;

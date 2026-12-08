@@ -9,6 +9,7 @@
 #define NOMINMAX
 #include <windows.h>
 // clang-format on
+#include "TraceLayerWin.h"
 #include "WebViewWinTesting.h"
 #include "WinModule.h"
 
@@ -360,11 +361,24 @@ public:
     void setScale(double scale) override;
     void postMessage(std::string_view message) override;
     void sendFrame(std::span<const std::byte> frame) override;
+    bool drawTracesNatively(const NativeTraces& traces) override;
+    void stopNativeTraces() override
+    {
+        traceLayer.reset();
+        paintUnderThePage(false);
+    }
+    void setTraceView(const TraceView& view) override
+    {
+        if (traceLayer) {
+            traceLayer->setTraceView(view);
+        }
+    }
     [[nodiscard]] void* nativeView() const override { return parent; }
     void evaluate(std::string_view script, std::function<void(std::string)> done) override;
     bool terminateProcessForTests(bool browser);
     // Physical pixels per CSS pixel of the page, as a hold measures the pointer's travel.
     [[nodiscard]] double pointerScale() const;
+    [[nodiscard]] TraceLayerWin* traceLayerForTests() const { return traceLayer.get(); }
 
 private:
     // Lets WebView2's completion handlers, which may run after this object is gone, find it.
@@ -397,8 +411,19 @@ private:
                 std::size_t size, const wchar_t* contentType, int status = 200);
     void answerFrame(const std::vector<std::byte>& frame);
 
+    // The page's colour behind it, or nothing where the traces are drawn natively under it.
+    [[nodiscard]] COREWEBVIEW2_COLOR background() const
+    {
+        return traceLayer ? COREWEBVIEW2_COLOR{0, 0, 0, 0} : kBackground;
+    }
+    void setPageUp(bool up);
+    void paintUnderThePage(bool under);
+
     HWND parent = nullptr;
     HWND container = nullptr;
+    // The traces drawn natively below the page (AD-30), and whether this page has spoken yet.
+    std::unique_ptr<TraceLayerWin> traceLayer;
+    bool pageUp = false;
     int width = 0;
     int height = 0;
     double scale = 1.0;
@@ -524,6 +549,7 @@ WebViewWin::~WebViewWin()
         core->remove_NewWindowRequested(newWindowToken);
         core->remove_ProcessFailed(processFailedToken);
     }
+    traceLayer.reset(); // Its window is the container's child.
     if (controller) {
         controller->remove_AcceleratorKeyPressed(acceleratorToken);
         // Hidden first: WebView2 leaves a handle to an exited process of its own in ours for each
@@ -572,8 +598,54 @@ void WebViewWin::showFailure(HRESULT result)
     showMessage(text);
 }
 
+// The traces drawn natively, in a window of their own below the page, which is transparent over
+// it from the start. True always, as on macOS: a layer that cannot draw reports lost, and the
+// page says so; it does not draw the traces itself instead.
+bool WebViewWin::drawTracesNatively(const NativeTraces& traces)
+{
+    traceLayer = TraceLayerWin::create(container, *traces.pacing,
+                                       {.requestFrame = traces.requestFrame,
+                                        .takeFrame = traces.takeFrame,
+                                        .lost = traces.lost,
+                                        .frameBarcode = traces.frameBarcode});
+    traceLayer->layout(width, height, scale);
+    traceLayer->setOnScreen(isShown);
+    paintUnderThePage(true);
+    if (controller) {
+        ComPtr<ICoreWebView2Controller2> colour;
+        if (SUCCEEDED(controller.As(&colour))) {
+            colour->put_DefaultBackgroundColor(background());
+        }
+    }
+    return true;
+}
+
+// Whether the container paints its background under its child windows as well. Under an opaque
+// page it need not, and is spared the work; a transparent page shows the container wherever it
+// draws nothing, and the web view's own window covers the container, so a container that left its
+// children's area out would paint nothing once the web view exists: what the editor grew by
+// afterwards would stay black.
+void WebViewWin::paintUnderThePage(bool under)
+{
+    const LONG_PTR style = GetWindowLongPtrW(container, GWL_STYLE);
+    SetWindowLongPtrW(container, GWL_STYLE,
+                      under ? style & ~static_cast<LONG_PTR>(WS_CLIPCHILDREN)
+                            : style | WS_CLIPCHILDREN);
+    InvalidateRect(container, nullptr, TRUE);
+}
+
+// The layer shows once the page is up and has sent its trace view, and hides with it.
+void WebViewWin::setPageUp(bool up)
+{
+    pageUp = up;
+    if (traceLayer) {
+        traceLayer->setPageShown(up);
+    }
+}
+
 void WebViewWin::showMessage(const wchar_t* text)
 {
+    setPageUp(false); // The message shows in the layer's place too.
     SetWindowTextW(container, text);
     InvalidateRect(container, nullptr, TRUE);
 }
@@ -594,6 +666,7 @@ void WebViewWin::processFailed(ICoreWebView2ProcessFailedEventArgs* args)
         return; // GPU and utility processes, and subframes, recover by themselves.
     }
     endPointerHold(); // The page that held it is gone.
+    setPageUp(false); // The next page sends its own trace view.
     const auto now = std::chrono::steady_clock::now();
     while (!reloads.empty() && now - reloads.front() > std::chrono::minutes(1)) {
         reloads.pop_front();
@@ -649,6 +722,9 @@ void WebViewWin::updateVisibility()
 {
     const bool shown =
         IsWindowVisible(container) != FALSE && IsIconic(GetAncestor(parent, GA_ROOT)) == FALSE;
+    if (traceLayer) {
+        traceLayer->setOnScreen(shown);
+    }
     if (shown == isShown || !controller) {
         return;
     }
@@ -685,7 +761,7 @@ void WebViewWin::environmentCreated(ICoreWebView2Environment* created)
     if (SUCCEEDED(environment.As(&withOptions)) &&
         SUCCEEDED(withOptions->CreateCoreWebView2ControllerOptions(&options)) &&
         SUCCEEDED(options.As(&colour)) &&
-        SUCCEEDED(colour->put_DefaultBackgroundColor(kBackground))) {
+        SUCCEEDED(colour->put_DefaultBackgroundColor(background()))) {
         withOptions->CreateCoreWebView2ControllerWithOptions(container, options.Get(),
                                                              completed.Get());
     } else {
@@ -698,9 +774,9 @@ void WebViewWin::controllerCreated(ICoreWebView2Controller* created)
     const DpiContext dpi(parent);
     controller = created;
     controller->get_CoreWebView2(&core);
-    ComPtr<ICoreWebView2Controller2> background;
-    if (SUCCEEDED(controller.As(&background))) {
-        background->put_DefaultBackgroundColor(kBackground);
+    ComPtr<ICoreWebView2Controller2> colour;
+    if (SUCCEEDED(controller.As(&colour))) {
+        colour->put_DefaultBackgroundColor(background());
     }
     ComPtr<ICoreWebView2Controller3> scaling;
     if (SUCCEEDED(controller.As(&scaling))) {
@@ -815,6 +891,9 @@ void WebViewWin::setSize(int newWidth, int newHeight)
     if (controller) {
         controller->put_Bounds(RECT{0, 0, width, height});
     }
+    if (traceLayer) {
+        traceLayer->layout(width, height, scale);
+    }
 }
 
 void WebViewWin::setScale(double newScale)
@@ -823,6 +902,9 @@ void WebViewWin::setScale(double newScale)
     ComPtr<ICoreWebView2Controller3> scaling;
     if (controller && SUCCEEDED(controller.As(&scaling))) {
         scaling->put_RasterizationScale(scale);
+    }
+    if (traceLayer) {
+        traceLayer->layout(width, height, scale);
     }
 }
 
@@ -920,6 +1002,9 @@ void WebViewWin::messageReceived(ICoreWebView2WebMessageReceivedEventArgs* args)
     CoTaskMemFree(source);
     if (!isFromUi) {
         return;
+    }
+    if (!pageUp) {
+        setPageUp(true); // A page that speaks has loaded.
     }
     LPWSTR text = nullptr;
     if (FAILED(args->TryGetWebMessageAsString(&text)) || text == nullptr) {
@@ -1171,6 +1256,12 @@ ScreenPoint realPointerPositionForTests()
 void placeRealPointerForTests(ScreenPoint point)
 {
     PointerControlWin().warp(point);
+}
+
+TraceLayerWin* traceLayerForTests(WebView& view)
+{
+    auto* windows = dynamic_cast<WebViewWin*>(&view);
+    return windows != nullptr ? windows->traceLayerForTests() : nullptr;
 }
 
 double pointerScaleForTests(WebView& view)

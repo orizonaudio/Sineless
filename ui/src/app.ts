@@ -63,8 +63,8 @@ export class OscilloscopeApp implements PageState {
   private readonly traceCanvas = element("trace") as HTMLCanvasElement;
   // The page's own drawing of the traces, and the messages over the screen.
   private readonly drawing: DrawingState;
-  // macOS: the editor draws the traces itself (snapshot.nativeTraces), and the page sends it what
-  // only the page knows, at most once per animation frame and only when it changed.
+  // macOS and Windows: the editor draws the traces itself (snapshot.nativeTraces), and the page
+  // sends it what only the page knows, at most once per animation frame and only when it changed.
   nativeTraces = false;
   // The diagnostic switch: every picture of the traces carries the frame barcode, from the
   // editor's snapshot (SINELESS_FRAME_BARCODE=1) or, in the browser preview, ?barcode.
@@ -120,7 +120,7 @@ export class OscilloscopeApp implements PageState {
     this.status = new Status(this);
     this.axis = new Axis(this);
     // Sizes the stylesheet shares with the engine: the minimum width, and the frame around the
-    // screen, which the macOS editor draws its native traces inside.
+    // screen, which the editor draws its native traces inside.
     for (const [name, pixels] of [
       ["--minimum-width", minimumEditorWidth],
       ["--toolbar-height", toolbarHeight],

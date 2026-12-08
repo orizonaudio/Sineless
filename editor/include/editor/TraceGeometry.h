@@ -10,9 +10,10 @@
 
 namespace orizon::editor {
 
-// Where the macOS editor draws what surrounds the traces, ported from the page so both draw the
-// same picture (ui/src/render/trace-geometry.ts, ui/src/view/grid.ts, musical-grid.ts and
-// axis-labels.ts); protocol/tests/data/trace-geometry.json holds cases both read. Pure functions.
+// Where an editor that draws the traces itself puts what surrounds them, ported from the page so
+// both draw the same picture (ui/src/render/trace-geometry.ts, ui/src/view/grid.ts, musical-grid.ts
+// and axis-labels.ts); protocol/tests/data/trace-geometry.json holds cases both read. Pure
+// functions.
 
 // The part of the span on screen (fractions); the whole span by default.
 struct ViewWindow
