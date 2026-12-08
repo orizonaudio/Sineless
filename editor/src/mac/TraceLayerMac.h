@@ -1,7 +1,6 @@
 #pragma once
 
-#include "editor/FrameBarcode.h"
-#include "editor/PresentedCounts.h"
+#include "editor/TraceLayerCore.h"
 #include "editor/TraceView.h"
 #include "engine/FramePacing.h"
 
@@ -38,20 +37,8 @@ public:
     // for a GPU reset to recover, and measured in time so it means the same at any refresh rate.
     static constexpr double kFailureSecondsBeforeLost = 0.5;
 
-    struct Hooks
-    {
-        // Render thread: the next shown refresh wants a frame (FrameFlow::requestForDisplay, and
-        // the worker woken), asked for `lateNanos` after it was due: the timer fired that late.
-        std::function<void(std::uint64_t lateNanos)> requestFrame;
-        // Render thread: the newest frame made for the display since the last take, swapped into
-        // `into`; false if none (FrameFlow::takeDisplayFrame).
-        std::function<bool(std::vector<std::byte>& into)> takeFrame;
-        // Main thread, at most once: native drawing stopped for good.
-        std::function<void()> lost;
-        // The diagnostic switch: each picture carries the frame barcode (frame-barcode.ts): its
-        // number, and the link's target time it was drawn for.
-        bool frameBarcode = false;
-    };
+    // What the editor gives the layer, as every native layer takes it.
+    using Hooks = TraceLayerCore::Hooks;
 
     virtual ~TraceLayer() = default;
     TraceLayer(const TraceLayer&) = delete;
@@ -77,35 +64,10 @@ public:
     // Native drawing stopped for good. Any thread.
     [[nodiscard]] virtual bool lost() const = 0;
 
-    // For tests.
-    struct Stats
-    {
-        std::uint64_t callbacks = 0;
-        // Frames handed to the GPU and committed.
-        std::uint64_t submitted = 0;
-        // What reached the screen, from Metal's presented times (PresentedCounts).
-        PresentedCounts::Totals shown;
-        // From the callback that drew a picture to the screen, in seconds (PresentedDelay's
-        // median); NaN while none has been presented since the link last started.
-        double callbackToScreenSeconds = std::numeric_limits<double>::quiet_NaN();
-        // Callbacks that had a picture to draw and no drawable to draw it into.
-        std::uint64_t refusedDrawables = 0;
-        // Callbacks that drew nothing on purpose, to bring the pictures back to the shorter delay
-        // after a late one, and how long the later state has to last before the next
-        // (DelayReturn).
-        std::uint64_t returns = 0;
-        double returnWaitSeconds = 0.0;
-        // Refreshes each frame is shown for by design (the pacing's n, AD-12).
-        int ticksPerFrame = 1;
-        // The size of the drawable last drawn into, in device pixels.
-        std::size_t drawnWidth = 0;
-        std::size_t drawnHeight = 0;
-        // The frame barcode's values on the picture last drawn, while the switch is on.
-        std::optional<BarcodeValues> barcode;
-        // Whether the layer means its display link to run (shown, on screen, not lost): a wait
-        // with no callbacks while it does is the display's stall, not the layer's pause.
-        bool linkRunning = false;
-    };
+    // For tests: `shown` and the delay to the screen are from Metal's presented times, a refused
+    // drawable is a callback with a picture to draw and no drawable to draw it into, and the link
+    // is the view's display link.
+    using Stats = TraceLayerCore::Stats;
     [[nodiscard]] virtual Stats statsForTesting() const = 0;
     // Command buffers from now on complete as failed with this MTLCommandBufferError code (none:
     // as Metal reports them).
