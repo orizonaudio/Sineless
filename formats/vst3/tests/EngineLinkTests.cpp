@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <gtest/gtest.h>
+#include <string>
 #include <string_view>
 
 namespace orizon::vst3 {
@@ -144,6 +145,24 @@ TEST(TrackInfo, KeepsOnlyWhatTheHostReports)
     EXPECT_EQ(track.name, "Bass");
     EXPECT_FALSE(track.colour.has_value());
     EXPECT_FALSE(track.index.has_value());
+}
+
+// Tracks named alike but for their ends ("... take 1", "... take 2") stay told apart in the lanes:
+// a long name reaches the engine whole. One longer than the 255 units the controller reads from
+// the host is cut there, and never read past.
+TEST(TrackInfo, KeepsALongTrackNameWhole)
+{
+    const std::u16string name =
+        u"Drum overheads, left side, second pass with the ribbon microphones, take 2";
+    IPtr<IAttributeList> list = HostAttributeList::make();
+    list->setString(ChannelContext::kChannelNameKey, name.c_str());
+    EXPECT_EQ(mergeTrackInfo({}, *list).name,
+              "Drum overheads, left side, second pass with the ribbon microphones, take 2");
+
+    const std::u16string endless(300, u'x');
+    IPtr<IAttributeList> longer = HostAttributeList::make();
+    longer->setString(ChannelContext::kChannelNameKey, endless.c_str());
+    EXPECT_EQ(mergeTrackInfo({}, *longer).name, std::string(255, 'x'));
 }
 
 // Live reports a new track in three calls: an empty name, the name, then the colour with an
