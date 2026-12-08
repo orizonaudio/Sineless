@@ -48,18 +48,19 @@ public:
                     right[i] = track.right ? track.right(sample + i, rate) : left[i];
                 }
                 const std::array<const float*, 2> channels{left.data(), right.data()};
-                engine->captureRing().write(channels.data(), track.channels,
-                                            static_cast<int>(block));
-                // The project's time in seconds too, as hostTimeline in
+                // Recorded as a format's glue records a block, with no arrival stamped: nothing
+                // here runs in real time. The project's time in seconds too, as hostTimeline in
                 // formats/vst3/src/Processor.cpp reports it.
-                engine->timeline().advance({.playing = true,
-                                            .positionValid = true,
-                                            .quarterNotes = quarterNotes,
-                                            .tempoValid = tempoKnown,
-                                            .tempo = kTempo,
-                                            .secondsValid = true,
-                                            .seconds = seconds},
-                                           static_cast<int>(block), rate);
+                engine->recordBlock(channels.data(), track.channels, 0, static_cast<int>(block),
+                                    BlockStamping::none(), rate, [&] {
+                                        return HostTimeline{.playing = true,
+                                                            .positionValid = true,
+                                                            .quarterNotes = quarterNotes,
+                                                            .tempoValid = tempoKnown,
+                                                            .tempo = kTempo,
+                                                            .secondsValid = true,
+                                                            .seconds = seconds};
+                                    });
             }
             sample += block;
             quarterNotes += static_cast<double>(block) * kTempo / (60.0 * rate);

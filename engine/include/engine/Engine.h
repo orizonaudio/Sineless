@@ -120,12 +120,6 @@ public:
 
     // When the newest block arrived, which paces free-running windows.
     [[nodiscard]] BlockStamp& blockStamp() { return stamp; }
-    // Audio thread, after capturing a block that had samples: stamps it with the time now.
-    // `paced` says the host processes in real time (not offline or ahead of time).
-    void stampBlock(bool paced) noexcept ORIZON_NONBLOCKING
-    {
-        stamp.publish({.index = ring.writeIndex(), .nanos = monotonicNanos(), .paced = paced});
-    }
     [[nodiscard]] const BlockStamp& blockStamp() const { return stamp; }
 
     [[nodiscard]] SettingsStore& settings() { return settingsStore; }

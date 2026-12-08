@@ -282,20 +282,22 @@ private:
                 signals.fill(track, sample, jitter, left, right);
                 std::array<const float*, 2> buffers{left.data(), right.data()};
                 engine::Engine& engine = *engines[track];
-                engine.captureRing().write(buffers.data(), channels, block);
-                engine.stampBlock(true); // As a host processing in real time.
                 const double seconds = static_cast<double>(sample) / rate;
-                engine.timeline().advance({.playing = true,
-                                           .positionValid = true,
-                                           .quarterNotes = seconds * tempo / 60.0,
-                                           .tempoValid = true,
-                                           .tempo = tempo,
-                                           .timeSignatureValid = true,
-                                           .numerator = 4,
-                                           .denominator = 4,
-                                           .secondsValid = true,
-                                           .seconds = seconds},
-                                          block, rate);
+                // Stamped now, as a host processing in real time.
+                engine.recordBlock(buffers.data(), channels, 0, block,
+                                   engine::BlockStamping::now(true), rate, [&] {
+                                       return engine::HostTimeline{.playing = true,
+                                                                   .positionValid = true,
+                                                                   .quarterNotes =
+                                                                       seconds * tempo / 60.0,
+                                                                   .tempoValid = true,
+                                                                   .tempo = tempo,
+                                                                   .timeSignatureValid = true,
+                                                                   .numerator = 4,
+                                                                   .denominator = 4,
+                                                                   .secondsValid = true,
+                                                                   .seconds = seconds};
+                                   });
             }
             sample += static_cast<std::uint64_t>(block);
             next += std::chrono::microseconds(10000);
