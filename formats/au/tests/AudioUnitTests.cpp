@@ -866,6 +866,21 @@ TEST(AudioUnit, NamesTheLaneAfterTheTrack)
     EXPECT_EQ(instance.engine()->trackInfo().name, "");
 }
 
+// Tracks named alike but for their ends ("... take 1", "... take 2") stay told apart in the lanes:
+// a long name, with characters outside ASCII, reaches the engine whole.
+TEST(AudioUnit, KeepsALongTrackNameWhole)
+{
+    Host host;
+    Instance instance(host);
+    ASSERT_EQ(instance.open(48000.0, 2, 2), noErr);
+    const std::string name =
+        "Drum overheads, left side, second pass with the ribbon microphones ✓, take 2";
+    CFStringRef context = CFStringCreateWithCString(nullptr, name.c_str(), kCFStringEncodingUTF8);
+    instance.setContextName(context);
+    CFRelease(context);
+    EXPECT_EQ(instance.engine()->trackInfo().name, name);
+}
+
 // Live names the context "<device name>/<track name>"; only the track name labels the lane, even
 // for a renamed device or a track name that holds a slash. Other hosts send the track name alone.
 TEST(AudioUnit, TakesTheTrackNameFromLivesContextName)
