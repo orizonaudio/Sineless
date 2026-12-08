@@ -555,20 +555,60 @@ TEST_F(TraceLayerWinTest, DrawsThePictureAtTheNextRefreshWhenNoSlotWasFree)
 
 // A graphics device removed while the editor is open (a driver update, a reset) is made again:
 // the traces go on and nothing is reported. Whichever finds it gone first: presenting a picture,
-// or the renderer, whose buffers a removed device refuses as one short of memory does.
+// or the renderer, whose buffers and coverage targets a removed device refuses as one short of
+// memory does; the device itself says it was removed.
 TEST_F(TraceLayerWinTest, MakesItsGraphicsDeviceAgainAfterItIsRemoved)
 {
     open();
     source.always = true;
     show();
     ASSERT_TRUE(draws()) << state();
-    for (const bool inTheRenderer : {false, true}) {
-        SCOPED_TRACE(inTheRenderer ? "found by the renderer" : "found when presenting");
-        layer->removeDeviceForTesting(inTheRenderer);
+    {
+        SCOPED_TRACE("found when presenting");
+        layer->removeDeviceForTesting();
         EXPECT_TRUE(draws(30)) << state();
         EXPECT_FALSE(layer->lost());
         EXPECT_EQ(source.losses.load(), 0);
     }
+    {
+        SCOPED_TRACE("found by the renderer");
+        // The device made again after this present makes its buffers afresh, and is refused.
+        const int failures = layer->rendererFailuresForTesting();
+        layer->reportDeviceRemovedForTesting(true);
+        layer->refuseGraphicsMemoryForTesting(true);
+        layer->removeDeviceForTesting();
+        ASSERT_TRUE(
+            pumpUntil([&] { return layer->rendererFailuresForTesting() >= failures + 2; }, 2s))
+            << state();
+        layer->refuseGraphicsMemoryForTesting(false);
+        layer->reportDeviceRemovedForTesting(false);
+        EXPECT_TRUE(draws(30)) << state();
+        EXPECT_FALSE(layer->lost());
+        EXPECT_EQ(source.losses.load(), 0);
+    }
+}
+
+// Graphics memory refused to a device that works stops native drawing at once, and the editor is
+// told so, to say what to do: drawn again and again, the picture would be refused every time, for
+// as long as the failures last before the layer gives up.
+TEST_F(TraceLayerWinTest, StopsForGoodWhenGraphicsMemoryIsRefused)
+{
+    open();
+    source.always = true;
+    show();
+    ASSERT_TRUE(draws()) << state();
+    const int failures = layer->rendererFailuresForTesting();
+    layer->refuseGraphicsMemoryForTesting(true);
+    layer->removeDeviceForTesting(); // Its buffers are made afresh, and refused.
+    EXPECT_TRUE(pumpUntil([&] { return source.losses.load() > 0; },
+                          std::chrono::milliseconds(std::lround(
+                              TraceLayerWin::kFailureSecondsBeforeLost * 1000.0 / 5.0))))
+        << state();
+    EXPECT_TRUE(layer->lost());
+    EXPECT_EQ(layer->rendererFailuresForTesting(), failures + 1) << "not drawn again once lost";
+    layer->refuseGraphicsMemoryForTesting(false);
+    pumpFor(300ms);
+    EXPECT_EQ(source.losses.load(), 1);
 }
 
 // Dragged to another monitor, the editor is drawn for that one: the display clock takes its rate
