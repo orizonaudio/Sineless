@@ -800,7 +800,7 @@ describe("the tests' run with no mutant", () => {
       }),
     );
     // Fails with no mutant: run, it would refuse the share. Share 2 of 2 holds no mutant.
-    const binary = join(dir, "plugin_tests");
+    const binary = join(dir, "vst3_tests");
     writeFileSync(binary, "#!/bin/sh\nexit 1\n");
     chmodSync(binary, 0o755);
     const results = join(dir, "results.jsonl");
@@ -878,7 +878,7 @@ describe("the tests' run with no mutant", () => {
 
   test("counts a shard that holds no test, as a module with fewer tests than workers leaves", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mutation-run-"));
-    const binary = gtestBinary(dir, "plugin_tests", passing);
+    const binary = gtestBinary(dir, "vst3_tests", passing);
     const result = await baseline({
       endsAt: inSeconds(60),
       tests: [{ command: binary, args: [] }],

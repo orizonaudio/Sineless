@@ -189,7 +189,7 @@ const share = (engine: number, plugin?: number): BaselineReport => ({
       ? []
       : [
           {
-            name: "plugin_tests",
+            name: "vst3_tests",
             tests: 40,
             seconds: plugin,
             limitSeconds: 1.5 * plugin + 5,
@@ -202,10 +202,10 @@ describe("the C++ runs' times with no mutant", () => {
   test("gives each module the largest time any share measured, and where its mutants are stopped", () => {
     const note = baselineNote(
       [share(700, 12), share(812)],
-      ["engine_tests", "plugin_tests"],
+      ["engine_tests", "vst3_tests"],
     );
     expect(note).toContain("| engine_tests | 812 s | 1223 s |");
-    expect(note).toContain("| plugin_tests | 12 s | 23 s |");
+    expect(note).toContain("| vst3_tests | 12 s | 23 s |");
     // The rule the limits follow, from the reports' own factor and constant.
     expect(note.split("\n")[0]).toMatch(/1\.5 × .* \+ 5 s/u);
   });

@@ -66,11 +66,11 @@ while (($#)); do
 done
 
 # The modules mutated, each with its sources and its tests, which its mutants run against.
-modules=(engine plugin editor)
+modules=(engine vst3 editor)
 sourcesOf() {
     case "$1" in
     engine) echo engine/src engine/include ;;
-    plugin) echo formats/vst3/src ;;
+    vst3) echo formats/vst3/src ;;
     editor) echo editor/src editor/include ;;
     esac
 }
@@ -139,7 +139,7 @@ fi
 # reported as not run.
 runShare() {
     local deadline="${MUTATION_DEADLINE:-1000000000}" start=$SECONDS module left
-    for module in plugin editor engine; do
+    for module in vst3 editor engine; do
         left=$((deadline - (SECONDS - start)))
         if [[ -f "$out/dry-$module.json" ]] && ((left > 0)); then
             node scripts/mutation-run.ts run "$out/dry-$module.json" "$1" \
