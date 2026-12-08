@@ -82,6 +82,18 @@ describe.skipIf(!pwsh)("the PowerShell stage runner", () => {
     expect(status).not.toBe(0);
   });
 
+  test("lists the checks left to other platforms after the stages, failing none", () => {
+    const { status, output } = run(`
+      Stage -Name 'One' -Body { }
+      Add-Elsewhere -Name 'App tests' -Where 'macOS'
+    `);
+    expect(output).toMatch(
+      /passed .*One\r?\nLeft to other platforms:\r?\n {2}App tests: macOS\r?\n/,
+    );
+    expect(output).toContain("All checks passed.");
+    expect(status).toBe(0);
+  });
+
   test("passes when every stage passes, and with no stages", () => {
     const passing = run(`
       Stage -Name 'One' -Body { }

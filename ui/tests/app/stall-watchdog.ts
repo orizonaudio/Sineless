@@ -3,7 +3,7 @@
 // output until the CI job's time limit. Registered in vitest.config.ts; it watches browser
 // projects only.
 import { execFile } from "node:child_process";
-import { relative } from "node:path";
+import { relative, sep } from "node:path";
 
 import type {
   ReportedHookContext,
@@ -175,8 +175,9 @@ export default class StallWatchdog implements Reporter {
   }
 }
 
+// With forward slashes on every platform, as vitest names its files.
 function file(module: TestModule): string {
-  return relative(process.cwd(), module.moduleId);
+  return relative(process.cwd(), module.moduleId).split(sep).join("/");
 }
 
 function name(hook: ReportedHookContext): string {

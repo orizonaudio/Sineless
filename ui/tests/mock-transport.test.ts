@@ -500,7 +500,8 @@ describe("mock back end", () => {
   // As the engine does: the trigger source when drawn, else the first view drawn, a mono track's L
   // alone, and this track's lane channel in Multi (L on a mono track), Compare off or on; the frame
   // names it. Every source (the lane channel follows it), every set of views, every display mode
-  // with Compare off and on.
+  // with Compare off and on. Thirty sessions a case, all computation: up to 1.7 s alone on a laptop,
+  // past vitest's 5 s there beside the other test files, so the limit is ten times the case alone.
   test.each(
     Object.keys(DisplayMode).flatMap((mode) =>
       Object.keys(Toggle).flatMap((compare) =>
@@ -560,6 +561,7 @@ describe("mock back end", () => {
         }
       }
     },
+    20000,
   );
 
   // A frame with no tempo yet names the channel too, and Multi, Compare off or on, by its lane set.

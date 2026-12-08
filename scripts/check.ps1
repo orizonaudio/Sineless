@@ -19,7 +19,9 @@
 #             since its limit means something on real x64 hardware alone (not under emulation)
 #   SKIP_PERFORMANCE  1 to skip the performance limits (scripts\performance.ps1)
 #   SKIP_FORMAT       1 to skip the C++ format check (CI runs it once, with a pinned clang-format)
-#   SKIP_APP_TESTS    1 to skip the app tests in WebKit and Chromium (CI runs them once, on macOS)
+#   RUN_APP_TESTS     1 to run the app tests in WebKit and Chromium here; they are left to macOS by
+#                     default, where CI runs them: on Windows they take hours and the files that
+#                     click time out in Chromium
 #   SKIP_TYPESCRIPT   1 to skip the TypeScript checks (CI's typescript job runs them)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
@@ -148,11 +150,15 @@ if ($main) {
 
     if ($typescript) {
         Stage -Name 'TypeScript tests' -Rerun 'npm.cmd test' -Body { Run npm.cmd test }
-        if ($env:SKIP_APP_TESTS -ne '1') {
+        # vitest.unit.ts leaves them out on Windows, which cannot start their sh and bash scripts.
+        Add-Elsewhere -Name 'Tests of the POSIX scripts, hooks and CI tools' -Where 'Linux and macOS'
+        if ($env:RUN_APP_TESTS -eq '1') {
             Stage -Name 'App tests' -Rerun 'npm.cmd run test:app' -Body {
                 Run npx.cmd playwright install webkit chromium
                 Run npm.cmd run test:app
             }
+        } else {
+            Add-Elsewhere -Name 'App tests' -Where 'macOS, where CI runs them; RUN_APP_TESTS=1 runs them here'
         }
         Stage -Name 'Page build' -Rerun 'npm.cmd run build' -Body { Run npm.cmd run build }
     }
@@ -185,6 +191,7 @@ if ($checks -contains 'glue' -and $hostIsArm) {
 }
 
 if ($main) {
+    Add-Elsewhere -Name "The shared code's sanitizers and clang-tidy" -Where 'Linux, scripts/check-linux.sh'
     if ($env:SKIP_PERFORMANCE -eq '1') {
         Write-Host "`nPerformance limits skipped (SKIP_PERFORMANCE=1)."
     } else {
