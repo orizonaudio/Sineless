@@ -9,7 +9,7 @@
 #include <gtest/gtest.h>
 #include <string_view>
 
-namespace orizon::plugin {
+namespace orizon::vst3 {
 namespace {
 
 using namespace Steinberg;
@@ -196,4 +196,4 @@ TEST(PluginIds, NameSinelessOnlyInABrandedBuild)
 }
 
 } // namespace
-} // namespace orizon::plugin
+} // namespace orizon::vst3

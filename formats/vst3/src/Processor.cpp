@@ -14,7 +14,7 @@
 #include <limits>
 #include <string>
 
-namespace orizon::plugin {
+namespace orizon::vst3 {
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -256,4 +256,4 @@ tresult PLUGIN_API Processor::process(ProcessData& data) noexcept ORIZON_NONBLOC
     return kResultOk;
 }
 
-} // namespace orizon::plugin
+} // namespace orizon::vst3

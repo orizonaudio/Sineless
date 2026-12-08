@@ -17,7 +17,7 @@
 #include <tuple>
 #include <vector>
 
-namespace orizon::plugin {
+namespace orizon::vst3 {
 namespace {
 
 using namespace Steinberg;
@@ -615,4 +615,4 @@ TEST(Controller, DeclaresNoParameters)
 }
 
 } // namespace
-} // namespace orizon::plugin
+} // namespace orizon::vst3

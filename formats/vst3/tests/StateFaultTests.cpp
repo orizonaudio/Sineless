@@ -17,7 +17,7 @@
 #include <string>
 #include <utility>
 
-namespace orizon::plugin {
+namespace orizon::vst3 {
 namespace {
 
 using namespace Steinberg;
@@ -365,4 +365,4 @@ TEST(ProcessorStateFaults, TheControllerNeverReadsTheComponentState)
 }
 
 } // namespace
-} // namespace orizon::plugin
+} // namespace orizon::vst3

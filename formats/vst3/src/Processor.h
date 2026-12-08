@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <memory>
 
-namespace orizon::plugin {
+namespace orizon::vst3 {
 
 // Audio side of the plugin: passes the main input to the output unchanged and
 // records it into the capture ring on every block.
@@ -48,4 +48,4 @@ private:
     std::atomic<bool> active{false};
 };
 
-} // namespace orizon::plugin
+} // namespace orizon::vst3

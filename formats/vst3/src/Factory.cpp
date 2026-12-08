@@ -6,16 +6,16 @@
 
 using namespace orizon;
 
-BEGIN_FACTORY_DEF(plugin::kVendorName, plugin::kVendorUrl, plugin::kVendorEmail, 2)
+BEGIN_FACTORY_DEF(vst3::kVendorName, vst3::kVendorUrl, vst3::kVendorEmail, 2)
 
 // Class flags are 0, not kDistributable: the controller shares the processor's engine
 // in-process.
-DEF_CLASS(plugin::kProcessorUid, Steinberg::PClassInfo::kManyInstances, kVstAudioEffectClass,
-          plugin::kProductName, 0, plugin::kSubCategories, engine::kVersionString,
-          kVstVersionString, plugin::Processor::createInstance, nullptr)
+DEF_CLASS(vst3::kProcessorUid, Steinberg::PClassInfo::kManyInstances, kVstAudioEffectClass,
+          vst3::kProductName, 0, vst3::kSubCategories, engine::kVersionString, kVstVersionString,
+          vst3::Processor::createInstance, nullptr)
 
-DEF_CLASS(plugin::kControllerUid, Steinberg::PClassInfo::kManyInstances,
-          kVstComponentControllerClass, plugin::kProductName, 0, "", engine::kVersionString,
-          kVstVersionString, plugin::Controller::createInstance, nullptr)
+DEF_CLASS(vst3::kControllerUid, Steinberg::PClassInfo::kManyInstances, kVstComponentControllerClass,
+          vst3::kProductName, 0, "", engine::kVersionString, kVstVersionString,
+          vst3::Controller::createInstance, nullptr)
 
 END_FACTORY
