@@ -44,6 +44,7 @@ add_library(editor_core STATIC
     src/PresentedCounts.cpp
     src/Session.cpp
     src/TraceGeometry.cpp
+    src/TraceLayerCore.cpp
     src/TraceView.cpp
     src/Transport.cpp
     src/WakeGrid.cpp
@@ -83,6 +84,7 @@ if(BUILD_TESTING)
         tests/SessionRecordingTests.cpp
         tests/SessionTests.cpp
         tests/TraceGeometryTests.cpp
+        tests/TraceLayerCoreTests.cpp
         tests/TraceViewTests.cpp
         tests/TransportTests.cpp
         tests/WakeGridTests.cpp
