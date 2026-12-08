@@ -4,6 +4,8 @@
 # tested under PowerShell on Linux (scripts/tests/stages-ps1.test.ts).
 #
 #   Stage -Name <name> [-Needs <names>] [-Rerun <command>] -Body { ... }
+#   Add-Elsewhere -Name <name> -Where <where>
+#                     a check this run leaves to another platform, listed after the stages
 #   Report-Stages     the summary; exits 1 if any stage failed
 #
 # A body fails on a terminating error (Run's throw, or any error under
@@ -11,6 +13,15 @@
 # since it is not an error a catch receives (about_Try_Catch_Finally).
 
 $script:Stages = [System.Collections.Generic.List[object]]::new()
+$script:Elsewhere = [System.Collections.Generic.List[object]]::new()
+
+function Add-Elsewhere {
+    param(
+        [Parameter(Mandatory)] [string] $Name,
+        [Parameter(Mandatory)] [string] $Where
+    )
+    $script:Elsewhere.Add([pscustomobject]@{ Name = $Name; Where = $Where })
+}
 
 function Stage {
     param(
@@ -53,6 +64,10 @@ function Report-Stages {
         $note = if ($stage.Note) { " ($($stage.Note))" } else { '' }
         $shown = if ($stage.Result -eq 'skipped') { '' } else { $minutes }
         Write-Host ('  {0,-8} {1,9}  {2}{3}' -f $label, $shown, $stage.Name, $note)
+    }
+    if ($script:Elsewhere.Count) {
+        Write-Host 'Left to other platforms:'
+        foreach ($check in $script:Elsewhere) { Write-Host "  $($check.Name): $($check.Where)" }
     }
     $reruns = @($script:Stages | Where-Object { $_.Result -eq 'failed' -and $_.Rerun })
     if ($reruns.Count) {

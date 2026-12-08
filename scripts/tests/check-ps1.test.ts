@@ -36,7 +36,12 @@ const run = (env: Record<string, string> = {}) => {
   }
   return layout.run(
     ["-NoProfile", "-File", "scripts/check.ps1"],
-    variables(["PROCESSOR_ARCHITECTURE", "AMD64"], ...Object.entries(env)),
+    variables(
+      ["PROCESSOR_ARCHITECTURE", "AMD64"],
+      // Every stage, the app tests' included; a test sets it empty to see their default.
+      ["RUN_APP_TESTS", "1"],
+      ...Object.entries(env),
+    ),
     "pwsh",
   );
 };
@@ -100,6 +105,23 @@ describe.skipIf(!pwsh)("check.ps1", () => {
       expect(status).toBe(1);
     },
   );
+
+  // On Windows they take hours, and the files that click time out in Chromium.
+  test("leaves the app tests to macOS unless asked, and says what it leaves to other platforms", () => {
+    const { calls, output, status } = run(variables(["RUN_APP_TESTS", ""]));
+    expect([...summary(output).keys()]).toEqual(
+      stages.map(({ stage }) => stage).filter((stage) => stage !== "App tests"),
+    );
+    expect(calls.some((call) => call.includes("test:app"))).toBe(false);
+    const left = output.slice(output.indexOf("Left to other platforms:"));
+    expect(left).toMatch(/^ {2}App tests: macOS/m);
+    expect(left).toMatch(/^ {2}Tests of the POSIX scripts.*: Linux and macOS/m);
+    expect(left).toMatch(
+      /^ {2}The shared code's sanitizers and clang-tidy: Linux/m,
+    );
+    expect(output).toContain("All checks passed.");
+    expect(status).toBe(0);
+  });
 
   test("on an ARM64 machine runs no glue stage", () => {
     const { output, status } = run(
