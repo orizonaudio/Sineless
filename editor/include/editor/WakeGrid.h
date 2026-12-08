@@ -85,7 +85,8 @@ private:
     std::size_t seeded = 0;
     std::optional<double> lastWake;
     // The grid point of the last vertical blank given a refresh; from the seed until the first.
-    std::optional<double> point;
+    // Placed once the seed wakes are in (`seeded` at kSeedWakes).
+    double point = 0.0;
 };
 
 } // namespace orizon::editor

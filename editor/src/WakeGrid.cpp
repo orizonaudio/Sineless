@@ -30,7 +30,6 @@ void WakeGrid::startAgain()
     nextWake = 0;
     seeded = 0;
     lastWake.reset();
-    point.reset();
 }
 
 double WakeGrid::placeAgainst(double against) const
@@ -60,15 +59,15 @@ std::optional<WakeGrid::Refresh> WakeGrid::wake(double seconds)
         }
         return std::nullopt;
     }
-    const double periods = std::floor((seconds - *point) / period + kEarlyShare);
+    const double periods = std::floor((seconds - point) / period + kEarlyShare);
     if (periods < 1.0) {
         return std::nullopt;
     }
-    *point += periods * period;
-    const double off = placeAgainst(*point);
-    *point += off * kGridPull;
+    point += periods * period;
+    const double off = placeAgainst(point);
+    point += off * kGridPull;
     period += off * kPeriodPull;
-    return Refresh{.blank = *point, .next = *point + period};
+    return Refresh{.blank = point, .next = point + period};
 }
 
 } // namespace orizon::editor
