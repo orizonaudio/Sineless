@@ -1,3 +1,4 @@
+#include "BareView.h"
 #include "Branding.h"
 #include "FitStates.h"
 #include "MacPageTesting.h"
@@ -157,11 +158,12 @@ protected:
 
     NSWindow* makeWindow(NSView* content)
     {
-        NSWindow* window = [[NSWindow alloc]
-            initWithContentRect:NSMakeRect(0, 0, Editor::kDefaultWidth, Editor::kDefaultHeight)
-                      styleMask:NSWindowStyleMaskTitled
-                        backing:NSBackingStoreBuffered
-                          defer:NO];
+        NSWindow* window =
+            [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, EditorCore::kDefaultWidth,
+                                                             EditorCore::kDefaultHeight)
+                                        styleMask:NSWindowStyleMaskTitled
+                                          backing:NSBackingStoreBuffered
+                                            defer:NO];
         window.releasedWhenClosed = NO;
         window.contentView = content;
         return window;
@@ -175,6 +177,16 @@ protected:
             received.emplace_back(message);
         }));
     }
+
+    // The editor with no plugin format around it, for what is not the VST3 view's own.
+    std::unique_ptr<BareView>
+    makeBareView(std::vector<std::string>& received,
+                 std::shared_ptr<engine::Engine> engine = std::make_shared<engine::Engine>())
+    {
+        return std::make_unique<BareView>(std::move(engine), [&received](std::string_view message) {
+            received.emplace_back(message);
+        });
+    }
 };
 
 TEST_F(EditorTest, RunsTheWorkerOnlyWhileAttachedWithAnEngine)
@@ -184,14 +196,14 @@ TEST_F(EditorTest, RunsTheWorkerOnlyWhileAttachedWithAnEngine)
         @autoreleasepool {
             NSView* parent = [[NSView alloc] init];
             NSWindow* window = makeWindow(parent);
-            auto editor = owned(new Editor(engine));
-            EXPECT_FALSE(editor->workerRunning()) << "no worker before the editor opens";
-            ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-            EXPECT_TRUE(editor->workerRunning());
-            EXPECT_TRUE(editor->analyzerAllocated());
-            EXPECT_EQ(editor->removed(), kResultOk);
-            EXPECT_FALSE(editor->workerRunning()) << "no worker after the editor closes";
-            EXPECT_FALSE(editor->analyzerAllocated()) << "hold buffer released on close";
+            auto editor = std::make_unique<BareView>(engine);
+            EXPECT_FALSE(editor->core.workerRunning()) << "no worker before the editor opens";
+            editor->open((__bridge void*)parent);
+            EXPECT_TRUE(editor->core.workerRunning());
+            EXPECT_TRUE(editor->core.analyzerAllocated());
+            editor->close();
+            EXPECT_FALSE(editor->core.workerRunning()) << "no worker after the editor closes";
+            EXPECT_FALSE(editor->core.analyzerAllocated()) << "hold buffer released on close";
             [window close];
         }
     }
@@ -222,18 +234,18 @@ TEST_F(EditorTest, RunsNoWorkerWithoutAnEngine)
 {
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
-    auto editor = owned(new Editor(nullptr));
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    EXPECT_FALSE(editor->workerRunning());
+    auto editor = std::make_unique<BareView>(nullptr);
+    editor->open((__bridge void*)parent);
+    EXPECT_FALSE(editor->core.workerRunning());
     // The page is told why it gets no data, so it can show the unavailable state.
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     EXPECT_TRUE(pumpUntil(
         [&] {
             return evaluate(webView, @"String(window.orizonDebug?.error?.code ?? '')") ==
                    "engineUnavailable";
         },
         kPageTimeout));
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -243,11 +255,11 @@ TEST_F(EditorTest, KeepsNoWebsiteDataOnDisk)
 {
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
-    auto editor = owned(new Editor(nullptr));
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = std::make_unique<BareView>(nullptr);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     EXPECT_FALSE(webView.configuration.websiteDataStore.persistent);
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -257,9 +269,9 @@ TEST_F(EditorTest, RunsNoScriptThePageWasNotBuiltWith)
 {
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
-    auto editor = owned(new Editor(nullptr));
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = std::make_unique<BareView>(nullptr);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     ASSERT_TRUE(pumpUntil(
         [&] { return evaluate(webView, @"String(window.orizonDebug !== undefined)") == "true"; },
         kPageTimeout));
@@ -270,7 +282,7 @@ TEST_F(EditorTest, RunsNoScriptThePageWasNotBuiltWith)
                                  "  return String(window.injected === true);"
                                  "})()"),
               "false");
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -280,9 +292,9 @@ TEST_F(EditorTest, LoadsItsOwnStylesAndFonts)
 {
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
-    auto editor = owned(new Editor(nullptr));
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = std::make_unique<BareView>(nullptr);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     ASSERT_TRUE(pumpUntil(
         [&] { return evaluate(webView, @"String(window.orizonDebug !== undefined)") == "true"; },
         kPageTimeout));
@@ -294,20 +306,20 @@ TEST_F(EditorTest, LoadsItsOwnStylesAndFonts)
     EXPECT_TRUE(
         pumpUntil([&] { return evaluate(webView, @"String(window.fonts ?? '')") == "loaded"; },
                   kPageTimeout));
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
-// The VST3 editor leaves the page's cursors to WebKit, as in every VST3 host: over a control with
-// its own cursor, the view gives AppKit no cursor rectangle and shows no cursor of its own when
-// AppKit asks.
+// Unless a format's view asks otherwise, the editor leaves the page's cursors to WebKit, as the
+// VST3 view does in every VST3 host: over a control with its own cursor, the view gives AppKit no
+// cursor rectangle and shows no cursor of its own when AppKit asks.
 TEST_F(EditorTest, LeavesTheCursorsToWebKit)
 {
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
-    auto editor = owned(new Editor(nullptr));
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = std::make_unique<BareView>(nullptr);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     ASSERT_TRUE(pumpUntil(
         [&] { return evaluate(webView, @"String(window.orizonDebug !== undefined)") == "true"; },
         kPageTimeout));
@@ -328,7 +340,7 @@ TEST_F(EditorTest, LeavesTheCursorsToWebKit)
                                            trackingNumber:0
                                                  userData:nullptr]];
     EXPECT_NE([NSCursor currentCursor], [NSCursor resizeUpDownCursor]);
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -340,7 +352,7 @@ TEST_F(EditorTest, ShowsThePagesCursorForWhatIsUnderThePointer)
 {
     NSView* parent = [[NSView alloc] init];
     OrizonTestCursorWindow* window = [[OrizonTestCursorWindow alloc]
-        initWithContentRect:NSMakeRect(0, 0, Editor::kDefaultWidth, Editor::kDefaultHeight)
+        initWithContentRect:NSMakeRect(0, 0, EditorCore::kDefaultWidth, EditorCore::kDefaultHeight)
                   styleMask:NSWindowStyleMaskTitled
                     backing:NSBackingStoreBuffered
                       defer:NO];
@@ -464,9 +476,9 @@ TEST_F(EditorTest, HasAMacCursorForEveryCursorThePageUses)
 {
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
-    auto editor = owned(new Editor(nullptr));
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = std::make_unique<BareView>(nullptr);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     ASSERT_TRUE(pumpUntil(
         [&] { return evaluate(webView, @"String(window.orizonDebug !== undefined)") == "true"; },
         kPageTimeout));
@@ -482,7 +494,7 @@ TEST_F(EditorTest, HasAMacCursorForEveryCursorThePageUses)
         EXPECT_NE(cursorForCssForTests(cursor.c_str()), nullptr) << cursor;
         start = end + 1;
     }
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -540,9 +552,9 @@ TEST_F(EditorTest, StreamsFramesAndReportsHostStateChanges)
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
     std::vector<std::string> received;
-    auto editor = makeEditor(received, engine);
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = makeBareView(received, engine);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
 
     const auto frameCount = [&] {
         return std::stoi("0" + evaluate(webView, @"String(window.orizonDebug?.frameCount ?? 0)"));
@@ -573,7 +585,7 @@ TEST_F(EditorTest, StreamsFramesAndReportsHostStateChanges)
         std::chrono::seconds(5)))
         << "a host setState change should reach the page";
 
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -1144,15 +1156,15 @@ TEST_F(EditorTest, RoundTripsMessagesAcrossOpenCloseCycles)
             NSView* parent = [[NSView alloc] init];
             NSWindow* window = makeWindow(parent);
             std::vector<std::string> received;
-            auto editor = makeEditor(received);
+            auto editor = makeBareView(received);
 
-            ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-            auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+            editor->open((__bridge void*)parent);
+            auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
             ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout))
                 << "cycle " << cycle << ": the page did not receive the session snapshot";
             EXPECT_TRUE(saw(received, "hello"));
-            EXPECT_EQ(editor->removed(), kResultOk);
-            EXPECT_EQ(editor->webView(), nullptr);
+            editor->close();
+            EXPECT_EQ(editor->core.webView(), nullptr);
             EXPECT_EQ(parent.subviews.count, 0u);
             [window close];
         }
@@ -1165,9 +1177,9 @@ TEST_F(EditorTest, ReloadsAfterThePageProcessEnds)
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = makeBareView(received);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
     EXPECT_FALSE(webView.hidden);
     const auto hellos = [&] {
@@ -1176,11 +1188,11 @@ TEST_F(EditorTest, ReloadsAfterThePageProcessEnds)
         });
     };
     ASSERT_EQ(hellos(), 1);
-    ASSERT_TRUE(terminateContentProcessForTests(*editor->webView()));
+    ASSERT_TRUE(terminateContentProcessForTests(*editor->core.webView()));
     EXPECT_TRUE(pumpUntil([&] { return hellos() == 2 && hasSnapshot(webView); }, kPageTimeout))
         << "the page did not come back";
     EXPECT_FALSE(webView.hidden);
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -1190,9 +1202,9 @@ TEST_F(EditorTest, StaysOnTheEmbeddedUi)
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = makeBareView(received);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
     // Pages that load at once, with no network: without the guard they would replace the UI.
     evaluate(webView, @"location.href = 'about:blank'; ''");
@@ -1203,7 +1215,7 @@ TEST_F(EditorTest, StaysOnTheEmbeddedUi)
     pumpUntil([] { return false; }, std::chrono::milliseconds(300));
     EXPECT_STREQ(webView.URL.absoluteString.UTF8String, "orizon://ui/index.html");
     EXPECT_TRUE(hasSnapshot(webView)) << "still the UI";
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -1215,9 +1227,9 @@ TEST_F(EditorTest, ShowsTheVersionTheHostIsGiven)
         NSView* parent = [[NSView alloc] init];
         NSWindow* window = makeWindow(parent);
         std::vector<std::string> received;
-        auto editor = withEngine ? makeEditor(received) : makeEditor(received, nullptr);
-        ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-        auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+        auto editor = withEngine ? makeBareView(received) : makeBareView(received, nullptr);
+        editor->open((__bridge void*)parent);
+        auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
         EXPECT_TRUE(pumpUntil(
             [&] {
                 return evaluate(webView, @"document.getElementById('about-version')?.textContent "
@@ -1225,7 +1237,7 @@ TEST_F(EditorTest, ShowsTheVersionTheHostIsGiven)
             },
             kPageTimeout))
             << (withEngine ? "with" : "without") << " an engine";
-        EXPECT_EQ(editor->removed(), kResultOk);
+        editor->close();
         [window close];
     }
 }
@@ -1237,11 +1249,11 @@ TEST_F(EditorTest, AboutUsOpensTheVendorsPageOnlyInABrandedBuild)
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
+    auto editor = makeBareView(received);
     std::vector<std::string> opened;
-    editor->setLinkOpener([&opened](std::string_view url) { opened.emplace_back(url); });
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    editor->core.setLinkOpener([&opened](std::string_view url) { opened.emplace_back(url); });
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
     const bool branded = SINELESS_BRANDED == 1;
     const std::string shown =
@@ -1269,7 +1281,7 @@ TEST_F(EditorTest, AboutUsOpensTheVendorsPageOnlyInABrandedBuild)
         EXPECT_TRUE(opened.empty()) << opened.front();
     }
     EXPECT_STREQ(webView.URL.absoluteString.UTF8String, "orizon://ui/index.html");
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -1280,17 +1292,17 @@ TEST_F(EditorTest, ExplainsWhenThePageKeepsFailing)
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = makeBareView(received);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     for (int reload = 0; reload < 3; ++reload) {
         ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout))
             << "reload " << reload;
-        ASSERT_TRUE(terminateContentProcessForTests(*editor->webView()));
+        ASSERT_TRUE(terminateContentProcessForTests(*editor->core.webView()));
         pumpUntil([&] { return !hasSnapshot(webView); }, std::chrono::seconds(2));
     }
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
-    ASSERT_TRUE(terminateContentProcessForTests(*editor->webView()));
+    ASSERT_TRUE(terminateContentProcessForTests(*editor->core.webView()));
     const auto noticeShown = [&] {
         for (NSView* view in webView.superview.subviews) {
             if ([view isKindOfClass:[NSTextField class]] && !view.hidden &&
@@ -1302,7 +1314,7 @@ TEST_F(EditorTest, ExplainsWhenThePageKeepsFailing)
     };
     EXPECT_TRUE(pumpUntil(noticeShown, std::chrono::seconds(5)));
     EXPECT_TRUE(webView.hidden);
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -1313,9 +1325,9 @@ TEST_F(EditorTest, ShowsThePageBackgroundBehindThePage)
     NSView* parent = [[NSView alloc] init];
     NSWindow* window = makeWindow(parent);
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = makeBareView(received);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
     const CGColorRef native = webView.superview.layer.backgroundColor;
     ASSERT_NE(native, nullptr);
@@ -1326,7 +1338,7 @@ TEST_F(EditorTest, ShowsThePageBackgroundBehindThePage)
                                  ", " + std::to_string(std::lround(colour.blueComponent * 255)) +
                                  ")";
     EXPECT_EQ(evaluate(webView, @"getComputedStyle(document.body).backgroundColor"), expected);
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 
@@ -1335,9 +1347,9 @@ TEST_F(EditorTest, ForwardsKeysToHostUnlessEditableElementHasFocus)
     OrizonTestKeyRecorder* host = [[OrizonTestKeyRecorder alloc] init];
     NSWindow* window = makeWindow(host);
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(editor->attached((__bridge void*)host, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto editor = makeBareView(received);
+    editor->open((__bridge void*)host);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
     evaluate(webView, @"(() => { const input = document.createElement('input');"
                       @" input.id = 'test-input'; document.body.append(input); return ''; })()");
@@ -1374,7 +1386,7 @@ TEST_F(EditorTest, ForwardsKeysToHostUnlessEditableElementHasFocus)
     [webView keyDown:key];
     EXPECT_EQ([host keyDownCount], 2) << "key should reach the host again after blur";
 
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     [window close];
 }
 

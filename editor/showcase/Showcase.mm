@@ -13,12 +13,11 @@
 // frames are made. The window shows on screen while it runs (WebKit only draws visible pages);
 // on a Retina display the editor is filmed at twice its size.
 
-#include "editor/Editor.h"
+#include "BareView.h"
 #include "editor/EditorCore.h"
 #include "engine/Engine.h"
 #include "engine/InstanceRegistry.h"
 #include "engine/SettingJson.h"
-#include "pluginterfaces/gui/iplugview.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <Cocoa/Cocoa.h>
@@ -37,7 +36,6 @@
 #include <vector>
 
 using namespace orizon;
-using namespace Steinberg;
 
 namespace {
 
@@ -872,13 +870,12 @@ int run(const Options& options)
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
 
-        IPtr<editor::Editor> editor = owned(new editor::Editor(engines.front()));
-        ViewRect rect(0, 0, static_cast<int32>(kEditorWidth), static_cast<int32>(kEditorHeight));
-        editor->onSize(&rect);
+        auto editor = std::make_unique<editor::BareView>(engines.front());
+        editor->resize(static_cast<int>(kEditorWidth), static_cast<int>(kEditorHeight));
         @autoreleasepool {
-            editor->attached((__bridge void*)content, kPlatformTypeNSView);
+            editor->open((__bridge void*)content);
         }
-        auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+        auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
         waitUntil(
             [&] { return evaluate(webView, "String(typeof window.orizonDebug)") == "object"; },
             10.0);
@@ -1320,7 +1317,7 @@ int run(const Options& options)
         CGImageRelease(background);
         CGColorSpaceRelease(space);
         @autoreleasepool {
-            editor->removed();
+            editor->close();
         }
         for (const auto& engine : engines) {
             engine::InstanceRegistry::shared().remove(*engine);

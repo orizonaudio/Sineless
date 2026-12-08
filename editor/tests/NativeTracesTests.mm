@@ -1,9 +1,8 @@
+#include "BareView.h"
 #include "MacPageTesting.h"
-#include "editor/Editor.h"
 #include "editor/EditorCore.h"
 #include "mac/TraceLayerMac.h"
 #include "mac/WebViewMacTesting.h"
-#include "pluginterfaces/gui/iplugview.h"
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
@@ -25,7 +24,6 @@
 namespace orizon::editor {
 namespace {
 
-using namespace Steinberg;
 using namespace std::chrono_literals;
 using testing::evaluate;
 using testing::hasSnapshot;
@@ -112,18 +110,19 @@ protected:
     void open()
     {
         parent = [[NSView alloc] init];
-        window = [[NSWindow alloc]
-            initWithContentRect:NSMakeRect(100, 100, Editor::kDefaultWidth, Editor::kDefaultHeight)
-                      styleMask:NSWindowStyleMaskTitled
-                        backing:NSBackingStoreBuffered
-                          defer:NO];
+        window =
+            [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, EditorCore::kDefaultWidth,
+                                                             EditorCore::kDefaultHeight)
+                                        styleMask:NSWindowStyleMaskTitled
+                                          backing:NSBackingStoreBuffered
+                                            defer:NO];
         window.releasedWhenClosed = NO;
         window.contentView = parent;
         [window orderFrontRegardless];
-        editor = owned(new Editor(
-            engine, [this](std::string_view message) { received.emplace_back(message); }));
-        ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-        webView = (__bridge WKWebView*)editor->webView()->nativeView();
+        editor = std::make_unique<BareView>(
+            engine, [this](std::string_view message) { received.emplace_back(message); });
+        editor->open((__bridge void*)parent);
+        webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
         // The page visible whatever the display reports, as WebKit's own tests make it: an idle
         // display reports every window occluded, and WebKit then runs no animation frames.
         const SEL occlusion = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
@@ -131,13 +130,13 @@ protected:
             reinterpret_cast<void (*)(id, SEL, BOOL)>(objc_msgSend)(webView, occlusion, NO);
         }
         ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
-        layer = traceLayerForTests(*editor->webView());
+        layer = traceLayerForTests(*editor->core.webView());
     }
 
     void close()
     {
         if (editor) {
-            EXPECT_EQ(editor->removed(), kResultOk);
+            editor->close();
             editor = nullptr;
         }
         [window orderOut:nil];
@@ -296,7 +295,7 @@ protected:
     std::shared_ptr<engine::Engine> engine;
     NSView* parent = nil;
     NSWindow* window = nil;
-    IPtr<Editor> editor;
+    std::unique_ptr<BareView> editor;
     WKWebView* webView = nil;
     TraceLayer* layer = nullptr;
     std::vector<std::string> received;
@@ -361,12 +360,11 @@ TEST_F(NativeTracesTest, StaysOnThePagesScreenThroughEverySize)
     open();
     ASSERT_DISPLAY_WAIT(presents());
     for (const auto& [width, height] :
-         std::vector<std::array<int, 2>>{{Editor::kMinimumWidth, Editor::kMinimumHeight},
+         std::vector<std::array<int, 2>>{{EditorCore::kMinimumWidth, EditorCore::kMinimumHeight},
                                          {1500, 900},
                                          {900, 500},
-                                         {Editor::kDefaultWidth, Editor::kDefaultHeight}}) {
-        ViewRect rect(0, 0, width, height);
-        ASSERT_EQ(editor->onSize(&rect), kResultTrue);
+                                         {EditorCore::kDefaultWidth, EditorCore::kDefaultHeight}}) {
+        editor->resize(width, height);
         ASSERT_DISPLAY_WAIT(coversThePagesScreenWithin(3s));
         const auto* metal = static_cast<CAMetalLayer*>(layer->view().layer);
         ASSERT_DISPLAY_WAIT(waitOnDisplay(
@@ -379,8 +377,7 @@ TEST_F(NativeTracesTest, StaysOnThePagesScreenThroughEverySize)
             [&] { return "drawn at " + std::to_string(width) + " × " + std::to_string(height); }));
         EXPECT_FALSE(layer->view().hidden);
     }
-    ViewRect low(0, 0, Editor::kDefaultWidth, protocol::kToolbarHeight);
-    editor->onSize(&low);
+    editor->resize(EditorCore::kDefaultWidth, protocol::kToolbarHeight);
     EXPECT_TRUE(layer->view().hidden);
 }
 
@@ -422,7 +419,7 @@ TEST_F(NativeTracesTest, HidesTheTracesWhileThePageReloads)
 {
     open();
     ASSERT_DISPLAY_WAIT(presents());
-    ASSERT_TRUE(terminateContentProcessForTests(*editor->webView()));
+    ASSERT_TRUE(terminateContentProcessForTests(*editor->core.webView()));
     EXPECT_TRUE(pumpUntil([&] { return layer->view().hidden; }, 5s));
     EXPECT_TRUE(
         pumpUntil([&] { return hasSnapshot(webView) && !layer->view().hidden; }, kPageTimeout));
@@ -438,12 +435,12 @@ TEST_F(NativeTracesTest, HidesTheTracesBehindTheNoticeThatThePageKeepsFailing)
         ASSERT_TRUE(
             pumpUntil([&] { return hasSnapshot(webView) && !layer->view().hidden; }, kPageTimeout))
             << "reload " << reload;
-        ASSERT_TRUE(terminateContentProcessForTests(*editor->webView()));
+        ASSERT_TRUE(terminateContentProcessForTests(*editor->core.webView()));
         pumpUntil([&] { return !hasSnapshot(webView); }, 2s);
     }
     ASSERT_TRUE(
         pumpUntil([&] { return hasSnapshot(webView) && !layer->view().hidden; }, kPageTimeout));
-    ASSERT_TRUE(terminateContentProcessForTests(*editor->webView()));
+    ASSERT_TRUE(terminateContentProcessForTests(*editor->core.webView()));
     ASSERT_TRUE(pumpUntil([&] { return webView.hidden; }, 5s)) << "the notice is shown";
     pumpUntil([] { return false; }, 1s);
     EXPECT_TRUE(layer->view().hidden);
@@ -455,7 +452,7 @@ TEST_F(NativeTracesTest, PlacesTheFramesByTheDisplayClock)
 {
     open();
     ASSERT_DISPLAY_WAIT(presents());
-    const engine::FramePacing* clock = editor->displayClock();
+    const engine::FramePacing* clock = editor->core.displayClock();
     ASSERT_NE(clock, nullptr);
     const auto before = clock->clockReads();
     const int frames = frameCount();
