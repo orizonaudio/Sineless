@@ -1,4 +1,5 @@
 #include "EmbeddedAssets.h"
+#include "PageRules.h"
 #include "editor/OpenLink.h"
 #include "editor/PointerHold.h"
 #include "editor/WebView.h"
@@ -14,7 +15,6 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
-#include <deque>
 #include <dlfcn.h>
 #include <functional>
 #include <memory>
@@ -33,17 +33,32 @@ namespace orizon::editor {
 namespace {
 
 NSString* const kSchemeName = @"orizon";
-NSString* const kStartUrl = @"orizon://ui/index.html";
 NSString* const kMessageHandlerName = @"orizon";
 NSString* const kFocusHandlerName = @"orizonFocus";
 NSString* const kCursorHandlerName = @"orizonCursor";
 NSString* const kPointerHoldHandlerName = @"orizonPointerHold";
-// The page fetches each display frame from here; the request is held until a frame is ready.
-NSString* const kFramePath = @"/frame";
 // The page's own origin: the only one it may navigate to or send messages from.
 NSString* const kUiHost = @"ui";
-// A page process that keeps dying is not reloaded again within the minute.
-constexpr std::size_t kMaxReloadsPerMinute = 3;
+
+NSString* stringOf(std::string_view text)
+{
+    return [[NSString alloc] initWithBytes:text.data()
+                                    length:text.size()
+                                  encoding:NSUTF8StringEncoding];
+}
+
+NSColor* colourOf(PageColour colour)
+{
+    return [NSColor colorWithSRGBRed:colour.red / 255.0
+                               green:colour.green / 255.0
+                                blue:colour.blue / 255.0
+                               alpha:1.0];
+}
+
+NSURLRequest* startRequest()
+{
+    return [NSURLRequest requestWithURL:[NSURL URLWithString:stringOf(kStartUrl)]];
+}
 
 bool isUiUrl(NSURL* url)
 {
@@ -52,18 +67,17 @@ bool isUiUrl(NSURL* url)
 
 // Reports to native code whether an editable element has focus, so that keystrokes go to the
 // host unless the user is typing into the page.
-constexpr const char* kFocusTrackingScript = R"JS(
-(() => {
-  const nonText = new Set(["button", "checkbox", "color", "file", "hidden", "image", "radio",
-                           "range", "reset", "submit"]);
-  const isEditable = (el) => !!el && (el.isContentEditable || el.tagName === "TEXTAREA" ||
-      el.tagName === "SELECT" || (el.tagName === "INPUT" && !nonText.has(el.type)));
+const std::string& focusTrackingScript()
+{
+    static const std::string kScript = "(() => {" + std::string(kIsEditableScript) + R"JS(
   const report = () => window.webkit.messageHandlers.orizonFocus.postMessage(
       isEditable(document.activeElement) ? "1" : "0");
   document.addEventListener("focusin", report, true);
   document.addEventListener("focusout", () => setTimeout(report, 0), true);
 })();
 )JS";
+    return kScript;
+}
 
 // Reports the page's mouse cursor (its CSS cursor under the pointer, or of the element a drag
 // holds) to native code whenever it changes. An Audio Unit's view hosted out of process (in Logic,
@@ -380,7 +394,7 @@ private:
     id schemeHandler = nil;
     id navigationDelegate = nil;
     bool loaded = false;
-    std::deque<std::chrono::steady_clock::time_point> reloads; // In the last minute.
+    ReloadBudget reloads;
     bool isEditableFocused = false;
     // As the page last reported it; nil when it has no macOS match, left to WebKit.
     NSCursor* pageCursor = [NSCursor arrowCursor];
@@ -430,15 +444,14 @@ Class messageHandlerClass()
 void startUrlSchemeTask(id self, SEL /*cmd*/, WKWebView* /*webView*/, id<WKURLSchemeTask> task)
 {
     NSURL* url = task.request.URL;
-    if ([url.path isEqualToString:kFramePath]) {
+    const PageRequest request = routePageRequest(url.absoluteString.UTF8String);
+    if (request.kind == PageRequestKind::kFrame) {
         if (WebViewMac* owner = ownerOf(self)) {
             owner->requestFrame(task);
         }
         return;
     }
-    std::string path = url.path.length > 1 ? std::string(url.path.UTF8String).substr(1)
-                                           : std::string("index.html");
-    const EmbeddedAsset* asset = findEmbeddedAsset(path);
+    const EmbeddedAsset* asset = request.asset;
     if (asset == nullptr) {
         [task didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:url
                                                              statusCode:404
@@ -703,7 +716,7 @@ WebViewMac::WebViewMac(NSView* parent, int width, int height, MessageHandler onM
     WKUserContentController* contentController = configuration.userContentController;
     [contentController addScriptMessageHandler:messageHandler name:kMessageHandlerName];
     [contentController addScriptMessageHandler:messageHandler name:kFocusHandlerName];
-    std::vector<const char*> scripts = {kFocusTrackingScript};
+    std::vector<const char*> scripts = {focusTrackingScript().c_str()};
     if (holdsPointerInBundleOfType(bundleType())) {
         PointerControl* const forTests = pointerControlForTests();
         PointerControl* pointer = forTests != nullptr ? forTests : &realPointer;
@@ -738,17 +751,10 @@ WebViewMac::WebViewMac(NSView* parent, int width, int height, MessageHandler onM
     const NSRect bounds = NSMakeRect(0, 0, width, height);
     container = [[containerClass() alloc] initWithFrame:bounds];
     container.wantsLayer = YES;
-    container.layer.backgroundColor = [NSColor colorWithSRGBRed:0x1c / 255.0
-                                                          green:0x1c / 255.0
-                                                           blue:0x20 / 255.0
-                                                          alpha:1.0]
-                                          .CGColor;
+    container.layer.backgroundColor = colourOf(kPanelColour).CGColor;
     notice = [NSTextField wrappingLabelWithString:@""];
     notice.alignment = NSTextAlignmentCenter;
-    notice.textColor = [NSColor colorWithSRGBRed:0xf5 / 255.0 // --sl-ink
-                                           green:0xf5 / 255.0
-                                            blue:0xf7 / 255.0
-                                           alpha:1.0];
+    notice.textColor = colourOf(kNoticeInk);
     notice.frame = NSInsetRect(bounds, 24, 24);
     notice.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     notice.hidden = YES;
@@ -766,7 +772,7 @@ WebViewMac::WebViewMac(NSView* parent, int width, int height, MessageHandler onM
 #endif
     [container addSubview:webView];
     [parent addSubview:container];
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:kStartUrl]]];
+    [webView loadRequest:startRequest()];
 }
 
 WebViewMac::~WebViewMac()
@@ -842,35 +848,28 @@ void WebViewMac::pageFailed(NSError* error)
     if (loaded || refused || cancelled) {
         return;
     }
-    showMessage(@"The editor could not load its page.\nClose and reopen it; if that does "
-                @"not help, restart the host.");
+    showMessage(stringOf(kCouldNotLoadNotice));
 }
 
 // macOS ends a page's process under memory pressure, and it can crash: the page is loaded again,
 // says hello and gets the session's state anew, unless it keeps dying.
 void WebViewMac::processTerminated()
 {
-    const auto now = std::chrono::steady_clock::now();
-    while (!reloads.empty() && now - reloads.front() > std::chrono::minutes(1)) {
-        reloads.pop_front();
-    }
     loaded = false;
     endPointerHold(); // The page that held it is gone.
     frameTask = nil;  // The page that asked is gone.
     heldFrame = nil;
     isEditableFocused = false;
-    if (reloads.size() >= kMaxReloadsPerMinute) {
-        showMessage(@"The editor keeps failing.\nClose and reopen it; if that does not "
-                    @"help, restart the host.");
+    if (!reloads.spend(std::chrono::steady_clock::now())) {
+        showMessage(stringOf(kKeepsFailingNotice));
         return;
     }
-    reloads.push_back(now);
     webView.hidden = YES; // Until the page is back.
     if (traceLayer) {
         traceLayer->setPageShown(false);
     }
     // Loaded afresh, not reloaded: a page that never finished loading has nothing to reload.
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:kStartUrl]]];
+    [webView loadRequest:startRequest()];
 }
 
 bool WebViewMac::terminateForTests()

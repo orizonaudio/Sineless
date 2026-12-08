@@ -4,6 +4,8 @@
 #include <string>
 #include <string_view>
 
+struct ICoreWebView2;
+
 namespace orizon::editor {
 
 class PointerControl;
@@ -47,5 +49,12 @@ double pointerScaleForTests(WebView& view);
 
 // For tests: the layer the view draws the traces natively with; null where it does not.
 TraceLayerWin* traceLayerForTests(WebView& view);
+
+// For tests: whether the view holds a frame for the page's next request (one sent while none was
+// open).
+bool heldFrameForTests(WebView& view);
+
+// For tests: the view's WebView2 (null before it has started), for a test's own event handlers.
+ICoreWebView2* coreForTests(WebView& view);
 
 } // namespace orizon::editor

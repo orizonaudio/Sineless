@@ -1,4 +1,5 @@
 #include "EmbeddedAssets.h"
+#include "PageRules.h"
 #include "editor/OpenLink.h"
 #include "editor/PointerHold.h"
 #include "editor/WebView.h"
@@ -47,43 +48,13 @@ namespace {
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 
-constexpr const wchar_t* kStartUrl = L"orizon://ui/index.html";
 // The page stays on the embedded UI: navigations elsewhere (a link, a file dropped on the
 // editor) are cancelled, and messages from anywhere else are ignored.
 constexpr std::wstring_view kUiOrigin = L"orizon://ui/";
-// A renderer that keeps crashing is not reloaded forever: at most this many times a minute.
-constexpr std::size_t kMaxReloadsPerMinute = 3;
-constexpr const wchar_t* kFrameUrl = L"orizon://ui/frame";
 // The key script's reports share the page's channel; control messages are JSON objects.
 constexpr std::wstring_view kFocusPrefix = L"orizonFocus:";
 constexpr std::wstring_view kKeyPrefix = L"orizonKey:";
 constexpr std::wstring_view kHoldPrefix = L"orizonHold:";
-
-// Keystrokes go to the host unless the user is typing into the page. WebView2 runs in another
-// process, so the host never sees the page's keys: shortcuts arrive as AcceleratorKeyPressed
-// and are forwarded from there; other keys reach only the page, which reports them
-// ("orizonKey:" + d(own) or u(p), r if repeated, ":" + virtual key) instead of handling them.
-constexpr const wchar_t* kKeyScript = LR"JS(
-(() => {
-  const nonText = new Set(["button", "checkbox", "color", "file", "hidden", "image", "radio",
-                           "range", "reset", "submit"]);
-  const isEditable = (el) => !!el && (el.isContentEditable || el.tagName === "TEXTAREA" ||
-      el.tagName === "SELECT" || (el.tagName === "INPUT" && !nonText.has(el.type)));
-  const report = () => window.chrome.webview.postMessage(
-      "orizonFocus:" + (isEditable(document.activeElement) ? "1" : "0"));
-  document.addEventListener("focusin", report, true);
-  document.addEventListener("focusout", () => setTimeout(report, 0), true);
-  const forward = (event) => {
-    if (isEditable(document.activeElement)) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    window.chrome.webview.postMessage("orizonKey:" + (event.type === "keydown" ? "d" : "u") +
-        (event.repeat ? "r" : "") + ":" + event.keyCode);
-  };
-  window.addEventListener("keydown", forward, true);
-  window.addEventListener("keyup", forward, true);
-})();
-)JS";
 
 // The editor's pointer hold for the page (ui/src/components/pointer-hold.ts): the page asks for it
 // when a value is pressed and when the drag ends; the travel comes back through onTravel.
@@ -95,8 +66,9 @@ constexpr const wchar_t* kPointerHoldScript = LR"JS(
 })();
 )JS";
 
-// The page's background (--sl-case in ui/src/tokens.css), shown until the page draws.
-constexpr COREWEBVIEW2_COLOR kBackground{255, 0x1c, 0x1c, 0x20};
+// The page's background, shown until the page draws.
+constexpr COREWEBVIEW2_COLOR kBackground{
+    .A = 255, .R = kPanelColour.red, .G = kPanelColour.green, .B = kPanelColour.blue};
 constexpr wchar_t kContainerClass[] = L"OrizonSinelessWebViewHost";
 constexpr UINT_PTR kVisibilityTimer = 1;
 constexpr UINT kVisibilityInterval = 250; // ms
@@ -195,6 +167,31 @@ std::string narrow(std::wstring_view text)
     WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), utf8.data(), size,
                         nullptr, nullptr);
     return utf8;
+}
+
+// Keystrokes go to the host unless the user is typing into the page. WebView2 runs in another
+// process, so the host never sees the page's keys: shortcuts arrive as AcceleratorKeyPressed
+// and are forwarded from there; other keys reach only the page, which reports them
+// ("orizonKey:" + d(own) or u(p), r if repeated, ":" + virtual key) instead of handling them.
+const std::wstring& keyScript()
+{
+    static const std::wstring script = widen("(() => {" + std::string(kIsEditableScript) + R"JS(
+  const report = () => window.chrome.webview.postMessage(
+      "orizonFocus:" + (isEditable(document.activeElement) ? "1" : "0"));
+  document.addEventListener("focusin", report, true);
+  document.addEventListener("focusout", () => setTimeout(report, 0), true);
+  const forward = (event) => {
+    if (isEditable(document.activeElement)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    window.chrome.webview.postMessage("orizonKey:" + (event.type === "keydown" ? "d" : "u") +
+        (event.repeat ? "r" : "") + ":" + event.keyCode);
+  };
+  window.addEventListener("keydown", forward, true);
+  window.addEventListener("keyup", forward, true);
+})();
+)JS");
+    return script;
 }
 
 // Runs the enclosed calls as a per-monitor-aware thread, where sizes and the pointer's position
@@ -380,6 +377,8 @@ public:
     // Physical pixels per CSS pixel of the page, as a hold measures the pointer's travel.
     [[nodiscard]] double pointerScale() const;
     [[nodiscard]] TraceLayerWin* traceLayerForTests() const { return traceLayer.get(); }
+    [[nodiscard]] bool heldFrameForTests() const { return hasHeldFrame; }
+    [[nodiscard]] ICoreWebView2* coreForTests() const { return core.Get(); }
 
 private:
     // Lets WebView2's completion handlers, which may run after this object is gone, find it.
@@ -441,7 +440,7 @@ private:
     EventRegistrationToken navigationToken{};
     EventRegistrationToken newWindowToken{};
     EventRegistrationToken processFailedToken{};
-    std::deque<std::chrono::steady_clock::time_point> reloads; // In the last minute.
+    ReloadBudget reloads;
     bool isEditableFocused = false;
     std::deque<std::wstring> queuedMessages; // Until WebView2 is ready.
     // The page's open frame request, and a frame produced while none was open.
@@ -666,28 +665,26 @@ void WebViewWin::processFailed(ICoreWebView2ProcessFailedEventArgs* args)
         kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
         return; // GPU and utility processes, and subframes, recover by themselves.
     }
-    endPointerHold(); // The page that held it is gone.
-    setPageUp(false); // The next page sends its own trace view.
-    const auto now = std::chrono::steady_clock::now();
-    while (!reloads.empty() && now - reloads.front() > std::chrono::minutes(1)) {
-        reloads.pop_front();
-    }
-    if (reloads.size() >= kMaxReloadsPerMinute) {
-        controller->put_IsVisible(FALSE);
-        showMessage(L"The editor keeps failing.\nClose and reopen it; if that does not "
-                    L"help, restart the host.");
-        return;
-    }
-    reloads.push_back(now);
+    // The page is gone, and what it left with it: its hold, its frame request, the frame held for
+    // it, its focus. The next page sends its own trace view.
+    endPointerHold();
+    setPageUp(false);
     if (frameDeferral) {
-        frameDeferral->Complete(); // The page that asked is gone.
+        frameDeferral->Complete();
         frameRequest.Reset();
         frameDeferral.Reset();
     }
+    heldFrame.clear();
+    hasHeldFrame = false;
     isEditableFocused = false;
+    if (!reloads.spend(std::chrono::steady_clock::now())) {
+        controller->put_IsVisible(FALSE);
+        showMessage(widen(kKeepsFailingNotice).c_str());
+        return;
+    }
     // Loaded afresh, not reloaded: a page that never finished loading has nothing to reload. The
     // new page says hello and gets the session's state again.
-    core->Navigate(kStartUrl);
+    core->Navigate(widen(kStartUrl).c_str());
 }
 
 // The container's text, centred in the system's message font at the window's DPI.
@@ -706,7 +703,7 @@ void paintFailure(HWND window)
                                GetDpiForWindow(window));
     HFONT font = CreateFontIndirectW(&metrics.lfMessageFont);
     HGDIOBJ previousFont = SelectObject(context, font);
-    SetTextColor(context, RGB(0xf5, 0xf5, 0xf7)); // --sl-ink
+    SetTextColor(context, RGB(kNoticeInk.red, kNoticeInk.green, kNoticeInk.blue));
     SetBkMode(context, TRANSPARENT);
     RECT measured = bounds;
     DrawTextW(context, text.c_str(), -1, &measured, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
@@ -827,7 +824,7 @@ void WebViewWin::controllerCreated(ICoreWebView2Controller* created)
             })
             .Get(),
         &acceleratorToken);
-    core->AddScriptToExecuteOnDocumentCreated(kKeyScript, nullptr);
+    core->AddScriptToExecuteOnDocumentCreated(keyScript().c_str(), nullptr);
     core->AddScriptToExecuteOnDocumentCreated(kPointerHoldScript, nullptr);
     core->AddWebResourceRequestedFilter(L"orizon://*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
     core->add_WebResourceRequested(
@@ -875,7 +872,7 @@ void WebViewWin::controllerCreated(ICoreWebView2Controller* created)
             })
             .Get(),
         &processFailedToken);
-    core->Navigate(kStartUrl);
+    core->Navigate(widen(kStartUrl).c_str());
 
     for (const std::wstring& message : queuedMessages) {
         core->PostWebMessageAsString(message.c_str());
@@ -928,15 +925,12 @@ void WebViewWin::resourceRequested(ICoreWebView2WebResourceRequestedEventArgs* a
     const std::wstring url = uri != nullptr ? uri : L"";
     CoTaskMemFree(uri);
 
-    if (url.starts_with(kFrameUrl)) {
+    const PageRequest page = routePageRequest(narrow(url));
+    if (page.kind == PageRequestKind::kFrame) {
         requestFrame(args);
         return;
     }
-    // orizon://ui/<path>: the path names an embedded asset; the bare origin is index.html.
-    constexpr std::wstring_view kOrigin = L"orizon://ui/";
-    std::wstring path = url.starts_with(kOrigin) ? url.substr(kOrigin.size()) : L"";
-    path = path.substr(0, path.find_first_of(L"?#"));
-    const EmbeddedAsset* asset = findEmbeddedAsset(path.empty() ? "index.html" : narrow(path));
+    const EmbeddedAsset* asset = page.asset;
     if (asset == nullptr) {
         answer(args, nullptr, 0, L"text/plain", 404);
         return;
@@ -1186,7 +1180,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE get_Source(LPWSTR* source) override
     {
-        return copy(kStartUrl, source);
+        return copy(widen(kStartUrl), source);
     }
     HRESULT STDMETHODCALLTYPE get_WebMessageAsJson(LPWSTR* /*json*/) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE TryGetWebMessageAsString(LPWSTR* text) override
@@ -1322,6 +1316,18 @@ bool receivePageMessageForTests(WebView& view, std::string_view message)
     }
     windows->receivePageMessageForTests(message);
     return true;
+}
+
+bool heldFrameForTests(WebView& view)
+{
+    const auto* windows = dynamic_cast<WebViewWin*>(&view);
+    return windows != nullptr && windows->heldFrameForTests();
+}
+
+ICoreWebView2* coreForTests(WebView& view)
+{
+    const auto* windows = dynamic_cast<WebViewWin*>(&view);
+    return windows != nullptr ? windows->coreForTests() : nullptr;
 }
 
 bool terminateProcessForTests(WebView& view, bool browser)

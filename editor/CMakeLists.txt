@@ -40,6 +40,7 @@ add_library(editor_core STATIC
     src/FrameBarcode.cpp
     src/FrameFlow.cpp
     src/FrameView.cpp
+    src/PageRules.cpp
     src/PointerHold.cpp
     src/PresentedCounts.cpp
     src/Session.cpp
@@ -117,6 +118,7 @@ if(BUILD_TESTING)
         tests/FrameFlowTests.cpp
         tests/FrameViewTests.cpp
         tests/MinimumHeightTests.cpp
+        tests/PageRulesTests.cpp
         tests/PointerHoldTests.cpp
         tests/PresentedCountsTests.cpp
         tests/SessionRecordingTests.cpp
@@ -131,7 +133,8 @@ if(BUILD_TESTING)
         PRIVATE ORIZON_PROTOCOL_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/protocol/tests/data"
                 ORIZON_EDITOR_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
                 ORIZON_RECORDINGS_DIR="${PROJECT_SOURCE_DIR}/protocol/tests/data/sessions"
-                ORIZON_TEST_BRAND_MARK="${PROJECT_SOURCE_DIR}/ui/src/brand/mark.svg")
+                ORIZON_TEST_BRAND_MARK="${PROJECT_SOURCE_DIR}/ui/src/brand/mark.svg"
+                ORIZON_TEST_UI_TOKENS="${PROJECT_SOURCE_DIR}/ui/src/tokens.css")
     # tests/support: BareView, the editor with no plugin format around it.
     target_include_directories(editor_tests PRIVATE src tests/support)
     target_link_libraries(editor_tests
@@ -172,6 +175,8 @@ if(BUILD_TESTING)
     elseif(WIN32)
         target_sources(editor_tests PRIVATE tests/D3D11TraceRendererTestsWin.cpp
                                             tests/EditorTestsWin.cpp tests/TraceLayerTestsWin.cpp)
+        # The web view tests add their own handlers to WebView2's events.
+        target_link_libraries(editor_tests PRIVATE webview2)
     endif()
     # The editor tests run alone, though the other tests run in parallel: on Windows every
     # process's views share one WebView2 browser process, which some tests end on purpose, and a
