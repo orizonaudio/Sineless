@@ -658,7 +658,7 @@ button[aria-pressed="true"]:focus-visible {
 
 /* ----- Screen ----- */
 
-/* Margin, border and radius from protocol/src/limits.ts (set at start-up): the macOS editor draws its
+/* Margin, border and radius from protocol/src/limits.ts (set at start-up): the editor draws its
    native traces exactly inside this box. */
 .screen {
   position: relative;
@@ -690,7 +690,7 @@ button[aria-pressed="true"]:focus-visible {
   display: block;
 }
 
-/* macOS: the editor draws the grid and traces under the page (snapshot.nativeTraces), which
+/* macOS and Windows: the editor draws the grid and traces under the page (snapshot.nativeTraces), which
    shows through where the screen is. The canvases stay laid out and take the pointer, for hover,
    cursors, the trigger marker and zoom, but show nothing; the toolbar, status bar, popovers and
    messages keep their own backgrounds. */

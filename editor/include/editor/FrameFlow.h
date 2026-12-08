@@ -42,17 +42,18 @@ public:
     // Worker thread: produces and hands over a frame if a credit is held.
     void step();
 
-    // macOS native drawing (AD-30). While native, the display link's request is the credit: the
-    // worker makes a frame for it, which the display link's thread takes; the page's open request
-    // is no credit, and is answered with a copy of the newest frame made for the display that the
-    // page has not had, when the page needs one. The page draws none of them: it follows a frame's
-    // structure with its labels and controls, and reads the rest once a readout interval. So its
-    // request is answered when the newest frame is the first it gets, differs from the one it was
-    // last given in structure (frameStructureDiffers), is frozen (it may be the last there is), or
-    // a readout interval (protocol::kReadoutIntervalSeconds, by `clock`) has passed since it was
-    // given one; until then the frame waits, the newest only, and is given when the interval
-    // ends, whether newer frames come or not. Without a request from the display link the worker
-    // advances the sweeps. Any thread; beginning native drawing forgets what the page was given.
+    // Native drawing (macOS, Windows; AD-30). While native, the display link's request is the
+    // credit: the worker makes a frame for it, which the display link's thread takes; the page's
+    // open request is no credit, and is answered with a copy of the newest frame made for the
+    // display that the page has not had, when the page needs one. The page draws none of them: it
+    // follows a frame's structure with its labels and controls, and reads the rest once a readout
+    // interval. So its request is answered when the newest frame is the first it gets, differs from
+    // the one it was last given in structure (frameStructureDiffers), is frozen (it may be the last
+    // there is), or a readout interval (protocol::kReadoutIntervalSeconds, by `clock`) has passed
+    // since it was given one; until then the frame waits, the newest only, and is given when the
+    // interval ends, whether newer frames come or not. Without a request from the display link the
+    // worker advances the sweeps. Any thread; beginning native drawing forgets what the page was
+    // given.
     void setNative(bool native);
     // Display link thread: the next refresh wants a frame, asked for `lateNanos` after it was due
     // (counted in the time it took).

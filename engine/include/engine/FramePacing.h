@@ -15,7 +15,8 @@ namespace orizon::engine {
 // protocol/tests/data/ticks-per-frame.json.
 [[nodiscard]] int ticksPerFrame(double rateHertz, std::optional<int> previous = std::nullopt);
 
-// The macOS editor's display clock (AD-30). A display link calls back on its own thread once per
+// The display clock of an editor that draws the traces itself (AD-30). A display link (on Windows
+// the wait for each vertical blank) calls back on its own thread once per
 // refresh with a target time a steady lead ahead (the view's link: the next refresh's time, a
 // refresh or two before the picture drawn is shown); from those, FramePacing keeps the
 // time every frame and every sweep update is placed for (D), decides which refreshes show a new

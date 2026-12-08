@@ -62,7 +62,8 @@ public:
     // How the pointer hold in that webview hides the pointer (WebView::PointerHiding).
     void setPointerHiding(WebView::PointerHiding hiding) { pointerHiding = hiding; }
     // Whether editors opened from now on draw the traces natively where the platform can (macOS
-    // 14+, AD-30); on by default. The showcase films the page alone, so it turns this off.
+    // 14+ and Windows, AD-30); on by default. The showcase films the page alone, so it turns this
+    // off.
     static void setNativeTraces(bool enabled);
     // Where editors read the display scale of a window (null: before attaching): displayScale,
     // unless a test gives its own, as macOS always reports 1. Empty restores displayScale.

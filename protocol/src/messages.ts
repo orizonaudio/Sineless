@@ -44,7 +44,7 @@ export interface HelloMessage {
 }
 
 // Engine to UI. The full state, in reply to hello. `nativeTraces` is true when the editor draws the
-// traces itself (macOS): the page then draws none and sends traceView. `nativeGraphicsLost` is
+// traces itself (macOS, Windows): the page then draws none and sends traceView. `nativeGraphicsLost` is
 // present only then: true once native drawing has stopped for good this session. `frameBarcode` is
 // true while the diagnostic switch is on (SINELESS_FRAME_BARCODE=1 for the host): every picture of
 // the traces then carries the frame barcode, and the cursor readout gives it its corner.

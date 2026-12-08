@@ -2,12 +2,15 @@
 #include "Branding.h"
 #include "WinPageTesting.h"
 #include "editor/DisplayScale.h"
+#include "editor/FrameBarcode.h"
 #include "editor/PointerHold.h"
 #include "editor/Transport.h"
 #include "editor/UiDispatcher.h"
 #include "editor/WebView.h"
 #include "engine/Engine.h"
 #include "engine/Version.h"
+#include "protocol/Protocol.h"
+#include "win/TraceLayerWin.h"
 #include "win/WebViewWinTesting.h"
 
 // windows.h comes with WinPageTesting.h, before the other Windows headers.
@@ -40,6 +43,16 @@ using testing::ScopedDpiAwareness;
 class EditorTest : public testing::EditorWindowTest
 {
 protected:
+    // The page draws the traces: these tests cover the page's own frame flow and drawing;
+    // NativeTracesTest covers the traces drawn natively.
+    static void SetUpTestSuite()
+    {
+        testing::EditorWindowTest::SetUpTestSuite();
+        EditorCore::setNativeTraces(false);
+    }
+
+    static void TearDownTestSuite() { EditorCore::setNativeTraces(true); }
+
     // Sizes the window's client area to the editor, as a host does, then opens the editor in it.
     static void attach(HWND window, BareView& editor)
     {
@@ -992,6 +1005,658 @@ TEST_P(ScaledEditorPointerTest, MeasuresTravelInThePagesPixelsOnAScaledDisplay)
 }
 
 INSTANTIATE_TEST_SUITE_P(Parents, ScaledEditorPointerTest, ::testing::Values(false), kParentName);
+
+// ----- The traces drawn natively (AD-30) -----
+
+// The Windows counterpart of NativeTracesTests.mm: the editor with its trace layer below a
+// transparent page.
+class NativeTracesTest : public EditorTest
+{
+protected:
+    static void SetUpTestSuite()
+    {
+        EditorTest::SetUpTestSuite();
+        EditorCore::setNativeTraces(true);
+    }
+
+    void SetUp() override
+    {
+        engine = std::make_shared<engine::Engine>();
+        engine->prepare(48000.0);
+        engine->settings().set(protocol::SettingId::kTimeBase,
+                               static_cast<double>(protocol::TimeBase::kFree));
+        engine->settings().set(protocol::SettingId::kFreeSpan, 1.0); // Free: always moving.
+        feed();
+    }
+
+    // A square wave, as a host would deliver it.
+    void feed(std::size_t samples = 48000)
+    {
+        std::vector<float> tone(samples);
+        for (std::size_t i = 0; i < tone.size(); ++i) {
+            tone[i] = (i / 50) % 2 == 0 ? 0.5F : -0.5F;
+        }
+        const std::array<const float*, 2> channels{tone.data(), tone.data()};
+        engine->captureRing().write(channels.data(), 2, static_cast<int>(tone.size()));
+    }
+
+    // Waits with audio coming meanwhile: with none, nothing new is drawn.
+    bool pumpPlaying(const std::function<bool()>& condition, std::chrono::milliseconds timeout)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (!condition() && std::chrono::steady_clock::now() < deadline) {
+            feed(480);
+            pumpUntil([] { return false; }, std::chrono::milliseconds(10));
+        }
+        return condition();
+    }
+
+    void open(DPI_AWARENESS_CONTEXT context = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+              bool native = true)
+    {
+        const ScopedDpiAwareness awareness(context);
+        window = makeWindow();
+        received.clear();
+        editor = makeBareView(received, engine);
+        attach(window, *editor);
+        layer = traceLayerForTests(*editor->core.webView());
+        ASSERT_EQ(layer != nullptr, native);
+        ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->core.webView()); }, kPageTimeout));
+    }
+
+    // The page's trace canvas and the layer's picture, each as left, top, width and height in
+    // device pixels from the editor's corner: the same when the traces sit on the page's screen.
+    // The browser lays the page out in device pixels, to a 64th, and snaps an edge at half a
+    // pixel to the later one; the page reads its boxes back in CSS pixels in single precision,
+    // which puts such an edge a hundred-thousandth to either side: the 128th added decides it
+    // as the browser does.
+    [[nodiscard]] std::string pagesScreen()
+    {
+        return evaluate(*editor->core.webView(),
+                        "(() => { const r = document.getElementById('trace')"
+                        ".getBoundingClientRect(); const s = (v) => Math.floor(v * "
+                        "devicePixelRatio + 0.5 + 1 / 128); const l = s(r.left); const t = "
+                        "s(r.top); return [l, t, s(r.right) - l, s(r.bottom) - t].join(' '); })()");
+    }
+    // What the screen shows across the screen's border, read from its own pixels on each side
+    // that is on the display, from six pixels outside the picture to six inside: the editor's
+    // background, then the border, then the traces' picture, with no pixel of the background
+    // between the border and the picture and nothing but the background outside. "" when so,
+    // else each side that differs, a letter a pixel (B: the background, L: the border or a blend
+    // of it, P: anything else); `sides` counts the sides read. A window that ignores its
+    // monitor's scale is magnified by the compositor, from a corner that need be no whole device
+    // pixel: the border may be a pixel off there, so the order is what is checked; and at a size
+    // that is no whole number of device pixels the magnification spreads the border over two
+    // faint pixels, as it does with the page drawing the traces itself (compared in screenshots
+    // at 125 %), so no side is read there.
+    [[nodiscard]] std::string seenAtTheBorder(int& sides)
+    {
+        pumpPlaying([] { return false; }, std::chrono::milliseconds(150)); // Composed.
+        const ScopedDpiAwareness physical(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        const LayerBox box = layer->boxForTesting();
+        HWND container = GetParent(layer->window());
+        LOGBRUSH brush{};
+        GetObjectW(reinterpret_cast<HBRUSH>(GetClassLongPtrW(container, GCLP_HBRBACKGROUND)),
+                   sizeof(brush), &brush);
+        const COLORREF background = brush.lbColor;
+        const int left = static_cast<int>(std::lround(box.x / box.unitsPerPixel + box.offsetX));
+        const int top = static_cast<int>(std::lround(box.y / box.unitsPerPixel + box.offsetY));
+        const int right = left + box.pixelsWide;
+        const int bottom = top + box.pixelsHigh;
+        // What of the editor shows: its container, where the host's window does not cut it.
+        RECT shown{};
+        GetClientRect(window, &shown);
+        RECT held{};
+        GetClientRect(container, &held);
+        shown.right = std::min(shown.right, held.right);
+        shown.bottom = std::min(shown.bottom, held.bottom);
+        sides = 0;
+        const auto whole = [&](LONG pixels) {
+            const double units = pixels * box.unitsPerPixel;
+            return std::abs(units - std::round(units)) < 1e-6;
+        };
+        if (!whole(held.right) || !whole(held.bottom)) {
+            return "";
+        }
+        HDC screen = GetDC(nullptr);
+        // A device pixel of the editor as a letter, or a space where it is not on the display.
+        const auto at = [&](int x, int y) {
+            POINT point{x, y};
+            if (x < 0 || y < 0 || x >= shown.right || y >= shown.bottom) {
+                return ' ';
+            }
+            ClientToScreen(container, &point);
+            if (MonitorFromPoint(point, MONITOR_DEFAULTTONULL) == nullptr) {
+                return ' ';
+            }
+            const COLORREF pixel = GetPixel(screen, point.x, point.y);
+            if (pixel == CLR_INVALID) {
+                return ' ';
+            }
+            const std::array<int, 3> over{GetRValue(pixel) - GetRValue(background),
+                                          GetGValue(pixel) - GetGValue(background),
+                                          GetBValue(pixel) - GetBValue(background)};
+            const auto [least, most] = std::ranges::minmax(over);
+            // The border is the lighter grey; a blend of it lies between the two.
+            return std::abs(least) <= 3 && std::abs(most) <= 3 ? 'B'
+                   : least > 3 && most <= 24                   ? 'L'
+                                                               : 'P';
+        };
+        const auto run = [&](int x, int y, int stepX, int stepY) {
+            std::string letters;
+            for (int step = -6; step < 6; ++step) {
+                letters += at(x + step * stepX, y + step * stepY);
+            }
+            return letters;
+        };
+        const int across = (left + right) / 2;
+        const int down = (top + bottom) / 2;
+        std::string seen;
+        for (const auto& [name, letters] :
+             {std::pair<const char*, std::string>{"left", run(left, down, 1, 0)},
+              {"top", run(across, top, 0, 1)},
+              {"right", run(right - 1, down, -1, 0)},
+              {"bottom", run(across, bottom - 1, 0, -1)}}) {
+            if (letters.find(' ') != std::string::npos) {
+                continue;
+            }
+            ++sides;
+            const std::size_t border = letters.find_first_not_of('B');
+            const std::size_t picture = letters.find_first_not_of('L', border);
+            if (border == 0 || border == std::string::npos || letters[border] != 'L' ||
+                picture == std::string::npos || letters.find('B', picture) != std::string::npos) {
+                seen += std::string(name) + " " + letters + "; ";
+            }
+        }
+        ReleaseDC(nullptr, screen);
+        return seen;
+    }
+    [[nodiscard]] std::string layersPicture() const
+    {
+        const LayerBox box = layer->boxForTesting();
+        return std::to_string(std::lround(box.x / box.unitsPerPixel + box.offsetX)) + " " +
+               std::to_string(std::lround(box.y / box.unitsPerPixel + box.offsetY)) + " " +
+               std::to_string(box.pixelsWide) + " " + std::to_string(box.pixelsHigh);
+    }
+    // The picture drawn at the size the layer was last laid out to.
+    [[nodiscard]] bool drawsAtItsSize()
+    {
+        return pumpPlaying(
+            [&] {
+                const auto stats = layer->statsForTesting();
+                const LayerBox box = layer->boxForTesting();
+                return stats.drawnWidth == static_cast<std::size_t>(box.pixelsWide) &&
+                       stats.drawnHeight == static_cast<std::size_t>(box.pixelsHigh);
+            },
+            std::chrono::seconds(3));
+    }
+    // Through every size the host gives (in CSS pixels; `scale`: the host's units for each),
+    // the traces stay on the page's screen and are drawn at its size: the minimum, larger, sizes
+    // that are no whole number of device pixels at most scales, narrower than the minimum (the
+    // page keeps its layout and is clipped), and back; shorter than the toolbar and status bar,
+    // they hide.
+    void staysOnThePagesScreen(double scale)
+    {
+        ASSERT_TRUE(draws()) << state();
+        // The host's window follows, as a host's does, so that the editor shows whole where the
+        // display has room for it.
+        const auto sized = [&](int width, int height) {
+            const int wide = static_cast<int>(std::lround(width * scale));
+            const int high = static_cast<int>(std::lround(height * scale));
+            RECT frame{0, 0, wide, high};
+            AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0,
+                                     GetDpiForWindow(window));
+            SetWindowPos(window, HWND_TOPMOST, 0, 0, frame.right - frame.left,
+                         frame.bottom - frame.top, SWP_NOACTIVATE);
+            editor->resize(wide, high);
+        };
+        int sidesRead = 0;
+        for (const auto& [width, height] : std::vector<std::array<int, 2>>{
+                 {EditorCore::kMinimumWidth, EditorCore::kMinimumHeight},
+                 {1500, 900},
+                 {1217, 683},
+                 {1333, 777},
+                 {900, 500},
+                 {EditorCore::kDefaultWidth, EditorCore::kDefaultHeight}}) {
+            SCOPED_TRACE(std::to_string(width) + " x " + std::to_string(height));
+            sized(width, height);
+            EXPECT_TRUE(pumpUntil([&] { return layersPicture() == pagesScreen(); },
+                                  std::chrono::seconds(3)))
+                << "the layer at " << layersPicture() << ", the page's screen at " << pagesScreen()
+                << "; " << pagesLayout();
+            EXPECT_TRUE(drawsAtItsSize()) << state();
+            EXPECT_TRUE(IsWindowVisible(layer->window()) != FALSE);
+            int sides = 0;
+            EXPECT_EQ(seenAtTheBorder(sides), "") << pagesLayout();
+            sidesRead += sides;
+        }
+        if (sidesRead == 0) {
+            std::cout << "the screen's pixels could not be read: the border was not checked\n";
+        } else {
+            std::cout << "sides of the border read from the screen: " << sidesRead << "\n";
+        }
+        sized(EditorCore::kDefaultWidth, protocol::kToolbarHeight);
+        EXPECT_TRUE(IsWindowVisible(layer->window()) == FALSE);
+    }
+    // The page's own numbers, for a failure's message: its viewport, scale, the screen's border
+    // and the boxes around the screen.
+    [[nodiscard]] std::string pagesLayout()
+    {
+        return evaluate(*editor->core.webView(),
+                        "(() => { const q = (s) => { const r = document.querySelector(s)"
+                        ".getBoundingClientRect(); return s + ' ' + [r.left, r.top, r.right, "
+                        "r.bottom].join(' '); }; const c = getComputedStyle(document"
+                        ".getElementById('screen')); return [innerWidth, innerHeight, "
+                        "devicePixelRatio, c.borderTopWidth, q('#screen'), q('#trace'), "
+                        "q('footer')].join(' | '); })()");
+    }
+    [[nodiscard]] bool saysToReopen()
+    {
+        return evaluate(*editor->core.webView(),
+                        "String(!document.getElementById('message').hidden && "
+                        "document.getElementById('message-text').textContent.includes("
+                        "'reopen'))") == "true";
+    }
+
+    void close()
+    {
+        if (editor) {
+            editor->close();
+            editor = nullptr;
+        }
+        layer = nullptr;
+        if (window != nullptr) {
+            DestroyWindow(window);
+            window = nullptr;
+        }
+    }
+
+    void TearDown() override { close(); }
+
+    [[nodiscard]] std::uint64_t drawn() const { return layer->statsForTesting().submitted; }
+    // Pictures drawn since `before`: the layer is shown and called at each refresh.
+    [[nodiscard]] bool draws(std::uint64_t more = 5,
+                             std::chrono::milliseconds within = std::chrono::seconds(5))
+    {
+        const std::uint64_t before = drawn();
+        return pumpPlaying([&] { return drawn() >= before + more; }, within);
+    }
+    // What the layer has done, for a failure's message.
+    [[nodiscard]] std::string state() const
+    {
+        const auto stats = layer->statsForTesting();
+        return "refreshes " + std::to_string(stats.callbacks) + ", pictures " +
+               std::to_string(stats.submitted) + ", none free " +
+               std::to_string(stats.refusedDrawables) + ", called " +
+               std::to_string(static_cast<int>(stats.linkRunning)) + ", lost " +
+               std::to_string(static_cast<int>(layer->lost())) + ", window shown " +
+               std::to_string(static_cast<int>(IsWindowVisible(layer->window()) != FALSE)) +
+               ", box " + std::to_string(layer->boxForTesting().pixelsWide) + "x" +
+               std::to_string(layer->boxForTesting().pixelsHigh);
+    }
+    [[nodiscard]] int frameCount()
+    {
+        return std::stoi(
+            "0" + evaluate(*editor->core.webView(), "String(window.orizonDebug?.frameCount ?? 0)"));
+    }
+
+    std::shared_ptr<engine::Engine> engine;
+    HWND window = nullptr;
+    std::vector<std::string> received;
+    std::unique_ptr<BareView> editor;
+    TraceLayerWin* layer = nullptr;
+};
+
+// The editor draws the traces in a window of its own below a transparent page, at the page's
+// screen, and the page knows it: it draws no traces itself.
+TEST_F(NativeTracesTest, DrawsTheTracesBelowATransparentPage)
+{
+    open();
+    WebView& view = *editor->core.webView();
+    EXPECT_EQ(evaluate(view, "String(document.documentElement.classList.contains("
+                             "'native-traces'))"),
+              "true");
+    EXPECT_EQ(evaluate(view, "String(window.orizonDebug.snapshot.nativeTraces)"), "true");
+    ASSERT_TRUE(draws()) << state();
+    EXPECT_TRUE(IsWindowVisible(layer->window()) != FALSE);
+    EXPECT_FALSE(layer->lost());
+    // Below everything else in the editor's container, and taking no input: the page above has
+    // every click.
+    HWND container = GetParent(layer->window());
+    EXPECT_EQ(GetWindow(GetWindow(container, GW_CHILD), GW_HWNDLAST), layer->window());
+    EXPECT_TRUE(IsWindowEnabled(layer->window()) == FALSE);
+    // On the page's screen, in device pixels, and drawn at its size.
+    EXPECT_EQ(layersPicture(), pagesScreen());
+    EXPECT_TRUE(drawsAtItsSize()) << state();
+}
+
+// What reaches the screen: with the diagnostic switch on, the native picture's barcode strip is
+// read from the screen's own pixels, where the page says its screen is. A page that stayed opaque
+// over the layer, or a picture put at the wrong place or scale, shows none there.
+TEST_F(NativeTracesTest, ShowsTheNativePictureOnTheScreenUnderEitherKindOfHostWindow)
+{
+    for (const DPI_AWARENESS_CONTEXT context :
+         {DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_CONTEXT_UNAWARE}) {
+        SCOPED_TRACE(context == DPI_AWARENESS_CONTEXT_UNAWARE ? "a DPI-unaware host window"
+                                                              : "a per-monitor-aware host window");
+        ASSERT_EQ(_putenv_s("SINELESS_FRAME_BARCODE", "1"), 0);
+        open(context);
+        ASSERT_EQ(_putenv_s("SINELESS_FRAME_BARCODE", ""), 0);
+        SetWindowPos(window, HWND_TOPMOST, 40, 40, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+        ASSERT_TRUE(draws(30)) << state();
+        // Where the strip is on the screen, in physical pixels: the layer's picture starts at the
+        // layer window's corner plus the picture's offset inside it.
+        const ScopedDpiAwareness physical(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        const LayerBox box = layer->boxForTesting();
+        RECT placed{};
+        GetWindowRect(layer->window(), &placed);
+        const BarcodeStrip strip = barcodeStrip(box.pixelsWide, box.pixelsHigh, box.pixelRatio);
+        const double left = placed.left + box.offsetX + strip.left;
+        const double top = placed.top + box.offsetY + strip.top;
+        // The number on the strip now is one of the pictures the layer drew around now.
+        bool found = false;
+        std::string seen;
+        for (int attempt = 0; attempt < 20 && !found; ++attempt) {
+            const std::uint64_t before = layer->statsForTesting().barcode.value_or({}).picture;
+            HDC screen = GetDC(nullptr);
+            std::array<bool, kBarcodeRowCells> cells{};
+            seen.clear();
+            for (std::size_t index = 0; index < kBarcodeRowCells; ++index) {
+                const COLORREF pixel =
+                    GetPixel(screen,
+                             static_cast<int>(std::lround(
+                                 left + (static_cast<double>(index) + 0.5) * strip.cell)),
+                             static_cast<int>(std::lround(top + 0.5 * strip.cell)));
+                if (pixel == CLR_INVALID) {
+                    ReleaseDC(nullptr, screen);
+                    close();
+                    GTEST_SKIP() << "the screen's pixels cannot be read here";
+                }
+                cells[index] = GetRValue(pixel) > 127;
+                seen += cells[index] ? '1' : '0';
+            }
+            ReleaseDC(nullptr, screen);
+            pumpUntil([] { return false; }, std::chrono::milliseconds(20));
+            const std::uint64_t after = layer->statsForTesting().barcode.value_or({}).picture;
+            for (std::uint64_t picture = before > 4 ? before - 4 : 0;
+                 picture <= after + 1 && !found; ++picture) {
+                found = cells == barcodeRow(picture);
+            }
+        }
+        EXPECT_TRUE(found) << "the strip read from the screen is no picture's number: " << seen;
+        close();
+    }
+}
+
+// Around the screen, where the page is transparent too, the editor shows the page's colour.
+TEST_F(NativeTracesTest, ShowsThePageColourAroundTheTraces)
+{
+    open();
+    WebView& view = *editor->core.webView();
+    // What the editor's own window paints wherever the page above it is transparent.
+    HWND container = GetParent(layer->window());
+    LOGBRUSH brush{};
+    ASSERT_NE(GetObjectW(reinterpret_cast<HBRUSH>(GetClassLongPtrW(container, GCLP_HBRBACKGROUND)),
+                         sizeof(brush), &brush),
+              0);
+    const std::string expected = "rgb(" + std::to_string(GetRValue(brush.lbColor)) + ", " +
+                                 std::to_string(GetGValue(brush.lbColor)) + ", " +
+                                 std::to_string(GetBValue(brush.lbColor)) + ")";
+    EXPECT_EQ(evaluate(view, "(() => { const e = document.createElement('div'); "
+                             "e.style.backgroundColor = 'var(--sl-case)'; "
+                             "document.body.append(e); "
+                             "const c = getComputedStyle(e).backgroundColor; e.remove(); "
+                             "return c; })()"),
+              expected);
+    EXPECT_EQ(evaluate(view, "getComputedStyle(document.body).backgroundColor"),
+              "rgba(0, 0, 0, 0)");
+}
+
+// Through every size the host gives, the traces stay on the page's screen and are drawn at its
+// size: the minimum, larger, narrower than the minimum (the page keeps its layout and is clipped),
+// and back; shorter than the toolbar and status bar, they hide. On a display at any scale: the
+// editor is told each in turn, so the page and the layer round the screen's edges to the same
+// device pixels at all of them.
+class ScaledNativeTracesTest : public NativeTracesTest, public ::testing::WithParamInterface<int>
+{
+protected:
+    void SetUp() override
+    {
+        NativeTracesTest::SetUp();
+        const double scale = GetParam() / 100.0;
+        EditorCore::setDisplayScaleForTests([scale](void*) { return scale; });
+    }
+
+    void TearDown() override
+    {
+        NativeTracesTest::TearDown();
+        EditorCore::setDisplayScaleForTests({});
+    }
+};
+
+TEST_P(ScaledNativeTracesTest, StaysOnThePagesScreenThroughEverySize)
+{
+    open();
+    const double scale = GetParam() / 100.0;
+    ASSERT_EQ(evaluate(*editor->core.webView(), "String(devicePixelRatio)"),
+              evaluate(*editor->core.webView(), "String(" + std::to_string(scale) + ")"));
+    staysOnThePagesScreen(scale);
+}
+
+INSTANTIATE_TEST_SUITE_P(Scales, ScaledNativeTracesTest,
+                         ::testing::Values(100, 125, 150, 175, 200, 250),
+                         [](const ::testing::TestParamInfo<int>& info) {
+                             return "At" + std::to_string(info.param) + "Percent";
+                         });
+
+// The same in a host window that ignores its monitor's scale (Live with Auto-Scale on), at the
+// scale the display has: its sizes are in CSS pixels, which the compositor magnifies.
+TEST_F(NativeTracesTest, StaysOnThePagesScreenInAHostWindowThatIgnoresItsScale)
+{
+    open(DPI_AWARENESS_CONTEXT_UNAWARE);
+    const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_UNAWARE);
+    staysOnThePagesScreen(1.0);
+}
+
+// Drawn natively, the analyzer places its frames and sweeps by the display clock, which steps by
+// whole refreshes (AD-30): by the host's time instead, the traces would move unevenly.
+TEST_F(NativeTracesTest, PlacesTheFramesByTheDisplayClock)
+{
+    open();
+    ASSERT_TRUE(draws()) << state();
+    const engine::FramePacing* clock = editor->core.displayClock();
+    ASSERT_NE(clock, nullptr);
+    const auto before = clock->clockReads();
+    const std::uint64_t pictures = drawn();
+    EXPECT_TRUE(pumpPlaying([&] { return drawn() > pictures + 3 && clock->clockReads() > before; },
+                            std::chrono::seconds(5)))
+        << state();
+}
+
+// The diagnostic switch is the host's environment, read as the editor opens: set, the page is told
+// and the layer numbers every picture; unset, neither.
+TEST_F(NativeTracesTest, NumbersItsPicturesOnlyWhenTheHostSetsTheSwitch)
+{
+    ASSERT_EQ(_putenv_s("SINELESS_FRAME_BARCODE", "1"), 0);
+    open();
+    ASSERT_EQ(_putenv_s("SINELESS_FRAME_BARCODE", ""), 0);
+    ASSERT_TRUE(draws()) << state();
+    EXPECT_EQ(evaluate(*editor->core.webView(), "String(window.orizonDebug.snapshot.frameBarcode)"),
+              "true");
+    EXPECT_TRUE(layer->statsForTesting().barcode);
+    close();
+
+    open();
+    ASSERT_TRUE(draws()) << state();
+    EXPECT_EQ(evaluate(*editor->core.webView(), "String(window.orizonDebug.snapshot.frameBarcode)"),
+              "undefined");
+    EXPECT_FALSE(layer->statsForTesting().barcode);
+}
+
+// The page draws none of the frames: it is handed a copy as its readouts need one, not one for
+// every frame the layer draws.
+TEST_F(NativeTracesTest, GivesThePageFewerCopiesThanTheFramesDrawn)
+{
+    open();
+    ASSERT_TRUE(draws()) << state();
+    const std::uint64_t drawnBefore = drawn();
+    const int copiesBefore = frameCount();
+    ASSERT_TRUE(draws(60, std::chrono::seconds(10))) << state();
+    const std::uint64_t pictures = drawn() - drawnBefore;
+    const int copies = frameCount() - copiesBefore;
+    EXPECT_LT(static_cast<std::uint64_t>(copies) * 2, pictures)
+        << copies << " copies of " << pictures << " frames drawn";
+    EXPECT_GE(copies, 2) << "the page's readouts stay live";
+}
+
+// While the page reloads after its process ended, the traces hide; the reloaded page's trace view
+// shows them again.
+TEST_F(NativeTracesTest, HidesTheTracesWhileThePageReloads)
+{
+    open();
+    ASSERT_TRUE(draws()) << state();
+    ASSERT_TRUE(terminateProcessForTests(*editor->core.webView(), false));
+    EXPECT_TRUE(pumpUntil([&] { return IsWindowVisible(layer->window()) == FALSE; },
+                          std::chrono::seconds(5)));
+    EXPECT_TRUE(pumpUntil(
+        [&] {
+            return hasSnapshot(*editor->core.webView()) &&
+                   IsWindowVisible(layer->window()) != FALSE;
+        },
+        kPageTimeout));
+    EXPECT_TRUE(draws()) << state();
+}
+
+// A page that keeps dying is not reloaded again: the editor's notice says so, and the last traces
+// drawn do not stay behind it.
+TEST_F(NativeTracesTest, HidesTheTracesBehindTheNoticeThatThePageKeepsFailing)
+{
+    open();
+    WebView& view = *editor->core.webView();
+    const auto hellos = [&] {
+        return std::ranges::count_if(received, [](const std::string& message) {
+            return message.find(R"("type":"hello")") != std::string::npos;
+        });
+    };
+    for (std::ptrdiff_t reload = 0; reload < 3; ++reload) {
+        ASSERT_TRUE(pumpPlaying(
+            [&] {
+                return hellos() == reload + 1 && hasSnapshot(view) &&
+                       IsWindowVisible(layer->window()) != FALSE;
+            },
+            kPageTimeout))
+            << "reload " << reload;
+        ASSERT_TRUE(terminateProcessForTests(view, false));
+    }
+    ASSERT_TRUE(pumpPlaying(
+        [&] {
+            return hellos() == 4 && hasSnapshot(view) && IsWindowVisible(layer->window()) != FALSE;
+        },
+        kPageTimeout));
+    HWND container = GetParent(layer->window());
+    ASSERT_TRUE(terminateProcessForTests(view, false));
+    ASSERT_TRUE(pumpUntil(
+        [&] {
+            std::array<wchar_t, 512> buffer{};
+            const std::wstring text(
+                buffer.data(), static_cast<std::size_t>(GetWindowTextW(
+                                   container, buffer.data(), static_cast<int>(buffer.size()))));
+            return text.find(L"keeps failing") != std::wstring::npos;
+        },
+        std::chrono::seconds(10)))
+        << "the notice is shown";
+    EXPECT_TRUE(IsWindowVisible(layer->window()) == FALSE);
+}
+
+// Once native drawing stops for good (its graphics device gone and not made again), the page says
+// what to do, and its own fetch makes the frames again, so its readouts stay live.
+TEST_F(NativeTracesTest, SaysWhatToDoWhenNativeDrawingStops)
+{
+    open();
+    ASSERT_TRUE(draws()) << state();
+    layer->failDeviceCreationForTesting(true);
+    layer->removeDeviceForTesting();
+    ASSERT_TRUE(
+        pumpPlaying([&] { return saysToReopen(); },
+                    std::chrono::milliseconds(
+                        std::lround(TraceLayerWin::kFailureSecondsBeforeLost * 1000.0) + 5000)))
+        << state();
+    const int before = frameCount();
+    EXPECT_TRUE(pumpPlaying([&] { return frameCount() > before + 3; }, std::chrono::seconds(5)))
+        << "the page's own frames";
+}
+
+// Turned off (the showcase), the page draws the traces itself.
+TEST_F(NativeTracesTest, LeavesTheTracesToThePageWhenTurnedOff)
+{
+    EditorCore::setNativeTraces(false);
+    open(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, false);
+    EditorCore::setNativeTraces(true);
+    WebView& view = *editor->core.webView();
+    EXPECT_EQ(evaluate(view, "String(document.documentElement.classList.contains("
+                             "'native-traces'))"),
+              "false");
+    EXPECT_EQ(evaluate(view, "String(window.orizonDebug.snapshot.nativeTraces)"), "undefined");
+}
+
+// A layer that cannot start says so through the page: what to do, with the page's own frames
+// keeping its readouts live.
+TEST_F(NativeTracesTest, SaysWhatToDoWhenNativeDrawingCannotStart)
+{
+    TraceLayerWin::failStartForTesting(true);
+    open();
+    TraceLayerWin::failStartForTesting(false);
+    EXPECT_TRUE(layer->lost());
+    EXPECT_TRUE(pumpUntil([&] { return saysToReopen(); }, std::chrono::seconds(10)))
+        << "no message to reopen";
+    const int before = frameCount();
+    EXPECT_TRUE(pumpPlaying([&] { return frameCount() > before + 3; }, std::chrono::seconds(5)))
+        << "the page's own frames";
+}
+
+// A graphics device removed while the editor is open (a driver update, a reset) is made again:
+// the traces go on and nothing is reported.
+TEST_F(NativeTracesTest, GoesOnAfterItsGraphicsDeviceIsRemoved)
+{
+    open();
+    ASSERT_TRUE(draws()) << state();
+    layer->removeDeviceForTesting();
+    EXPECT_TRUE(draws(30)) << state();
+    EXPECT_FALSE(layer->lost());
+    EXPECT_EQ(
+        evaluate(*editor->core.webView(), "String(document.getElementById('message').hidden)"),
+        "true");
+}
+
+// Opened and closed again and again, as a user does while working: each time the traces are drawn
+// natively, and nothing is left behind. A layer that left its threads, its events or its graphics
+// device would add handles at every close, and the host's memory would grow with them. Drawn on
+// the software device: a hardware driver may keep handles of its own (TraceLayerWinTests.cpp).
+TEST_F(NativeTracesTest, OpensAndClosesLeavingNothingBehind)
+{
+    constexpr int kCycles = 24;
+    DWORD handlesAtStart = 0;
+    TraceLayerWin::useSoftwareDevicesForTesting(true);
+    for (int cycle = 0; cycle < kCycles; ++cycle) {
+        if (cycle == 2) { // After WebView2's and the graphics driver's one-time setup.
+            GetProcessHandleCount(GetCurrentProcess(), &handlesAtStart);
+        }
+        open();
+        ASSERT_TRUE(draws()) << "cycle " << cycle << ": " << state();
+        close();
+        pumpUntil([] { return false; }, std::chrono::milliseconds(50));
+    }
+    TraceLayerWin::useSoftwareDevicesForTesting(false);
+    pumpUntil([] { return false; }, std::chrono::seconds(1)); // WebView2 winds down.
+    DWORD handlesAtEnd = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &handlesAtEnd);
+    std::cout << "process handles with native traces " << handlesAtStart << " -> " << handlesAtEnd
+              << "\n";
+    // As LeavesNoHandlesBehindWhenClosedAfterLoading judges it: half a handle a cycle is above
+    // the count's own noise and below the several a layer left behind would add.
+    EXPECT_LE(static_cast<int>(handlesAtEnd) - static_cast<int>(handlesAtStart), (kCycles - 2) / 2)
+        << "handles left behind by " << kCycles - 2 << " open/close cycles";
+}
 
 } // namespace
 } // namespace orizon::editor

@@ -73,11 +73,21 @@ unless a step says otherwise. Note anything unexpected in the row's notes.
    screen's border and catch up within a refresh or two; below the minimum width and at the
    shortest height they are clipped or hidden with the page; moving the window to another display
    (Retina and not) keeps one-pixel lines sharp.
+   On Windows the editor draws the traces itself too: at each display scale you have (125 %
+   and 150 % are the common ones), in Live with "Auto-Scale Plug-In Window" on and off and in
+   REAPER, the traces fill the screen up to its border on all four sides, also after the
+   window is made larger (no black or lighter strip beside the border, the editor's colour
+   around it); while resizing they stay inside the border and catch up within a refresh or
+   two; the labels, cursors and the hover line sit on the traces as before.
    Motion: with `launchctl setenv SINELESS_FRAME_BARCODE 1` and the host restarted, record a
    minute on each display with the VST3 and the AU open and playing
    (`FRAME_BARCODE_DISPLAY=external scripts/frame-barcode/record.sh 60`, then `builtin`): every
    refresh judged is a new picture on time, with no repeats or pictures never shown beyond the
    recorder's own unknowns (the `frame-timing` skill). Unset the variable afterwards.
+   Motion on Windows: a PresentMon trace of the host for 30 s while playing (no screen
+   recorder: it costs pictures itself):
+   the editor's swap chain ("Composed: Flip" in the host's process) shows a new picture on all
+   but a few refreshes in a hundred, and none never displayed.
 6. **Multi.** Insert on seven or more tracks: a new instance shows its own track alone, and the
    Views popover's Channels list names every track, in order, in its colour. Tick five: their
    lanes show the right names and colours, in order, and line up in time, and the window grows so that every stacked
