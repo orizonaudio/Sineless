@@ -274,32 +274,46 @@ TEST_F(EditorTest, ForwardsKeysToHostUnlessEditableElementHasFocus)
 
 // The page lays out in CSS pixels at the editor's default size whatever the display scaling, in
 // a DPI-aware host window (sized in physical pixels) and in an unaware one (sized in 96-dpi
-// units, which WebView2 still draws sharp, at the display's scale). Meaningful on a display
-// scaled above 100 %; the scale is printed.
+// units, which WebView2 still draws sharp, at the display's scale), at the display's own scale,
+// which is printed, and at 125 % given to the editor (EditorCore::setDisplayScaleForTests), so
+// that the conversion is checked off 100 % on a display at 100 % too, as CI's is (96 dpi). A given
+// scale needs a per-monitor-aware window: an unaware one has no scale of its own to be told.
 TEST_F(EditorTest, LaysOutAtTheDefaultCssSizeAtAnyDisplayScale)
 {
-    for (const auto context :
-         {DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_CONTEXT_UNAWARE}) {
-        const ScopedDpiAwareness awareness(context);
+    struct Case
+    {
+        DPI_AWARENESS_CONTEXT context;
+        double given = 0.0; // The display's own.
+    };
+    for (const Case& scaled :
+         {Case{.context = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+          Case{.context = DPI_AWARENESS_CONTEXT_UNAWARE},
+          Case{.context = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, .given = 1.25}}) {
+        SCOPED_TRACE(scaled.given > 0.0 ? "given 125 %"
+                     : scaled.context == DPI_AWARENESS_CONTEXT_UNAWARE
+                         ? "the display's own, unaware"
+                         : "the display's own, per-monitor aware");
+        const testing::ScopedDisplayScale given(scaled.given);
+        const ScopedDpiAwareness awareness(scaled.context);
         HWND window = makeWindow();
         std::vector<std::string> received;
         auto editor = makeBareView(received);
         attach(window, *editor);
         WebView& view = *editor->core.webView();
         ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
-        const double scale = displayScale(window);
+        const double scale = scaled.given > 0.0 ? scaled.given : displayScale(window);
         std::cout << "display scale " << scale << "\n";
         EXPECT_EQ(editor->core.scaleFactor(), scale);
         EXPECT_EQ(editor->core.width(),
                   static_cast<int>(std::ceil(EditorCore::kDefaultWidth * scale - 1e-6)));
         EXPECT_EQ(evaluate(view, "String(innerWidth)"), std::to_string(EditorCore::kDefaultWidth));
         double displayed = scale;
-        if (context == DPI_AWARENESS_CONTEXT_UNAWARE) {
+        if (scaled.context == DPI_AWARENESS_CONTEXT_UNAWARE) {
             const ScopedDpiAwareness perMonitor(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             displayed = GetDpiForSystem() / 96.0; // The display's scale, with one display.
         }
         EXPECT_EQ(std::stod("0" + evaluate(view, "String(devicePixelRatio)")), displayed);
-        EXPECT_TRUE(AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), context))
+        EXPECT_TRUE(AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), scaled.context))
             << "the host's thread keeps its DPI awareness";
         editor->close();
         DestroyWindow(window);
