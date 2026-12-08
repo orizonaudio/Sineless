@@ -65,7 +65,7 @@ TEST_F(EngineLink, EngineIsUnavailableWithoutConnection)
     EXPECT_EQ(controller->engine(), nullptr);
     IPtr<IPlugView> view = owned(controller->createView(ViewType::kEditor));
     ASSERT_NE(view, nullptr);
-    EXPECT_FALSE(static_cast<Editor*>(view.get())->engineAvailable());
+    EXPECT_FALSE(static_cast<Editor*>(view.get())->core().engineAvailable());
 }
 
 TEST_F(EngineLink, EditorSeesTheEngineAfterConnect)
@@ -73,7 +73,7 @@ TEST_F(EngineLink, EditorSeesTheEngineAfterConnect)
     connect();
     IPtr<IPlugView> view = owned(controller->createView(ViewType::kEditor));
     ASSERT_NE(view, nullptr);
-    EXPECT_TRUE(static_cast<Editor*>(view.get())->engineAvailable());
+    EXPECT_TRUE(static_cast<Editor*>(view.get())->core().engineAvailable());
 }
 
 TEST_F(EngineLink, UnknownTokenLeavesTheEngineUnavailable)

@@ -129,7 +129,8 @@ public:
 
     static constexpr int kTracks = 15;
     // The height the lanes need, in CSS pixels (DESIGN.md 1.5).
-    static constexpr int kHeight = Editor::kChromeHeight + kTracks * Editor::kMinimumLaneHeight;
+    static constexpr int kHeight =
+        EditorCore::kChromeHeight + kTracks * EditorCore::kMinimumLaneHeight;
 
     std::shared_ptr<engine::Engine> own = std::make_shared<engine::Engine>();
 
@@ -163,14 +164,14 @@ TEST_F(EditorTest, AsksTheHostForTheGripSizeInWindowUnits)
         auto editor = makeEditor(received, own);
         editor->setFrame(&frame);
         ASSERT_EQ(attach(window, *editor), kResultTrue);
-        WebView& view = *editor->webView();
+        WebView& view = *editor->core().webView();
         ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
         const double scale = displayScale(window);
         std::cout << "display scale " << scale << "\n";
         const int requestsBefore = frame.requests;
 
-        const int width = Editor::kDefaultWidth + 300;
-        const int height = Editor::kDefaultHeight + 200;
+        const int width = EditorCore::kDefaultWidth + 300;
+        const int height = EditorCore::kDefaultHeight + 200;
         dragGrip(view, width, height);
         ASSERT_TRUE(pumpUntil([&] { return frame.requests > requestsBefore; }, kPageTimeout));
         EXPECT_EQ(frame.requested.getWidth(), static_cast<int>(std::ceil(width * scale - 1e-6)));
@@ -202,7 +203,7 @@ TEST_F(EditorTest, ARefusedResizeChangesNothingAtAnyDisplayScale)
     auto editor = makeEditor(received, tracks.own);
     editor->setFrame(&frame);
     ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    WebView& view = *editor->core().webView();
     const double scale = displayScale(window);
     std::cout << "display scale " << scale << "\n";
     const auto units = [scale](double css) {
@@ -227,7 +228,7 @@ TEST_F(EditorTest, ARefusedResizeChangesNothingAtAnyDisplayScale)
     EXPECT_EQ(editor->getRect().getWidth(), before.getWidth());
     EXPECT_EQ(editor->getRect().getHeight(), before.getHeight());
     EXPECT_FALSE(tracks.own->editorSize()) << "nothing is saved";
-    EXPECT_EQ(evaluate(view, "String(innerWidth)"), std::to_string(Editor::kDefaultWidth))
+    EXPECT_EQ(evaluate(view, "String(innerWidth)"), std::to_string(EditorCore::kDefaultWidth))
         << "the page keeps its width";
 
     EXPECT_EQ(editor->removed(), kResultOk);
@@ -288,9 +289,9 @@ TEST_F(EditorTest, FitsTheMinimumAndDefaultSizesInEveryState)
     std::vector<std::string> received;
     auto editor = makeEditor(received, engine);
     ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    WebView& view = *editor->core().webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
-    const double scale = editor->scaleFactor();
+    const double scale = editor->core().scaleFactor();
     std::cout << "display scale " << scale << "\n";
     // The host gives a size in window units, and the page is as wide in CSS pixels: the two
     // differ on a display scaled above 100 %.
@@ -302,11 +303,11 @@ TEST_F(EditorTest, FitsTheMinimumAndDefaultSizesInEveryState)
     };
     ViewRect minimum(0, 0, 0, 0);
     editor->checkSizeConstraint(&minimum);
-    const ViewRect standard(0, 0, toWindowUnits(Editor::kDefaultWidth, scale),
-                            toWindowUnits(Editor::kDefaultHeight, scale));
+    const ViewRect standard(0, 0, toWindowUnits(EditorCore::kDefaultWidth, scale),
+                            toWindowUnits(EditorCore::kDefaultHeight, scale));
     const std::array sizes{
-        Size{.name = "the minimum size", .window = minimum, .cssWidth = Editor::kMinimumWidth},
-        Size{.name = "the default size", .window = standard, .cssWidth = Editor::kDefaultWidth},
+        Size{.name = "the minimum size", .window = minimum, .cssWidth = EditorCore::kMinimumWidth},
+        Size{.name = "the default size", .window = standard, .cssWidth = EditorCore::kDefaultWidth},
     };
     for (Size size : sizes) {
         ASSERT_EQ(editor->onSize(&size.window), kResultTrue);
@@ -329,7 +330,7 @@ TEST_F(EditorTest, FitsTheMinimumAndDefaultSizesInEveryState)
             }
             EXPECT_EQ(evaluate(view, fit::kOverflowScript), "")
                 << state.name << " at " << size.name;
-            EXPECT_LE(std::stoi(evaluate(view, fit::kChromeScript)), Editor::kChromeHeight)
+            EXPECT_LE(std::stoi(evaluate(view, fit::kChromeScript)), EditorCore::kChromeHeight)
                 << state.name << " at " << size.name;
         }
     }
@@ -347,22 +348,22 @@ TEST_F(EditorTest, ClosesTheEditorWhenTheHostRemovesTheView)
     std::vector<std::string> received;
     auto editor = makeEditor(received);
     ASSERT_EQ(attach(window, *editor), kResultTrue);
-    EXPECT_TRUE(editor->workerRunning());
-    ASSERT_NE(editor->webView(), nullptr);
-    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->webView()); }, kPageTimeout));
+    EXPECT_TRUE(editor->core().workerRunning());
+    ASSERT_NE(editor->core().webView(), nullptr);
+    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->core().webView()); }, kPageTimeout));
     EXPECT_NE(GetWindow(window, GW_CHILD), nullptr) << "the web view, in the host's window";
 
     EXPECT_EQ(editor->removed(), kResultOk);
-    EXPECT_FALSE(editor->workerRunning());
-    EXPECT_FALSE(editor->analyzerAllocated());
-    EXPECT_EQ(editor->webView(), nullptr);
+    EXPECT_FALSE(editor->core().workerRunning());
+    EXPECT_FALSE(editor->core().analyzerAllocated());
+    EXPECT_EQ(editor->core().webView(), nullptr);
     EXPECT_EQ(GetWindow(window, GW_CHILD), nullptr)
         << "nothing of the editor's left in the host's window";
 
     ASSERT_EQ(attach(window, *editor), kResultTrue);
-    EXPECT_TRUE(editor->workerRunning());
-    ASSERT_NE(editor->webView(), nullptr);
-    EXPECT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->webView()); }, kPageTimeout))
+    EXPECT_TRUE(editor->core().workerRunning());
+    ASSERT_NE(editor->core().webView(), nullptr);
+    EXPECT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->core().webView()); }, kPageTimeout))
         << "the page loads again";
     EXPECT_EQ(editor->removed(), kResultOk);
     DestroyWindow(window);
