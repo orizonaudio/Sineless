@@ -818,6 +818,47 @@ TEST_F(EditorTest, ExplainsWhenTheBrowserExits)
     DestroyWindow(window);
 }
 
+// The tests' views keep their profiles in a folder of their own (EditorWindowTest), so that ending
+// their browser, as the test above does, never stops an editor a host has open on the machine:
+// here one opened in another folder, as the user's own profile is.
+TEST_F(EditorTest, EndingTheTestsBrowserLeavesAHostsEditorRunning)
+{
+    const std::wstring hostsProfiles = testing::testProfilesFolder() + L" host";
+    setProfilesFolderForTests(hostsProfiles);
+    HWND hostWindow = makeWindow();
+    std::vector<std::string> hostReceived;
+    auto host = makeBareView(hostReceived);
+    attach(hostWindow, *host);
+    setProfilesFolderForTests(testing::testProfilesFolder());
+    WebView& hostView = *host->core.webView();
+    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(hostView); }, kPageTimeout));
+
+    HWND window = makeWindow();
+    std::vector<std::string> received;
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
+    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
+    HWND container = FindWindowExW(window, nullptr, L"OrizonSinelessWebViewHost", nullptr);
+    ASSERT_TRUE(terminateProcessForTests(view, true));
+    ASSERT_TRUE(pumpUntil(
+        [&] {
+            std::array<wchar_t, 512> buffer{};
+            GetWindowTextW(container, buffer.data(), static_cast<int>(buffer.size()));
+            return std::wstring_view(buffer.data()).find(L"stopped") != std::wstring_view::npos;
+        },
+        std::chrono::seconds(20)))
+        << "the test's browser exited";
+
+    HWND hostContainer = FindWindowExW(hostWindow, nullptr, L"OrizonSinelessWebViewHost", nullptr);
+    EXPECT_EQ(GetWindowTextLengthW(hostContainer), 0) << "the host's editor says nothing stopped";
+    EXPECT_TRUE(hasSnapshot(hostView)) << "the host's editor still runs";
+    editor->close();
+    DestroyWindow(window);
+    host->close();
+    DestroyWindow(hostWindow);
+}
+
 TEST_F(EditorTest, ExplainsWhenTheEngineIsUnavailable)
 {
     HWND window = makeWindow();

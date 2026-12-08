@@ -6,6 +6,7 @@
 
 #include "editor/EditorCore.h"
 #include "editor/WebView.h"
+#include "win/WebViewWinTesting.h"
 
 // windows.h first: the other Windows headers depend on it.
 // clang-format off
@@ -13,6 +14,7 @@
 #include <windows.h>
 // clang-format on
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <functional>
 #include <gtest/gtest.h>
@@ -41,6 +43,15 @@ inline bool pumpUntil(const std::function<bool()>& condition, std::chrono::milli
     return condition();
 }
 
+// Where the tests keep their WebView2 profiles: a folder of their own in the user's temporary
+// folder, kept between runs so that WebView2 starts there as fast as in a used profile.
+inline std::wstring testProfilesFolder()
+{
+    std::array<wchar_t, MAX_PATH + 1> temporary{};
+    const DWORD length = GetTempPathW(static_cast<DWORD>(temporary.size()), temporary.data());
+    return std::wstring(temporary.data(), length) + L"Sineless tests";
+}
+
 // Runs the enclosed code in the given DPI awareness, as a host opening its plugin window.
 class ScopedDpiAwareness
 {
@@ -64,6 +75,8 @@ protected:
     {
         // WebView2 runs in a single-threaded apartment, like a host's UI thread.
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        // Never the user's profiles: some tests end their browser, which a host's editors share.
+        editor::setProfilesFolderForTests(testProfilesFolder());
         WNDCLASSEXW windowClass{};
         windowClass.cbSize = sizeof(windowClass);
         windowClass.lpfnWndProc = &EditorWindowTest::windowProcedure;

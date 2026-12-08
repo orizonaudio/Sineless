@@ -338,25 +338,44 @@ std::wstring& browserFolderForTests()
 // Increase whenever the environment options (scheme registration, arguments) change.
 constexpr int kProfileVersion = 1;
 
-std::wstring userDataFolder(HWND parent)
+// Where the profiles are kept for tests; empty: the user's local application data.
+std::wstring& profilesFolderForTests()
 {
+    static std::wstring folder;
+    return folder;
+}
+
+std::wstring profilesFolder()
+{
+    if (!profilesFolderForTests().empty()) {
+        return profilesFolderForTests();
+    }
     PWSTR localAppData = nullptr;
     std::wstring folder;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localAppData))) {
-        folder = std::wstring(localAppData) + L"\\Orizon Audio\\Sineless\\WebView2-" +
-                 std::to_wstring(kProfileVersion);
-        switch (GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(parent))) {
-        case DPI_AWARENESS_UNAWARE:
-            folder += L"-Unaware";
-            break;
-        case DPI_AWARENESS_SYSTEM_AWARE:
-            folder += L"-SystemAware";
-            break;
-        default:
-            break;
-        }
+        folder = std::wstring(localAppData) + L"\\Orizon Audio\\Sineless";
     }
     CoTaskMemFree(localAppData);
+    return folder;
+}
+
+std::wstring userDataFolder(HWND parent)
+{
+    std::wstring folder = profilesFolder();
+    if (folder.empty()) {
+        return folder;
+    }
+    folder += L"\\WebView2-" + std::to_wstring(kProfileVersion);
+    switch (GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(parent))) {
+    case DPI_AWARENESS_UNAWARE:
+        folder += L"-Unaware";
+        break;
+    case DPI_AWARENESS_SYSTEM_AWARE:
+        folder += L"-SystemAware";
+        break;
+    default:
+        break;
+    }
     return folder;
 }
 
@@ -1366,6 +1385,11 @@ void setSchemeRegistrationForTests(bool registered)
 void setBrowserFolderForTests(std::wstring folder)
 {
     browserFolderForTests() = std::move(folder);
+}
+
+void setProfilesFolderForTests(std::wstring folder)
+{
+    profilesFolderForTests() = std::move(folder);
 }
 
 void setPointerControlForTests(PointerControl* physical, std::function<bool()> shiftDown,
