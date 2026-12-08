@@ -163,7 +163,6 @@ describe.skipIf(!pwsh)("check.ps1", () => {
   const skips = variables(
     ["SKIP_PERFORMANCE", "1"],
     ["SKIP_FORMAT", "1"],
-    ["SKIP_APP_TESTS", "1"],
     ["SKIP_TYPESCRIPT", "1"],
   );
   test.each([
