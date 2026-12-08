@@ -60,17 +60,15 @@ engine::HostTimeline hostTimeline(const ProcessContext* context) noexcept ORIZON
     return host;
 }
 
-// Saved states are a few hundred bytes; anything far larger is not ours.
-constexpr std::size_t kMaxStateSize = std::size_t{1} << 20U;
-
-// Reads the stream up to its end or a failed read. A read that reports more than it was asked for
-// counts as failed: nothing it left in the buffer can be trusted.
+// Reads the stream up to its end, a failed read or the most a state of ours holds
+// (engine::kMaxStateBytes). A read that reports more than it was asked for counts as failed:
+// nothing it left in the buffer can be trusted.
 std::string readAll(IBStream* stream)
 {
     std::string text;
     std::array<char, 4096> buffer{};
     int32 bytesRead = 0;
-    while (text.size() < kMaxStateSize &&
+    while (text.size() < engine::kMaxStateBytes &&
            stream->read(buffer.data(), static_cast<int32>(buffer.size()), &bytesRead) ==
                kResultOk &&
            bytesRead > 0 && static_cast<std::size_t>(bytesRead) <= buffer.size()) {
@@ -166,9 +164,7 @@ tresult PLUGIN_API Processor::getState(IBStream* state)
         return kInvalidArgument;
     }
     try {
-        const std::string text =
-            engine::serializeState(engineState->settings().get(), engineState->editorSize());
-        return writeAll(state, text);
+        return writeAll(state, engine::saveState(*engineState));
     } catch (...) {
         return kInternalError;
     }
@@ -180,10 +176,7 @@ tresult PLUGIN_API Processor::setState(IBStream* state)
         return kInvalidArgument;
     }
     try {
-        engine::SavedState saved = engine::deserializeState(readAll(state));
-        engineState->settings().replace(saved.settings);
-        // An open editor keeps its size: this one applies when it opens next.
-        engineState->setEditorSize(saved.editorSize);
+        engine::loadState(*engineState, readAll(state));
         return kResultOk;
     } catch (...) {
         return kInternalError;

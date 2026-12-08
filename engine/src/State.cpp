@@ -1,5 +1,6 @@
 #include "engine/State.h"
 
+#include "engine/Engine.h"
 #include "engine/SettingJson.h"
 
 #include <algorithm>
@@ -190,6 +191,18 @@ SavedState deserializeState(std::string_view text) noexcept
         return SavedState{};
     }
     return saved;
+}
+
+std::string saveState(const Engine& engine)
+{
+    return serializeState(engine.settings().get(), engine.editorSize());
+}
+
+void loadState(Engine& engine, std::string_view text)
+{
+    const SavedState saved = deserializeState(text);
+    engine.settings().replace(saved.settings);
+    engine.setEditorSize(saved.editorSize);
 }
 
 } // namespace orizon::engine

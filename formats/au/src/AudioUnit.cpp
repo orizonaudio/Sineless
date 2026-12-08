@@ -164,8 +164,7 @@ OSStatus AudioUnit::SaveState(CFPropertyListRef* outData)
     }
     // The SDK's state is a mutable dictionary it has just made.
     auto* dictionary = static_cast<CFMutableDictionaryRef>(const_cast<void*>(*outData));
-    const std::string json =
-        engine::serializeState(engineState->settings().get(), engineState->editorSize());
+    const std::string json = engine::saveState(*engineState);
     CFDataRef data = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(json.data()),
                                   static_cast<CFIndex>(json.size()));
     if (data == nullptr) {
@@ -192,16 +191,13 @@ OSStatus AudioUnit::RestoreState(CFPropertyListRef plist)
         std::string json;
         if (value != nullptr && CFGetTypeID(value) == CFDataGetTypeID()) {
             const auto* data = static_cast<CFDataRef>(value);
-            if (CFDataGetLength(data) <= kMaxStateBytes) {
+            if (CFDataGetLength(data) <= static_cast<CFIndex>(engine::kMaxStateBytes)) {
                 json.assign(reinterpret_cast<const char*>(CFDataGetBytePtr(data)),
                             static_cast<std::size_t>(CFDataGetLength(data)));
             }
         }
         // Missing, of the wrong type, too large or unreadable: every default, as in VST3.
-        engine::SavedState saved = engine::deserializeState(json);
-        engineState->settings().replace(saved.settings);
-        // An open editor keeps its size: this one applies when it opens next.
-        engineState->setEditorSize(saved.editorSize);
+        engine::loadState(*engineState, json);
     } catch (...) {
         return kAudioUnitErr_InvalidPropertyValue;
     }

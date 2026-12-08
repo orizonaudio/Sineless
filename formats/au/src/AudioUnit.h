@@ -60,8 +60,6 @@ public:
     [[nodiscard]] const std::shared_ptr<engine::Engine>& engine() const { return engineState; }
 
     static constexpr const char* kStateKey = "sineless";
-    // Saved states are a few hundred bytes; anything far larger is not ours.
-    static constexpr CFIndex kMaxStateBytes = CFIndex{1024} * 1024;
 
 private:
     // The host's musical position for the block, from its callbacks (AU's process context).

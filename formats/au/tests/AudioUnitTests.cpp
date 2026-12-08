@@ -790,8 +790,7 @@ TEST(AudioUnit, LoadsEveryGoldenState)
 TEST(AudioUnit, LoadsDefaultsFromAnUnreadableEntry)
 {
     CFDataRef garbled = dataOf("{ not json");
-    CFDataRef oversized =
-        dataOf(savedAndPaddedTo(static_cast<std::size_t>(AudioUnit::kMaxStateBytes) + 1));
+    CFDataRef oversized = dataOf(savedAndPaddedTo(engine::kMaxStateBytes + 1));
     CFStringRef wrongType = CFStringCreateWithCString(
         nullptr, engine::serializeState(notDefaults()).c_str(), kCFStringEncodingUTF8);
     for (const CFTypeRef entry : std::vector<CFTypeRef>{nullptr, garbled, oversized, wrongType}) {
@@ -818,8 +817,7 @@ TEST(AudioUnit, LoadsAStateAtTheSizeLimit)
     Instance instance(host);
     ASSERT_EQ(instance.open(48000.0, 2, 2), noErr);
     CFPropertyListRef saved = instance.saveState();
-    CFDataRef atLimit =
-        dataOf(savedAndPaddedTo(static_cast<std::size_t>(AudioUnit::kMaxStateBytes)));
+    CFDataRef atLimit = dataOf(savedAndPaddedTo(engine::kMaxStateBytes));
     CFPropertyListRef state = withEntry(saved, atLimit);
     ASSERT_EQ(instance.restoreState(state), noErr);
     EXPECT_EQ(instance.engine()->settings().get(), notDefaults());
