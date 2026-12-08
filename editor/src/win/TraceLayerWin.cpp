@@ -208,7 +208,9 @@ struct State final : TraceLayerCore::Surface
 
     // Test seams.
     std::atomic<bool> removeDevice{false};
-    std::atomic<bool> removeInRenderer{false};
+    std::atomic<bool> refuseMemory{false};
+    std::atomic<bool> reportRemoved{false};
+    std::atomic<int> rendererFailures{0};
     // The rate of the display a test says the editor is on now; 0: the one its window is on.
     std::atomic<double> toldDisplayHertz{0.0};
     std::atomic<bool> failDeviceCreation{false};
@@ -398,17 +400,21 @@ TraceLayerCore::Surface::Drawn State::draw(const Drawing& drawing)
         bufferWidth = width;
         bufferHeight = height;
     }
-    const bool toldRemoved = removeInRenderer.exchange(false);
+    const bool refuse = refuseMemory.load();
+    renderer->refuseCoverageTargetsForTesting(refuse);
+    renderer->refuseFrameBuffersForTesting(refuse);
     const auto drawn =
-        toldRemoved
-            ? D3D11TraceRenderer::Result::kOutOfMemory
-            : renderer->draw(context.Get(), targetView.Get(), static_cast<std::uint32_t>(width),
-                             static_cast<std::uint32_t>(height), drawing.frame, *drawing.view,
-                             ratio, true, drawing.barcode);
+        renderer->draw(context.Get(), targetView.Get(), static_cast<std::uint32_t>(width),
+                       static_cast<std::uint32_t>(height), drawing.frame, *drawing.view, ratio,
+                       true, drawing.barcode);
     if (drawn != D3D11TraceRenderer::Result::kDrawn) {
+        rendererFailures.fetch_add(1);
         // A removed or reset device refuses the renderer's buffers and textures as a device
-        // short of memory does: it is made again, and only refused memory stops native drawing.
-        if (toldRemoved || device->GetDeviceRemovedReason() != S_OK) {
+        // short of memory does: the device says which. Removed, it is made again; only memory
+        // refused to a working device stops native drawing.
+        const HRESULT removed =
+            reportRemoved.load() ? DXGI_ERROR_DEVICE_REMOVED : device->GetDeviceRemovedReason();
+        if (removed != S_OK) {
             dropDevice();
             return {.result = Result::kFailed};
         }
@@ -637,9 +643,15 @@ public:
     {
         return state->displayHertz.load();
     }
-    void removeDeviceForTesting(bool inTheRenderer) override
+    void removeDeviceForTesting() override { state->removeDevice.store(true); }
+    void refuseGraphicsMemoryForTesting(bool refuse) override { state->refuseMemory.store(refuse); }
+    void reportDeviceRemovedForTesting(bool removed) override
     {
-        (inTheRenderer ? state->removeInRenderer : state->removeDevice).store(true);
+        state->reportRemoved.store(removed);
+    }
+    [[nodiscard]] int rendererFailuresForTesting() const override
+    {
+        return state->rendererFailures.load();
     }
     void moveToDisplayForTesting(double hertz) override { state->toldDisplayHertz.store(hertz); }
     [[nodiscard]] std::uint64_t wakesForTesting() const override

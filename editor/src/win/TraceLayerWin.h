@@ -103,9 +103,15 @@ public:
     [[nodiscard]] virtual LayerBox boxForTesting() const = 0;
     // The display the layer waits on, as a count of the times it has changed, and its rate.
     [[nodiscard]] virtual double displayHertzForTesting() const = 0;
-    // The next present fails as a removed device does; or, `inTheRenderer`, the next picture's
-    // drawing does, as when the renderer is the first to find the device gone.
-    virtual void removeDeviceForTesting(bool inTheRenderer = false) = 0;
+    // The next present fails as a removed device does.
+    virtual void removeDeviceForTesting() = 0;
+    // While set, the renderer is refused the memory it makes its buffers and coverage targets
+    // from, as Direct3D refuses it to a device short of memory, and to a removed one.
+    virtual void refuseGraphicsMemoryForTesting(bool refuse) = 0;
+    // While set, the device says it was removed when asked, as after a driver update or a reset.
+    virtual void reportDeviceRemovedForTesting(bool removed) = 0;
+    // The pictures the renderer could not draw.
+    [[nodiscard]] virtual int rendererFailuresForTesting() const = 0;
     // The editor is on another display from now on, one of this rate: as when its window is
     // dragged to another monitor.
     virtual void moveToDisplayForTesting(double hertz) = 0;
