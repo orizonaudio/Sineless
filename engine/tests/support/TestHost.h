@@ -50,8 +50,8 @@ public:
                 const std::array<const float*, 2> channels{left.data(), right.data()};
                 engine->captureRing().write(channels.data(), track.channels,
                                             static_cast<int>(block));
-                // The project's time in seconds too, as hostTimeline in plugin/src/Processor.cpp
-                // reports it.
+                // The project's time in seconds too, as hostTimeline in
+                // formats/vst3/src/Processor.cpp reports it.
                 engine->timeline().advance({.playing = true,
                                             .positionValid = true,
                                             .quarterNotes = quarterNotes,

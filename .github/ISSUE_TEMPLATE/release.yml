@@ -43,7 +43,7 @@ body:
       label: Smoke test (HOSTS.md), in the draft's downloads
       options:
         - label: Ableton Live on macOS.
-        - label: Logic Pro or GarageBand, if the release changes anything that builds into the Audio Unit or its package (au/, editor/src/mac/, cmake/AudioUnitVersion.cmake, cmake/Branding.cmake, scripts/package.sh, scripts/validate-au.sh).
+        - label: Logic Pro or GarageBand, if the release changes anything that builds into the Audio Unit or its package (formats/au/, editor/src/mac/, cmake/AudioUnitVersion.cmake, cmake/Branding.cmake, scripts/package.sh, scripts/validate-au.sh).
         - label: A Windows host, if the release changes any Windows-only code or build setting (editor/src/win/, _WIN32 branches, Windows conditions in the CMake files, scripts/package.ps1, scripts/installer.iss, scripts/windows-env.ps1).
   - type: checkboxes
     id: protocol

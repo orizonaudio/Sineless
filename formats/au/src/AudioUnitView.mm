@@ -16,7 +16,7 @@
 #include <utility>
 
 // The classes' names come from ORIZON_AU_CLASS_PREFIX, which the build makes unique to it (see
-// au/CMakeLists.txt).
+// formats/au/CMakeLists.txt).
 #define ORIZON_JOIN_(a, b) a##b
 #define ORIZON_JOIN(a, b) ORIZON_JOIN_(a, b)
 #define ORIZON_STRING_(a) #a

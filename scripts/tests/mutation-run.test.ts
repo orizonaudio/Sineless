@@ -609,7 +609,7 @@ describe("running a share", () => {
 describe("listing several test binaries' mutants together", () => {
   test("lists every module's mutants, so that a share of the list holds some of each", () => {
     const plugin: Report = {
-      files: { "plugin/src/C.cpp": { mutants: [mutant("kill:c1")] } },
+      files: { "formats/vst3/src/C.cpp": { mutants: [mutant("kill:c1")] } },
     };
     expect(mutantIds(combine([dryRun, plugin]))).toEqual(
       [...mutantIds(dryRun), "kill:c1"].sort(),
@@ -628,7 +628,7 @@ describe("listing several test binaries' mutants together", () => {
     writeFileSync(
       plugin,
       JSON.stringify({
-        files: { "plugin/src/C.cpp": { mutants: [mutant("kill:c1")] } },
+        files: { "formats/vst3/src/C.cpp": { mutants: [mutant("kill:c1")] } },
       }),
     );
     const script = join(import.meta.dirname, "..", "mutation-run.ts");
@@ -640,7 +640,7 @@ describe("listing several test binaries' mutants together", () => {
     expect(Object.keys(printed.files)).toEqual([
       "engine/src/A.cpp",
       "engine/src/B.cpp",
-      "plugin/src/C.cpp",
+      "formats/vst3/src/C.cpp",
     ]);
   });
 });
@@ -796,7 +796,7 @@ describe("the tests' run with no mutant", () => {
     writeFileSync(
       dry,
       JSON.stringify({
-        files: { "plugin/src/C.cpp": { mutants: [mutant("kill:c1")] } },
+        files: { "formats/vst3/src/C.cpp": { mutants: [mutant("kill:c1")] } },
       }),
     );
     // Fails with no mutant: run, it would refuse the share. Share 2 of 2 holds no mutant.

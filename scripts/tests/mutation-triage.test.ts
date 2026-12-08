@@ -331,18 +331,18 @@ describe("the paths the triagers read", () => {
     ["ui/src/app.ts", "ui/src/app.ts"],
     ["/src/engine/src/Roll.cpp", "engine/src/Roll.cpp"],
     [
-      "/home/runner/work/Sineless/Sineless/plugin/src/Processor.cpp",
-      "plugin/src/Processor.cpp",
+      "/home/runner/work/Sineless/Sineless/formats/vst3/src/Processor.cpp",
+      "formats/vst3/src/Processor.cpp",
     ],
     ["../../work/Sineless/protocol/src/frame.ts", "protocol/src/frame.ts"],
     ["/x/engine/src/engine/Nested.cpp", "engine/src/engine/Nested.cpp"],
     [
-      "/Users/runner/work/Sineless/Sineless/au/src/AudioUnit.cpp",
-      "au/src/AudioUnit.cpp",
+      "/Users/runner/work/Sineless/Sineless/formats/au/src/AudioUnit.cpp",
+      "formats/au/src/AudioUnit.cpp",
     ],
     [
-      "../../../../Users/runner/work/Sineless/Sineless/au/src/AudioUnitView.mm",
-      "au/src/AudioUnitView.mm",
+      "../../../../Users/runner/work/Sineless/Sineless/formats/au/src/AudioUnitView.mm",
+      "formats/au/src/AudioUnitView.mm",
     ],
   ])("are %s as %s, a path in the repository", (from, to) => {
     expect(repositoryPath(from)).toBe(to);

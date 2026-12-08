@@ -1,5 +1,5 @@
-# The Audio Unit (AUv2, macOS only): the AU glue on Apple's AudioUnitSDK, as plugin/ is on the VST3
-# SDK, and its view around the format-free editor. The SDK target brings C++23 with it. The
+# The Audio Unit (AUv2, macOS only): the AU glue on Apple's AudioUnitSDK, as formats/vst3/ is on the
+# VST3 SDK, and its view around the format-free editor. The SDK target brings C++23 with it. The
 # component bundle that hosts load comes with the packaging; the tests register the Audio Unit in
 # their own process.
 
@@ -56,7 +56,7 @@ set_target_properties(SinelessAU PROPERTIES
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
 # Finder shows the bundle as one item only with a PkgInfo file, as for the VST3 plugin.
 add_custom_command(TARGET SinelessAU POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy ${PROJECT_SOURCE_DIR}/plugin/resource/PkgInfo
+    COMMAND ${CMAKE_COMMAND} -E copy ${PROJECT_SOURCE_DIR}/formats/vst3/resource/PkgInfo
         $<TARGET_BUNDLE_CONTENT_DIR:SinelessAU>/PkgInfo
     VERBATIM)
 

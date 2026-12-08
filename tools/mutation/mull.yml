@@ -6,7 +6,7 @@ mutators:
 includePaths:
   - ".*/engine/src/.*"
   - ".*/engine/include/.*"
-  - ".*/plugin/src/.*"
+  - ".*/formats/vst3/src/.*"
   - ".*/editor/src/.*"
   - ".*/editor/include/.*"
 excludePaths:

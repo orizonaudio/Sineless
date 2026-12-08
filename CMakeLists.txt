@@ -36,9 +36,9 @@ add_subdirectory(protocol)
 add_subdirectory(engine)
 if(NOT ORIZON_ENGINE_ONLY)
     add_subdirectory(editor)
-    add_subdirectory(plugin)
+    add_subdirectory(formats/vst3)
     if(APPLE)
-        add_subdirectory(au) # The Audio Unit, on Apple's AudioUnitSDK.
+        add_subdirectory(formats/au) # The Audio Unit, on Apple's AudioUnitSDK.
     endif()
 endif()
 if(ORIZON_FUZZ OR BUILD_TESTING)

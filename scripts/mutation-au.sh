@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Mutation testing of the Audio Unit (macOS): Mull builds the Audio Unit's tests with every mutant
-# in au/src compiled in (tools/mutation/mull-au.yml), and each mutant runs against au_tests, then,
-# while none has noticed it, au_view_tests and au_component_tests (which loads the component, built
-# with the same mutants); each stops at its first failing test. A mutant none notices marks code
-# that no test checks. With a base revision, only the au/src lines changed since it are mutated,
-# as on a pull request (and nothing is built when none changed); without, all of au/src, a few
-# minutes:
+# in formats/au/src compiled in (tools/mutation/mull-au.yml), and each mutant runs against au_tests,
+# then, while none has noticed it, au_view_tests and au_component_tests (which loads the component,
+# built with the same mutants); each stops at its first failing test. A mutant none notices marks
+# code that no test checks. With a base revision, only the formats/au/src lines changed since it are
+# mutated, as on a pull request (and nothing is built when none changed); without, all of
+# formats/au/src, a few minutes:
 #   scripts/mutation-au.sh [base revision, e.g. origin/main]
-# Mull lists the mutants au_tests holds, all of au/src's but those of the component's one-call
-# entry point, src/ComponentEntry.cpp, which only the component holds (its dry run), and
+# Mull lists the mutants au_tests holds, all of formats/au/src's but those of the component's
+# one-call entry point, src/ComponentEntry.cpp, which only the component holds (its dry run), and
 # scripts/mutation-run.ts runs them one at a time (the view's tests share the window server), each
 # test binary stopped at a limit from its tests' time with no mutant, and every result written within
 # MUTATION_DEADLINE seconds of the run's start (default: none), the tests' run with no mutant
@@ -31,7 +31,7 @@ mkdir -p "$out"
 config="$root/tools/mutation/mull-au.yml"
 if [[ -n "$base" ]]; then
     from="$(git merge-base "$base" HEAD)"
-    if git diff --quiet "$from" -- au/src; then
+    if git diff --quiet "$from" -- formats/au/src; then
         printf '## Mutation testing (Audio Unit)\n\nNo Audio Unit source lines changed since %s.\n' \
             "$base" > "$out/summary.md"
         cat "$out/summary.md"
@@ -42,7 +42,7 @@ if [[ -n "$base" ]]; then
     config="$out/mull.yml"
     # Mull is given the base with the files added since it held empty, as its diff leaves out
     # files the base lacks (scripts/mutation-base.ts).
-    diffBase="$(node scripts/mutation-base.ts "$from" au/src)"
+    diffBase="$(node scripts/mutation-base.ts "$from" formats/au/src)"
     { cat tools/mutation/mull-au.yml; echo "gitDiffRef: $diffBase"; echo "gitProjectRoot: $root"; } \
         > "$config"
 fi

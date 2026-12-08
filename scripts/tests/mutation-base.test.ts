@@ -29,20 +29,20 @@ const write = (path: string, text: string) => {
   writeFileSync(join(repository ?? "", path), text);
 };
 
-// A repository whose first commit, the base, holds au/src/Old.cpp; the second changes it, adds
-// au/src/New.mm and renames engine/src/A.cpp to engine/src/B.cpp.
+// A repository whose first commit, the base, holds formats/au/src/Old.cpp; the second changes it,
+// adds formats/au/src/New.mm and renames engine/src/A.cpp to engine/src/B.cpp.
 const pullRequest = () => {
   repository = mkdtempSync(join(tmpdir(), "mutation-base-"));
   git("init", "-q");
   git("config", "user.email", "test@example.com");
   git("config", "user.name", "Test");
-  write("au/src/Old.cpp", "int a = 0;\n");
+  write("formats/au/src/Old.cpp", "int a = 0;\n");
   write("engine/src/A.cpp", "int b = 0;\n");
   git("add", ".");
   git("commit", "-q", "-m", "Base");
   const base = git("rev-parse", "HEAD");
-  write("au/src/Old.cpp", "int a = 1;\n");
-  write("au/src/New.mm", "int c = 0;\nint d = 0;\n");
+  write("formats/au/src/Old.cpp", "int a = 1;\n");
+  write("formats/au/src/New.mm", "int c = 0;\nint d = 0;\n");
   git("mv", "engine/src/A.cpp", "engine/src/B.cpp");
   git("add", ".");
   git("commit", "-q", "-m", "Change");
@@ -66,9 +66,12 @@ const inTree = (commit: string, path: string) => {
 describe("the base Mull compares the changed lines with", () => {
   test("holds each file added since the real base, empty, so every line of a new file is a changed line", () => {
     const base = pullRequest();
-    expect(inTree(base, "au/src/New.mm")).toBeUndefined();
+    expect(inTree(base, "formats/au/src/New.mm")).toBeUndefined();
     expect(
-      inTree(mullBase(base, ["au/src"], repository), "au/src/New.mm"),
+      inTree(
+        mullBase(base, ["formats/au/src"], repository),
+        "formats/au/src/New.mm",
+      ),
     ).toBe("");
   });
 
@@ -76,16 +79,16 @@ describe("the base Mull compares the changed lines with", () => {
   // object, and miss every cached one, although nothing it compiles changed.
   test("gives the same commit for the same base and added files on every run", async () => {
     const base = pullRequest();
-    const first = mullBase(base, ["au/src"], repository);
+    const first = mullBase(base, ["formats/au/src"], repository);
     // Past git's one-second date resolution.
     await new Promise((resolve) => setTimeout(resolve, 1100));
-    expect(mullBase(base, ["au/src"], repository)).toBe(first);
+    expect(mullBase(base, ["formats/au/src"], repository)).toBe(first);
   });
 
   test("holds the files the real base had as it had them, so their changed lines stay the same", () => {
     const base = pullRequest();
-    const given = mullBase(base, ["au/src"], repository);
-    expect(inTree(given, "au/src/Old.cpp")).toBe("int a = 0;\n");
+    const given = mullBase(base, ["formats/au/src"], repository);
+    expect(inTree(given, "formats/au/src/Old.cpp")).toBe("int a = 0;\n");
     expect(inTree(given, "engine/src/A.cpp")).toBe("int b = 0;\n");
   });
 
@@ -99,7 +102,10 @@ describe("the base Mull compares the changed lines with", () => {
   test("adds only files in the folders mutated", () => {
     const base = pullRequest();
     expect(
-      inTree(mullBase(base, ["engine/src"], repository), "au/src/New.mm"),
+      inTree(
+        mullBase(base, ["engine/src"], repository),
+        "formats/au/src/New.mm",
+      ),
     ).toBeUndefined();
   });
 
@@ -109,13 +115,13 @@ describe("the base Mull compares the changed lines with", () => {
     const status = git("status", "--porcelain");
     const branches = git("branch", "--list");
     expect(mullBase(base, ["protocol/src"], repository)).toBe(base);
-    mullBase(base, ["au/src"], repository);
+    mullBase(base, ["formats/au/src"], repository);
     expect(git("rev-parse", "HEAD")).toBe(head);
     expect(git("status", "--porcelain")).toBe(status);
     expect(git("branch", "--list")).toBe(branches);
-    expect(readFileSync(join(repository ?? "", "au/src/New.mm"), "utf8")).toBe(
-      "int c = 0;\nint d = 0;\n",
-    );
+    expect(
+      readFileSync(join(repository ?? "", "formats/au/src/New.mm"), "utf8"),
+    ).toBe("int c = 0;\nint d = 0;\n");
   });
 
   test("is made where git knows no author, as on a CI runner", () => {
@@ -124,7 +130,11 @@ describe("the base Mull compares the changed lines with", () => {
     git("config", "--unset", "user.name");
     const given = execFileSync(
       process.execPath,
-      [join(import.meta.dirname, "..", "mutation-base.ts"), base, "au/src"],
+      [
+        join(import.meta.dirname, "..", "mutation-base.ts"),
+        base,
+        "formats/au/src",
+      ],
       {
         cwd: repository,
         encoding: "utf8",
@@ -143,7 +153,7 @@ describe("the base Mull compares the changed lines with", () => {
         },
       },
     ).trim();
-    expect(inTree(given, "au/src/New.mm")).toBe("");
+    expect(inTree(given, "formats/au/src/New.mm")).toBe("");
   });
 
   test("is refused without a folder, rather than adding every file in the repository", () => {

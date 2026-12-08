@@ -75,7 +75,7 @@ jobs:
           esac
           code=$(node scripts/changed-code.ts "$range")
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "au=$(node scripts/changed-code.ts "$range" au/src)" >> "$GITHUB_OUTPUT"
+          echo "au=$(node scripts/changed-code.ts "$range" formats/au/src)" >> "$GITHUB_OUTPUT"
           if [[ "$code" == false ]]; then
             echo "Documentation only; the builds and tests are skipped." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -707,10 +707,10 @@ jobs:
   # Mutation testing of the Audio Unit lines a pull request changes (scripts/mutation-au.sh), with
   # Mull for Homebrew's LLVM 20 on macOS, as the Audio Unit builds nowhere else: a report in the job
   # summary, with warnings on the lines whose changes none of the Audio Unit's tests notices. Never
-  # a failure, and not required; pull requests that change au/src only, so that no other takes a
-  # macOS runner for it. On macos-26: Mull's macOS builds need macOS 26.5 or later, and the image's
-  # Xcode has the macOS 26 SDK that Clang 20 builds against. The whole of au/src runs in minutes,
-  # so the mutants are not shared out. Each test binary is stopped at a limit from its own tests'
+  # a failure, and not required; pull requests that change formats/au/src only, so that no other
+  # takes a macOS runner for it. On macos-26: Mull's macOS builds need macOS 26.5 or later, and the
+  # image's Xcode has the macOS 26 SDK that Clang 20 builds against. The whole of formats/au/src runs
+  # in minutes, so the mutants are not shared out. Each test binary is stopped at a limit from its own tests'
   # time with no mutant, measured on the runner first, so that a slow runner still finishes them
   # and a mutant that hangs one costs seconds, as the Audio Unit's tests take seconds. Every
   # result is written within 30 minutes of starting the tests (MUTATION_DEADLINE, the unmutated

@@ -74,7 +74,7 @@ lint() {
     # One clang-tidy per core, a few files each; xargs fails if any of them does.
     cmake --preset linux
     cmake --build --preset linux --target protocol_header
-    git ls-files -co --exclude-standard -- 'engine/*.cpp' 'editor/*.cpp' 'plugin/*.cpp' \
+    git ls-files -co --exclude-standard -- 'engine/*.cpp' 'editor/*.cpp' 'formats/vst3/*.cpp' \
         ':!editor/src/mac/*' ':!editor/src/win/*' ':!editor/tests/*Win.cpp' |
         xargs -P "$jobs" -n 4 "$LLVM_BIN/clang-tidy" -p build/linux --quiet
 }

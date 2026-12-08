@@ -88,7 +88,7 @@ const shared = [
     (path) => path.endsWith(".cpp") && !path.startsWith("engine/tests/fuzz/"),
     true,
   ),
-  ...sources("plugin/tests", (path) => path.endsWith(".cpp")),
+  ...sources("formats/vst3/tests", (path) => path.endsWith(".cpp")),
   ...sources(
     "editor/tests",
     (path) => path.endsWith(".cpp") && !path.endsWith("Win.cpp"),
@@ -99,7 +99,7 @@ const shared = [
 const macOnly = [
   ...sources("editor/tests", (path) => path.endsWith(".mm")),
   ...sources(
-    "au/tests",
+    "formats/au/tests",
     (path) => path.endsWith(".cpp") || path.endsWith(".mm"),
   ),
 ];

@@ -3,7 +3,7 @@
 mutators:
   - cxx_all
 includePaths:
-  - ".*/au/src/.*"
+  - ".*/formats/au/src/.*"
 excludePaths:
   - ".*/_deps/.*"
   - ".*/tests/.*"
