@@ -46,6 +46,7 @@ add_library(editor_core STATIC
     src/TraceGeometry.cpp
     src/TraceView.cpp
     src/Transport.cpp
+    src/WakeGrid.cpp
     ${embeddedAssetData}
 )
 target_include_directories(editor_core PUBLIC include PRIVATE src)
@@ -84,9 +85,11 @@ if(BUILD_TESTING)
         tests/TraceGeometryTests.cpp
         tests/TraceViewTests.cpp
         tests/TransportTests.cpp
+        tests/WakeGridTests.cpp
     )
     target_compile_definitions(editor_tests
         PRIVATE ORIZON_PROTOCOL_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/protocol/tests/data"
+                ORIZON_EDITOR_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
                 ORIZON_RECORDINGS_DIR="${PROJECT_SOURCE_DIR}/protocol/tests/data/sessions"
                 ORIZON_TEST_BRAND_MARK="${PROJECT_SOURCE_DIR}/ui/src/brand/mark.svg")
     # tests/support: BareView, the editor with no plugin format around it.
