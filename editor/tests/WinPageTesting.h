@@ -67,6 +67,23 @@ private:
     DPI_AWARENESS_CONTEXT previous;
 };
 
+// Gives editors `scale` in place of the display's while it lives
+// (EditorCore::setDisplayScaleForTests); 0 leaves them the display's own.
+class ScopedDisplayScale
+{
+public:
+    explicit ScopedDisplayScale(double scale)
+    {
+        if (scale > 0.0) {
+            editor::EditorCore::setDisplayScaleForTests(
+                [scale](void* /*window*/) { return scale; });
+        }
+    }
+    ~ScopedDisplayScale() { editor::EditorCore::setDisplayScaleForTests({}); }
+    ScopedDisplayScale(const ScopedDisplayScale&) = delete;
+    ScopedDisplayScale& operator=(const ScopedDisplayScale&) = delete;
+};
+
 // A test with a host's window to open the editor in.
 class EditorWindowTest : public ::testing::Test
 {

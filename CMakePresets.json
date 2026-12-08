@@ -592,7 +592,7 @@
       },
       "filter": {
         "include": {
-          "name": "^EditorTest\\."
+          "name": "^(EditorTest\\.|Scales/ScaledEditorTest\\.)"
         }
       },
       "environment": {
