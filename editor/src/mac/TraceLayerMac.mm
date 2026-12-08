@@ -83,9 +83,9 @@ void Shared::lost()
 }
 
 // Runs `block` on the render thread, between callbacks. The core's own calls do nothing once the
-// layer has stopped.
-// NOLINTNEXTLINE(performance-unnecessary-value-param): captured by the block, which captures a
-// C++ reference as a reference.
+// layer has stopped. `state` comes by value: the block captures it, and it would capture a C++
+// reference as a reference.
+// NOLINTNEXTLINE(performance-unnecessary-value-param)
 void perform(std::shared_ptr<Shared> state, void (^block)(Shared& shared))
 {
     CFRunLoopPerformBlock(state->runLoop, kCFRunLoopDefaultMode, ^{
