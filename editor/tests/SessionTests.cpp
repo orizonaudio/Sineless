@@ -571,6 +571,23 @@ TEST_F(SessionTest, ForwardsViewCommandsToTheAnalyzer)
     EXPECT_NE(flags & static_cast<std::uint8_t>(protocol::FrameFlag::kFrozen), 0);
 }
 
+// A page that misbehaves and asks for a trace area far wider than any display gets no more
+// columns than the cap, so the analyser's buffers stay bounded; the widest display there is gets
+// every column it has.
+TEST_F(SessionTest, CapsTheTraceWidthAPageCanAskFor)
+{
+    session.receive(example("hello"));
+    nlohmann::json viewport = example("viewport");
+    viewport["viewWidth"] = 7680; // An 8K display,
+    viewport["pixelRatio"] = 2;   // at twice its density.
+    session.receive(viewport);
+    EXPECT_EQ(producedPointCount(), 15360u) << "the widest display, whole";
+
+    viewport["viewWidth"] = 1e9;
+    session.receive(viewport);
+    EXPECT_EQ(producedPointCount(), Session::kMaxColumns) << "far wider than any display";
+}
+
 TEST_F(SessionTest, ForwardsTheViewToTheAnalyzer)
 {
     engine.settings().set(SettingId::kTriggerSpan, 0.1);
