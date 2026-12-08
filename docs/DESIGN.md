@@ -1159,7 +1159,8 @@ The editor hosts its page in the system's webview through its own thin wrapper p
   `%LOCALAPPDATA%\Orizon Audio\Sineless\WebView2-<n>`. Views sharing a folder share one browser
   process, which refuses views with other environment options or another DPI awareness: `<n>`
   changes with the options, and DPI-unaware host windows (Live's Auto-Scale) get a folder of
-  their own.
+  their own. The editor tests keep theirs under `%TEMP%\Sineless tests`, so that the tests that
+  end their browser never stop an editor a host has open on the same machine.
 - **No flash.** The panel colour is also the webview's native background.
 - **Native traces (macOS 14+, AD-30).** The web view stops painting its background
   (`drawsBackground`) and the page's own stylesheet makes it transparent over the screen; the trace

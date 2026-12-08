@@ -26,6 +26,12 @@ void setStartUrlForTests(std::string url);
 // from 110 do; unregistered, they keep a profile of their own.
 void setSchemeRegistrationForTests(bool registered);
 
+// For tests: the folder views created from now on keep their WebView2 profiles in, in place of the
+// user's (%LOCALAPPDATA%\Orizon Audio\Sineless); empty for the user's. A profile has one browser
+// process, shared by every view that uses it, so tests in a folder of their own never end the
+// browser of an editor open in a host, nor leave their data in the installed plugin's profile.
+void setProfilesFolderForTests(std::wstring folder);
+
 // For tests: ends the view's renderer process, or its whole browser, as a crash would. False if
 // the view has not started or the process could not be found.
 bool terminateProcessForTests(WebView& view, bool browser);
