@@ -260,13 +260,13 @@ OSStatus AudioUnit::ProcessBufferLists(AudioUnitRenderActionFlags& ioActionFlags
     const bool silent = (ioActionFlags & kAudioUnitRenderAction_OutputIsSilence) != 0;
     const std::uint64_t silentChannels = silent ? ~std::uint64_t{0} : 0;
     const auto count = static_cast<int>(std::min<UInt32>(channels, sources.size()));
-    engine::captureBlock(engineState->captureRing(), sources.data(), count, silentChannels,
-                         static_cast<int>(frames));
-    if (frames > 0) {
-        engineState->stampBlock(!offlineRender.load(std::memory_order_relaxed));
-    }
+    // An offline render runs at no steady rate: its blocks are not paced.
+    const auto stamping =
+        engine::BlockStamping::now(!offlineRender.load(std::memory_order_relaxed));
     const double sampleRate = GetSampleRate();
-    engineState->timeline().advance(hostTimeline(sampleRate), static_cast<int>(frames), sampleRate);
+    engineState->recordBlock(
+        sources.data(), count, silentChannels, static_cast<int>(frames), stamping, sampleRate,
+        [&]() noexcept ORIZON_NONBLOCKING { return hostTimeline(sampleRate); });
     return noErr;
 }
 

@@ -28,6 +28,37 @@ struct TrackInfo
     bool operator==(const TrackInfo&) const = default;
 };
 
+// How the audio thread stamps a block with its arrival (AD-29).
+struct BlockStamping
+{
+    // A format's glue, and a simulated host in real time: the time now. `paced` says the host
+    // processes in real time (not offline or ahead of time).
+    [[nodiscard]] static constexpr BlockStamping now(bool paced) noexcept
+    {
+        return {.time = Time::kNow, .nanos = 0, .paced = paced};
+    }
+    // A simulated host on its own clock.
+    [[nodiscard]] static constexpr BlockStamping at(std::uint64_t nanos, bool paced) noexcept
+    {
+        return {.time = Time::kGiven, .nanos = nanos, .paced = paced};
+    }
+    // A simulated host whose blocks arrive at no time: none is stamped.
+    [[nodiscard]] static constexpr BlockStamping none() noexcept
+    {
+        return {.time = Time::kNone, .nanos = 0, .paced = false};
+    }
+
+    enum class Time : std::uint8_t
+    {
+        kNow,
+        kGiven,
+        kNone
+    };
+    Time time = Time::kNow;
+    std::uint64_t nanos = 0;
+    bool paced = false;
+};
+
 // Everything one plugin instance shares between its audio thread and its editor.
 // Each format's glue creates it (the VST3 processor, the Audio Unit); the editor reaches it
 // through an in-process handle (EngineRegistry).
@@ -41,6 +72,26 @@ public:
 
     [[nodiscard]] Timeline& timeline() { return timelineState; }
     [[nodiscard]] const Timeline& timeline() const { return timelineState; }
+
+    // Audio thread, once per block of a plugin's input, whatever the plugin format: records the
+    // block (captureBlock), stamps its arrival if it had samples, and advances the musical clock
+    // by the same number of samples, at the host's position that `readHost` returns (a
+    // HostTimeline). The host is asked last, so that what its callbacks take never delays the
+    // stamp. The capture and the clock stay in step because nothing else writes either.
+    template <typename Sample, typename ReadHost>
+    void recordBlock(const Sample* const* channels, int numChannels, std::uint64_t silentChannels,
+                     int numSamples, BlockStamping stamping, double sampleRate,
+                     ReadHost&& readHost) noexcept ORIZON_NONBLOCKING
+    {
+        captureBlock(ring, channels, numChannels, silentChannels, numSamples);
+        if (numSamples > 0 && stamping.time != BlockStamping::Time::kNone) {
+            stamp.publish({.index = ring.writeIndex(),
+                           .nanos = stamping.time == BlockStamping::Time::kNow ? monotonicNanos()
+                                                                               : stamping.nanos,
+                           .paced = stamping.paced});
+        }
+        timelineState.advance(readHost(), numSamples, sampleRate);
+    }
 
     // The right edge of each live frame produced in Trigger, Free or Beats: when it was produced
     // (monotonicNanos), the capture index it ended at, and the newest sample captured then. For

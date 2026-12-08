@@ -88,6 +88,7 @@ if(BUILD_TESTING)
         tests/PacedSweepTests.cpp
         tests/PairAnalysisTests.cpp
         tests/ReconstructionTests.cpp
+        tests/RecordBlockTests.cpp
         tests/ColumnWaveTests.cpp
         tests/ReducerTests.cpp
         tests/SettingsTests.cpp

@@ -21,8 +21,9 @@ struct BlockStampValue
     bool paced = false;
 };
 
-// The newest block's stamp. The audio thread publishes it after each block it captured; any other
-// thread reads the latest without locks (a seqlock, as Timeline's).
+// The newest block's stamp. The audio thread publishes it after each block it captured
+// (Engine::recordBlock); any other thread reads the latest without locks (a seqlock, as
+// Timeline's).
 class BlockStamp
 {
 public:
