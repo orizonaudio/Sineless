@@ -319,12 +319,17 @@ TEST(TraceLayerCore, ComesBackToTheShorterDelayAfterALatePictureWithNoFrameDropp
     layer.show();
     layer.refreshes(120);
     ASSERT_EQ(layer.core.stats().returns, 0U);
+    const double wait = layer.core.stats().returnWaitSeconds;
     layer.depth = 2; // The next picture is late.
     layer.refreshes(static_cast<int>(DelayReturn::kFirstWaitSeconds * kRate) + 60);
     EXPECT_EQ(layer.core.stats().returns, 1U);
     EXPECT_EQ(layer.depth, 1);
     layer.refreshes(120);
     EXPECT_EQ(layer.core.stats().returns, 1U) << "it holds";
+    // The return worked, so the next one waits no longer than this one did: judged by a picture
+    // drawn before it, still on its way to the screen, it would be taken for one that failed, and
+    // the traces would stay a refresh late for twice as long after every hiccup.
+    EXPECT_EQ(layer.core.stats().returnWaitSeconds, wait);
 
     int next = 1;
     for (const Layer::Seen& picture : layer.drawn) {
