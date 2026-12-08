@@ -26,7 +26,7 @@ nothing else about the change:
 
 - `review-correctness`, `review-rules` and `review-tests`, always;
 - `review-realtime`, when C++ or Objective-C++ (`.cpp`, `.cc`, `.h`, `.hpp`, `.mm`) under
-  `engine/`, `formats/vst3/` or `editor/` changed.
+  `engine/`, `formats/` or `editor/` changed.
 
 When only documentation changed (Markdown, or files under `docs/`, as in
 `scripts/changed-code.ts`), run `review-rules` alone.

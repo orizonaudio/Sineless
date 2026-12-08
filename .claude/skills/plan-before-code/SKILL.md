@@ -35,8 +35,8 @@ ask for a plan or waive one.
 
 **A light plan** is one for a change that touches only tests and their fixtures (the `tests/`
 folders), benchmarks, `scripts/`, `tools/` and `.github/workflows/`: no product code (anything in
-`engine/`, `formats/vst3/`, `editor/` or `formats/au/` outside their `tests/` and `bench/` folders,
-or in `ui/src/`), nothing in `protocol/`, nothing that builds or ships a release (`scripts/package.*`,
+`engine/`, `editor/` or a folder of `formats/` outside their `tests/` and `bench/` folders, or in
+`ui/src/`), nothing in `protocol/`, nothing that builds or ships a release (`scripts/package.*`,
 `scripts/installer.iss`, `scripts/release-*.ts`, `.github/workflows/release.yml`), no file that
 steers agents and no FR, AD or QS. Its Status line says `light`, and its review is lighter
 (section 4): the design and tests reviewers, and the real-time one when the `prior-art` skill
@@ -102,8 +102,8 @@ No open questions: ask the owner before review, not in the plan.
 2. **Review.** Launch the applicable reviewers in one message, with no `model` or `effort` on the
    call (their definitions set Sonnet 5.5 at high effort):
    - `plan-review-design`, `plan-review-rules`, `plan-review-tests`, always;
-   - `plan-review-realtime`, when the design touches `engine/`, `formats/vst3/`, `editor/` or
-     `formats/au/`, or the `prior-art` skill applied.
+   - `plan-review-realtime`, when the design touches `engine/`, `formats/` or `editor/`, or the
+     `prior-art` skill applied.
 
    For a light plan: `plan-review-design` and `plan-review-tests` only, and
    `plan-review-realtime` when the `prior-art` skill applied (a workflow's platform behaviour is

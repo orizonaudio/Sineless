@@ -1,6 +1,6 @@
 ---
 name: plan-review-realtime
-description: Plan review specialist: real-time safety, platform APIs and prior art in a plan. Used by the plan-before-code skill to review plans that touch engine/, formats/vst3/, editor/ or formats/au/, or used the prior-art skill; never a diff or a pull request.
+description: Plan review specialist: real-time safety, platform APIs and prior art in a plan. Used by the plan-before-code skill to review plans that touch engine/, formats/ or editor/, or used the prior-art skill; never a diff or a pull request.
 tools: Read, Grep, Glob, WebFetch, WebSearch
 model: claude-sonnet-5-5
 effort: high

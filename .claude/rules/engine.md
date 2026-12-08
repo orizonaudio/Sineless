@@ -1,7 +1,7 @@
 ---
 paths:
   - "engine/**"
-  - "formats/vst3/**"
+  - "formats/**"
 ---
 
 # Engine and plugin

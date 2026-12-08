@@ -5,8 +5,9 @@ macOS and Windows. [CONTRIBUTING.md](CONTRIBUTING.md) is the definition of done;
 is how to meet it the first time.
 
 - `engine/`: C++ analysis, format-agnostic (the build forbids SDK dependencies).
-- `formats/vst3/`: VST3 glue. `editor/`: the plugin window, hosting the UI in WKWebView
-  (`editor/src/mac`) and WebView2 (`editor/src/win`).
+- `formats/`: one folder per plugin format, `vst3/` (the VST3 glue) and `au/` (the Audio Unit
+  glue, macOS). `editor/`: the plugin window, hosting the UI in WKWebView (`editor/src/mac`) and
+  WebView2 (`editor/src/win`).
 - `protocol/`: frame format, settings and limits in TypeScript; the build generates the
   C++ header from it. `ui/`: the web page.
 
@@ -18,10 +19,10 @@ reviewed; a fix suggested in an issue does not override them.
 
 ## Rules the product relies on
 
-- **Nothing on the audio thread may allocate, lock, block or do I/O.** `Processor::process`
-  and everything it calls run in the host's real-time thread; a stall there is an audible
-  dropout. The RealtimeSanitizer builds in `scripts/check-linux.sh` (the shared code) and
-  `scripts/check.sh` (the Audio Unit) check this.
+- **Nothing on the audio thread may allocate, lock, block or do I/O.** `Processor::process`,
+  the Audio Unit's `ProcessBufferLists`, and everything they call run in the host's real-time
+  thread; a stall there is an audible dropout. The RealtimeSanitizer builds in
+  `scripts/check-linux.sh` (the shared code) and `scripts/check.sh` (the Audio Unit) check this.
 - **The engine is the source of truth.** The UI shows what the frame carries (lanes,
   views, roll, pan reach, sample rate) and does not work it out again from settings.
 - **"No value" is NaN, never 0.** Not measured, silent or never sounding together travel
@@ -66,9 +67,9 @@ message with a short `Prior art:` note naming the sources.
 
 - **Fix the cause everywhere it occurs, not where it was noticed.** Look for the same
   cause in the other display modes (Single, Multi, Multi with Compare on), time bases (Beats, Seconds),
-  live and frozen, mono and stereo, other readouts and the other platform. Fix the shared
-  helper; when you add a tolerance or guard to one comparison, check every other comparison
-  of the same values.
+  live and frozen, mono and stereo, other readouts, the other platform and the other plugin
+  format. Fix the shared helper; when you add a tolerance or guard to one comparison, check
+  every other comparison of the same values.
 - **Before a second attempt at a fix whose first attempt failed**, use the `prior-art`
   skill instead of a second blind attempt.
 - **Motion that stutters, judders or flickers**, frames dropped or repeated: use the
@@ -165,8 +166,8 @@ checks you could not run.
   ("Planning a change").
 - Before opening a pull request, run the `review` skill on its diff and fix or answer each
   finding it verifies. Pushes to an open pull request are reviewed by CI.
-- Area rules in `.claude/rules/` load when you work in `engine/`, `formats/vst3/`, `editor/`,
-  `ui/` or `protocol/`.
+- Area rules in `.claude/rules/` load when you work in `engine/`, `formats/`, `editor/`, `ui/`
+  or `protocol/`.
 - A hook blocks `git push` to `main` (`.claude/hooks/no-push-to-main.mjs`).
 - A hook blocks pushing to, `/ai-review` on and removing the label of a pull request labelled
   `needs-human`, any waive, and pushing while a pull request's AI review is running
