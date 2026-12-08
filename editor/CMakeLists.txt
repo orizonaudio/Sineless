@@ -63,9 +63,46 @@ if(APPLE)
                                 src/mac/UiDispatcherMac.mm src/mac/WebViewMac.mm
                                 PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 elseif(WIN32)
-    target_sources(editor_core PRIVATE src/win/DisplayScaleWin.cpp src/win/UiDispatcherWin.cpp
-                                       src/win/WebViewWin.cpp)
-    target_link_libraries(editor_core PRIVATE webview2 shlwapi shell32 ole32)
+    target_sources(editor_core PRIVATE src/win/D3D11TraceRenderer.cpp src/win/DisplayScaleWin.cpp
+                                       src/win/UiDispatcherWin.cpp src/win/WebViewWin.cpp)
+    target_link_libraries(editor_core PRIVATE webview2 shlwapi shell32 ole32 d3d11 dxgi)
+    # The trace renderer's shaders (src/win/shaders) are compiled here, when the editor is built,
+    # into headers of bytecode that D3D11TraceRenderer.cpp includes: the plugin carries no shader
+    # compiler and loads none. Only the Visual Studio generators compile .hlsl sources; with
+    # another, the headers would never be written.
+    if(NOT CMAKE_GENERATOR MATCHES "^Visual Studio")
+        message(FATAL_ERROR
+            "The Windows editor's shaders are compiled by a Visual Studio generator; "
+            "${CMAKE_GENERATOR} does not compile .hlsl sources. Configure with a Visual Studio "
+            "generator (the windows-x64 preset).")
+    endif()
+    set(traceShaderDir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+    file(MAKE_DIRECTORY ${traceShaderDir})
+    foreach(shader BandPixel BandVertex CompositePixel CompositeVertex TracePixel TraceVertex)
+        if(shader MATCHES "Vertex$")
+            set(shaderType Vertex)
+        else()
+            set(shaderType Pixel)
+        endif()
+        target_sources(editor_core PRIVATE src/win/shaders/${shader}.hlsl)
+        # Feature level 11_0's shader model. /Gis: IEEE strictness, the page's arithmetic exactly,
+        # so that a test that is false for NaN stays one (TracePixel.hlsl drops a pixel on one).
+        # The header alone: no compiled shader object beside it.
+        set_source_files_properties(src/win/shaders/${shader}.hlsl PROPERTIES
+            VS_SHADER_TYPE ${shaderType}
+            VS_SHADER_MODEL 5.0
+            VS_SHADER_ENTRYPOINT main
+            VS_SHADER_FLAGS "/Gis"
+            VS_SHADER_OUTPUT_HEADER_FILE "${traceShaderDir}/${shader}.h"
+            VS_SHADER_VARIABLE_NAME "k${shader}Shader"
+            VS_SHADER_OBJECT_FILE_NAME "")
+    endforeach()
+    # What the stages include: listed so that they show beside them, and compiled by nothing.
+    target_sources(editor_core PRIVATE src/win/shaders/Band.hlsli src/win/shaders/Fade.hlsli
+                                       src/win/shaders/Trace.hlsli)
+    set_source_files_properties(src/win/shaders/Band.hlsli src/win/shaders/Fade.hlsli
+                                src/win/shaders/Trace.hlsli PROPERTIES HEADER_FILE_ONLY TRUE)
+    target_include_directories(editor_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 else()
     target_sources(editor_core PRIVATE src/linux/PlatformLinux.cpp) # Built for the checks.
 endif()
@@ -132,7 +169,8 @@ if(BUILD_TESTING)
             ORIZON_UI_DIST="${uiOutputDir}")
         add_dependencies(editor_tests layout_probe layout_probe_old_sdk)
     elseif(WIN32)
-        target_sources(editor_tests PRIVATE tests/EditorTestsWin.cpp)
+        target_sources(editor_tests PRIVATE tests/D3D11TraceRendererTests.cpp
+                                            tests/EditorTestsWin.cpp)
     endif()
     # The editor tests run alone, though the other tests run in parallel: on Windows every
     # process's views share one WebView2 browser process, which some tests end on purpose, and a
