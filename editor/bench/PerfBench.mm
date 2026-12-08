@@ -37,9 +37,9 @@
 // changing every 0.7 s, so their matches keep moving, as with real material; --preview-fix draws
 // the sum as fixed. --view zooms in on that part of the span (0 to 1), as the page asks for when
 // the user zooms. Any limit given makes the exit code 1 when it is broken, for automated checks.
+#include "BareView.h"
 #include "bench/Scenarios.h"
 #include "bench/Signals.h"
-#include "editor/Editor.h"
 #include "editor/PresentedCounts.h"
 #include "engine/Engine.h"
 #include "engine/FreeRunning.h"
@@ -48,7 +48,6 @@
 #include "engine/SettingJson.h"
 #include "mac/TraceLayerMac.h"
 #include "mac/WebViewMacTesting.h"
-#include "pluginterfaces/gui/iplugview.h"
 
 #import <Cocoa/Cocoa.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
@@ -74,7 +73,6 @@
 #include <vector>
 
 using namespace orizon;
-using namespace Steinberg;
 
 namespace {
 
@@ -624,13 +622,12 @@ int run(const Options& options)
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
 
-        IPtr<editor::Editor> editor = owned(new editor::Editor(engines.front()));
-        ViewRect rect(0, 0, options.width, options.height);
-        editor->onSize(&rect);
+        auto editor = std::make_unique<editor::BareView>(engines.front());
+        editor->resize(options.width, options.height);
         // A host opens and closes editors from event handlers, whose autorelease pools drain.
         const auto open = [&] {
             @autoreleasepool {
-                editor->attached((__bridge void*)content, kPlatformTypeNSView);
+                editor->open((__bridge void*)content);
             }
         };
         open();
@@ -639,7 +636,7 @@ int run(const Options& options)
             // Once the page is up, send what its Preview fix button and zoom would.
             const double settle = std::min(1.0, options.warmup);
             pump(settle);
-            auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+            auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
             const auto post = [&](const nlohmann::json& message) {
                 const std::string script = "window.webkit.messageHandlers.orizon.postMessage(" +
                                            nlohmann::json(message.dump()).dump() + "); ''";
@@ -660,7 +657,7 @@ int run(const Options& options)
         if (options.latePicture > 0.0) {
             // 0.9 of a refresh: past the window server's deadline for the refresh the picture was
             // drawn for (about 0.65 of one after the callback), and in time for the next.
-            editor::Editor* shown = editor.get();
+            editor::BareView* shown = editor.get();
             const double hold =
                 0.9 / std::max(30.0, static_cast<double>(window.screen.maximumFramesPerSecond));
             late =
@@ -670,7 +667,7 @@ int run(const Options& options)
                                       static_cast<std::uint64_t>(every), 0);
             dispatch_source_set_event_handler(late, ^{
               // No web view while the editor is closed (--reopen).
-              auto* view = shown->webView();
+              auto* view = shown->core.webView();
               if (auto* layer =
                       view != nullptr ? orizon::editor::traceLayerForTests(*view) : nullptr) {
                   layer->holdCommitForTesting(hold);
@@ -693,11 +690,11 @@ int run(const Options& options)
         const std::string perfScript = "JSON.stringify(window.orizonDebug?.perf ?? "
                                        "{frameCount: window.orizonDebug?.frameCount ?? 0})";
         const auto take = [&] {
-            auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+            auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
             const std::string text = evaluate(webView, @(perfScript.c_str()));
             Snapshot snapshot;
             snapshot.page = nlohmann::json::parse(text.empty() ? "{}" : text, nullptr, false);
-            if (const auto* layer = orizon::editor::traceLayerForTests(*editor->webView())) {
+            if (const auto* layer = orizon::editor::traceLayerForTests(*editor->core.webView())) {
                 const auto stats = layer->statsForTesting();
                 snapshot.submitted = static_cast<double>(stats.submitted);
                 snapshot.presented = static_cast<double>(stats.shown.presented);
@@ -779,8 +776,8 @@ int run(const Options& options)
             NSPointerArray* closed = [NSPointerArray weakObjectsPointerArray];
             const auto close = [&] {
                 @autoreleasepool {
-                    [closed addPointer:editor->webView()->nativeView()];
-                    editor->removed();
+                    [closed addPointer:editor->core.webView()->nativeView()];
+                    editor->close();
                 }
             };
             // A few cycles first fill WebKit's one-off caches; growth is measured after them.
@@ -835,7 +832,7 @@ int run(const Options& options)
             // Zoom in and back out again and again, as with Ctrl/Cmd + wheel and a double-click:
             // each change makes every column stale, so every lane's whole span is reduced
             // again. Timed in the page, from the change to the first frame of the new view.
-            auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+            auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
             std::vector<double> latencies;
             for (int change = 0; change < options.viewChanges; ++change) {
                 const std::string event =
@@ -958,7 +955,7 @@ int run(const Options& options)
                 judge("busiest total CPU (%)", 100.0 * busiest, options.maxTotal, false);
             }
         } else {
-            auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+            auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
             evaluate(webView, @"window.orizonDebug?.frameTimes?.start(); ''");
             (void)engines.front()->takeEdges();
             const Snapshot from = take();
@@ -1159,7 +1156,7 @@ int run(const Options& options)
             }
         }
 
-        editor->removed();
+        editor->close();
         [window close];
         IOPMAssertionRelease(noSleep);
         IOPMAssertionRelease(displayAwake);

@@ -5,7 +5,7 @@
 // asked for than that.
 
 #include "Display.h"
-#include "editor/Editor.h"
+#include "editor/EditorCore.h"
 
 #include <algorithm>
 #include <bit>
@@ -102,14 +102,14 @@ TEST_P(MinimumHeight, GivesEveryStackedTraceItsRoomAndNoMore)
                                .colour = std::nullopt,
                                .own = track == 0});
     }
-    const int height = Editor::minimumHeightFor(settings, c.channels, lanes);
-    EXPECT_GE(height, Editor::kMinimumHeight);
+    const int height = EditorCore::minimumHeightFor(settings, c.channels, lanes);
+    EXPECT_GE(height, EditorCore::kMinimumHeight);
     const int traces = c.layout == ViewLayout::kStacked ? tracesDrawn(c) : 1;
-    const int needed = Editor::kChromeHeight + traces * Editor::kMinimumLaneHeight;
+    const int needed = EditorCore::kChromeHeight + traces * EditorCore::kMinimumLaneHeight;
     if (c.layout == ViewLayout::kStacked) {
         EXPECT_GE(height, needed) << traces << " traces";
     }
-    EXPECT_LE(height, std::max(Editor::kMinimumHeight, needed)) << "more than the traces need";
+    EXPECT_LE(height, std::max(EditorCore::kMinimumHeight, needed)) << "more than the traces need";
 }
 
 INSTANTIATE_TEST_SUITE_P(Editor, MinimumHeight, ::testing::ValuesIn(everyCase()));

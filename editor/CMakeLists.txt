@@ -93,7 +93,8 @@ if(BUILD_TESTING)
         PRIVATE ORIZON_PROTOCOL_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/protocol/tests/data"
                 ORIZON_RECORDINGS_DIR="${PROJECT_SOURCE_DIR}/protocol/tests/data/sessions"
                 ORIZON_TEST_BRAND_MARK="${PROJECT_SOURCE_DIR}/ui/src/brand/mark.svg")
-    target_include_directories(editor_tests PRIVATE src)
+    # tests/support: BareView, the editor with no plugin format around it.
+    target_include_directories(editor_tests PRIVATE src tests/support)
     target_link_libraries(editor_tests
         PRIVATE editor engine_test_support branding orizon_warnings GTest::gtest_main)
     if(APPLE)
@@ -155,7 +156,7 @@ endif()
 # See bench/PerfBench.mm.
 if(ORIZON_BENCH AND APPLE)
     add_executable(perf_bench bench/PerfBench.mm)
-    target_include_directories(perf_bench PRIVATE src)
+    target_include_directories(perf_bench PRIVATE src tests/support)
     target_link_libraries(perf_bench
         PRIVATE editor engine_bench_support orizon_warnings "-framework Cocoa" "-framework WebKit"
                 "-framework IOKit")
@@ -179,6 +180,7 @@ if(ORIZON_BENCH AND APPLE)
 
     # The showcase video, filmed from the real page frame by frame. See showcase/Showcase.mm.
     add_executable(showcase showcase/Showcase.mm)
+    target_include_directories(showcase PRIVATE tests/support)
     target_link_libraries(showcase
         PRIVATE editor orizon_warnings "-framework Cocoa" "-framework WebKit"
                 "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo"

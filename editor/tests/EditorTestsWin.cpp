@@ -1,3 +1,4 @@
+#include "BareView.h"
 #include "Branding.h"
 #include "FitStates.h"
 #include "ShowTracks.h"
@@ -102,8 +103,8 @@ protected:
     static HWND makeWindow()
     {
         HWND window = CreateWindowExW(0, L"OrizonEditorTest", L"Sineless test", WS_OVERLAPPEDWINDOW,
-                                      CW_USEDEFAULT, CW_USEDEFAULT, Editor::kDefaultWidth,
-                                      Editor::kDefaultHeight, nullptr, nullptr,
+                                      CW_USEDEFAULT, CW_USEDEFAULT, EditorCore::kDefaultWidth,
+                                      EditorCore::kDefaultHeight, nullptr, nullptr,
                                       GetModuleHandleW(nullptr), nullptr);
         ShowWindow(window, SW_SHOWNOACTIVATE);
         return window;
@@ -119,6 +120,16 @@ protected:
         return editor.attached(window, kPlatformTypeHWND);
     }
 
+    // The same for the editor with no plugin format around it.
+    static void attach(HWND window, BareView& editor)
+    {
+        RECT frame{0, 0, editor.core.width(), editor.core.height()};
+        AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(window));
+        SetWindowPos(window, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        editor.open(window);
+    }
+
     IPtr<Editor>
     makeEditor(std::vector<std::string>& received,
                std::shared_ptr<engine::Engine> engine = std::make_shared<engine::Engine>())
@@ -126,6 +137,16 @@ protected:
         return owned(new Editor(std::move(engine), [&received](std::string_view message) {
             received.emplace_back(message);
         }));
+    }
+
+    // The editor with no plugin format around it, for what is not the VST3 view's own.
+    std::unique_ptr<BareView>
+    makeBareView(std::vector<std::string>& received,
+                 std::shared_ptr<engine::Engine> engine = std::make_shared<engine::Engine>())
+    {
+        return std::make_unique<BareView>(std::move(engine), [&received](std::string_view message) {
+            received.emplace_back(message);
+        });
     }
 
     // Evaluates `script` in the page and returns its result as a string ("" if none yet).
@@ -171,13 +192,13 @@ TEST_F(EditorTest, LoadsThePageAndCompletesTheHandshake)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->webView()); }, kPageTimeout))
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->core.webView()); }, kPageTimeout))
         << "the page did not receive the session snapshot";
     EXPECT_TRUE(saw(received, "hello"));
-    EXPECT_EQ(editor->removed(), kResultOk);
-    EXPECT_EQ(editor->webView(), nullptr);
+    editor->close();
+    EXPECT_EQ(editor->core.webView(), nullptr);
     DestroyWindow(window);
 }
 
@@ -190,18 +211,18 @@ TEST_F(EditorTest, DrawsTheFrameBarcodeOnlyWhenTheHostSetsTheSwitch)
     HWND window = makeWindow();
     std::vector<std::string> received;
     ASSERT_EQ(_putenv_s("SINELESS_FRAME_BARCODE", "1"), 0);
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
+    auto editor = makeBareView(received);
+    attach(window, *editor);
     ASSERT_EQ(_putenv_s("SINELESS_FRAME_BARCODE", ""), 0); // Empty removes it.
-    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->webView()); }, kPageTimeout));
-    EXPECT_EQ(evaluate(*editor->webView(), kShown), "true true");
-    EXPECT_EQ(editor->removed(), kResultOk);
+    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->core.webView()); }, kPageTimeout));
+    EXPECT_EQ(evaluate(*editor->core.webView(), kShown), "true true");
+    editor->close();
 
-    auto unset = makeEditor(received);
-    ASSERT_EQ(attach(window, *unset), kResultTrue);
-    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*unset->webView()); }, kPageTimeout));
-    EXPECT_EQ(evaluate(*unset->webView(), kShown), "undefined false");
-    EXPECT_EQ(unset->removed(), kResultOk);
+    auto unset = makeBareView(received);
+    attach(window, *unset);
+    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*unset->core.webView()); }, kPageTimeout));
+    EXPECT_EQ(evaluate(*unset->core.webView(), kShown), "undefined false");
+    unset->close();
     DestroyWindow(window);
 }
 
@@ -211,9 +232,9 @@ TEST_F(EditorTest, RunsNoScriptThePageWasNotBuiltWith)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
     EXPECT_EQ(evaluate(view, "(() => {"
                              "  const script = document.createElement('script');"
@@ -222,7 +243,7 @@ TEST_F(EditorTest, RunsNoScriptThePageWasNotBuiltWith)
                              "  return String(window.injected === true);"
                              "})()"),
               "false");
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -232,9 +253,9 @@ TEST_F(EditorTest, LoadsItsOwnStylesAndFonts)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
     evaluate(view, "(document.styleSheets.length > 0 && document.fonts.size > 0"
                    "   ? Promise.all([...document.fonts].map((font) => font.load()))"
@@ -243,7 +264,7 @@ TEST_F(EditorTest, LoadsItsOwnStylesAndFonts)
                    "''");
     EXPECT_TRUE(pumpUntil([&] { return evaluate(view, "String(window.fonts ?? '')") == "loaded"; },
                           kPageTimeout));
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -254,9 +275,9 @@ TEST_F(EditorTest, ShowsThePageBackgroundBehindThePage)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
     HWND container = FindWindowExW(window, nullptr, L"OrizonSinelessWebViewHost", nullptr);
     ASSERT_NE(container, nullptr);
@@ -267,7 +288,7 @@ TEST_F(EditorTest, ShowsThePageBackgroundBehindThePage)
                                  std::to_string(GetGValue(native.lbColor)) + ", " +
                                  std::to_string(GetBValue(native.lbColor)) + ")";
     EXPECT_EQ(evaluate(view, "getComputedStyle(document.body).backgroundColor"), expected);
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -288,9 +309,9 @@ TEST_F(EditorTest, StreamsFramesOnePerRequest)
 
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received, engine);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    auto editor = makeBareView(received, engine);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     const auto frameCount = [&] {
         return std::stoi("0" + evaluate(view, "String(window.orizonDebug?.frameCount ?? 0)"));
     };
@@ -304,7 +325,7 @@ TEST_F(EditorTest, StreamsFramesOnePerRequest)
             << "a frame per request";
     }
     EXPECT_EQ(evaluate(view, "String(window.orizonDebug.lastFrame.views.size)"), "2");
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -312,9 +333,9 @@ TEST_F(EditorTest, ForwardsKeysToHostUnlessEditableElementHasFocus)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
     // Presses a key in the page, waits for any forwarded key to arrive, and returns how many
     // the host has seen.
@@ -335,7 +356,7 @@ TEST_F(EditorTest, ForwardsKeysToHostUnlessEditableElementHasFocus)
     evaluate(view, "document.getElementById('keyTest').blur(); ''");
     EXPECT_EQ(press(), 2) << "key should reach the host again after blur";
 
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -563,16 +584,16 @@ TEST_F(EditorTest, LaysOutAtTheDefaultCssSizeAtAnyDisplayScale)
         const ScopedDpiAwareness awareness(context);
         HWND window = makeWindow();
         std::vector<std::string> received;
-        auto editor = makeEditor(received);
-        ASSERT_EQ(attach(window, *editor), kResultTrue);
-        WebView& view = *editor->webView();
+        auto editor = makeBareView(received);
+        attach(window, *editor);
+        WebView& view = *editor->core.webView();
         ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
         const double scale = displayScale(window);
         std::cout << "display scale " << scale << "\n";
-        EXPECT_EQ(editor->scaleFactor(), scale);
-        EXPECT_EQ(editor->getRect().getWidth(),
-                  static_cast<int>(std::ceil(Editor::kDefaultWidth * scale - 1e-6)));
-        EXPECT_EQ(evaluate(view, "String(innerWidth)"), std::to_string(Editor::kDefaultWidth));
+        EXPECT_EQ(editor->core.scaleFactor(), scale);
+        EXPECT_EQ(editor->core.width(),
+                  static_cast<int>(std::ceil(EditorCore::kDefaultWidth * scale - 1e-6)));
+        EXPECT_EQ(evaluate(view, "String(innerWidth)"), std::to_string(EditorCore::kDefaultWidth));
         double displayed = scale;
         if (context == DPI_AWARENESS_CONTEXT_UNAWARE) {
             const ScopedDpiAwareness perMonitor(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -581,7 +602,7 @@ TEST_F(EditorTest, LaysOutAtTheDefaultCssSizeAtAnyDisplayScale)
         EXPECT_EQ(std::stod("0" + evaluate(view, "String(devicePixelRatio)")), displayed);
         EXPECT_TRUE(AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), context))
             << "the host's thread keeps its DPI awareness";
-        EXPECT_EQ(editor->removed(), kResultOk);
+        editor->close();
         DestroyWindow(window);
     }
 }
@@ -651,9 +672,9 @@ TEST_F(EditorTest, PausesThePageWhileHidden)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
     evaluate(view,
              "window.testFrames = 0;"
@@ -674,7 +695,7 @@ TEST_F(EditorTest, PausesThePageWhileHidden)
     const int shown = frames();
     EXPECT_TRUE(pumpUntil([&] { return frames() > shown + 10; }, std::chrono::seconds(3)))
         << "drawing again once shown";
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -687,8 +708,8 @@ TEST_F(EditorTest, ExplainsWhenWebView2CannotStart)
     setBrowserFolderForTests(L"C:\\Sineless-no-such-folder");
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
+    auto editor = makeBareView(received);
+    attach(window, *editor);
     HWND container = FindWindowExW(window, nullptr, L"OrizonSinelessWebViewHost", nullptr);
     ASSERT_NE(container, nullptr);
     std::wstring text;
@@ -703,7 +724,7 @@ TEST_F(EditorTest, ExplainsWhenWebView2CannotStart)
         kPageTimeout))
         << "no message while WebView2 cannot start";
     EXPECT_NE(text.find(L"WebView2"), std::wstring::npos);
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
     setBrowserFolderForTests({});
 }
@@ -713,16 +734,16 @@ TEST_F(EditorTest, StaysOnTheEmbeddedUi)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
     evaluate(view,
              "window.open('https://example.com/'); location.href = 'https://example.com/'; ''");
     pumpUntil([] { return false; }, std::chrono::milliseconds(1500));
     EXPECT_EQ(evaluate(view, "location.href"), "orizon://ui/index.html");
     EXPECT_TRUE(hasSnapshot(view));
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -733,9 +754,9 @@ TEST_F(EditorTest, ShowsTheVersionTheHostIsGiven)
     for (const bool withEngine : {true, false}) {
         HWND window = makeWindow();
         std::vector<std::string> received;
-        auto editor = withEngine ? makeEditor(received) : makeEditor(received, nullptr);
-        ASSERT_EQ(attach(window, *editor), kResultTrue);
-        WebView& view = *editor->webView();
+        auto editor = withEngine ? makeBareView(received) : makeBareView(received, nullptr);
+        attach(window, *editor);
+        WebView& view = *editor->core.webView();
         EXPECT_TRUE(pumpUntil(
             [&] {
                 return evaluate(view,
@@ -744,7 +765,7 @@ TEST_F(EditorTest, ShowsTheVersionTheHostIsGiven)
             },
             kPageTimeout))
             << (withEngine ? "with" : "without") << " an engine";
-        EXPECT_EQ(editor->removed(), kResultOk);
+        editor->close();
         DestroyWindow(window);
     }
 }
@@ -755,11 +776,11 @@ TEST_F(EditorTest, AboutUsOpensTheVendorsPageOnlyInABrandedBuild)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
+    auto editor = makeBareView(received);
     std::vector<std::string> opened;
-    editor->setLinkOpener([&opened](std::string_view url) { opened.emplace_back(url); });
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    editor->core.setLinkOpener([&opened](std::string_view url) { opened.emplace_back(url); });
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
     const bool branded = SINELESS_BRANDED == 1;
     EXPECT_EQ(evaluate(view, "String(!(document.getElementById('contact-row')?.hidden ?? true))"),
@@ -785,7 +806,7 @@ TEST_F(EditorTest, AboutUsOpensTheVendorsPageOnlyInABrandedBuild)
         EXPECT_TRUE(opened.empty()) << opened.front();
     }
     EXPECT_EQ(evaluate(view, "location.href"), "orizon://ui/index.html");
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -794,9 +815,9 @@ TEST_F(EditorTest, ReloadsAfterTheRendererCrashes)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
     const auto hellos = [&] {
         return std::ranges::count_if(received, [](const std::string& message) {
@@ -807,7 +828,7 @@ TEST_F(EditorTest, ReloadsAfterTheRendererCrashes)
     ASSERT_TRUE(terminateProcessForTests(view, false));
     EXPECT_TRUE(pumpUntil([&] { return hellos() == 2 && hasSnapshot(view); }, kPageTimeout))
         << "the page did not come back";
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -817,9 +838,9 @@ TEST_F(EditorTest, ExplainsWhenThePageKeepsFailing)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     const auto hellos = [&] {
         return std::ranges::count_if(received, [](const std::string& message) {
             return message.find(R"("type":"hello")") != std::string::npos;
@@ -846,7 +867,7 @@ TEST_F(EditorTest, ExplainsWhenThePageKeepsFailing)
         std::chrono::seconds(10)));
     pumpUntil([] { return false; }, std::chrono::seconds(2));
     EXPECT_EQ(hellos(), 4) << "reloaded past the limit";
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -855,9 +876,9 @@ TEST_F(EditorTest, ExplainsWhenTheBrowserExits)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
-    WebView& view = *editor->webView();
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
     HWND container = FindWindowExW(window, nullptr, L"OrizonSinelessWebViewHost", nullptr);
     ASSERT_TRUE(terminateProcessForTests(view, true));
@@ -871,7 +892,7 @@ TEST_F(EditorTest, ExplainsWhenTheBrowserExits)
             return text.find(L"stopped") != std::wstring::npos;
         },
         std::chrono::seconds(20)));
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -879,15 +900,15 @@ TEST_F(EditorTest, ExplainsWhenTheEngineIsUnavailable)
 {
     HWND window = makeWindow();
     std::vector<std::string> received;
-    auto editor = makeEditor(received, nullptr);
-    ASSERT_EQ(attach(window, *editor), kResultTrue);
+    auto editor = makeBareView(received, nullptr);
+    attach(window, *editor);
     EXPECT_TRUE(pumpUntil(
         [&] {
-            return evaluate(*editor->webView(), "String(window.orizonDebug?.error?.code ?? '')") ==
-                   "engineUnavailable";
+            return evaluate(*editor->core.webView(),
+                            "String(window.orizonDebug?.error?.code ?? '')") == "engineUnavailable";
         },
         kPageTimeout));
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     DestroyWindow(window);
 }
 
@@ -903,14 +924,15 @@ TEST_F(EditorTest, RoundTripsMessagesAcrossOpenCloseCycles)
         }
         HWND window = makeWindow();
         std::vector<std::string> received;
-        auto editor = makeEditor(received);
-        ASSERT_EQ(attach(window, *editor), kResultTrue);
+        auto editor = makeBareView(received);
+        attach(window, *editor);
         if (cycle % 2 == 1) {
-            EXPECT_EQ(editor->removed(), kResultOk) << "closed while WebView2 starts";
+            editor->close(); // While WebView2 starts.
         } else {
-            ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->webView()); }, kPageTimeout))
+            ASSERT_TRUE(
+                pumpUntil([&] { return hasSnapshot(*editor->core.webView()); }, kPageTimeout))
                 << "cycle " << cycle;
-            EXPECT_EQ(editor->removed(), kResultOk);
+            editor->close();
         }
         DestroyWindow(window);
         pumpUntil([] { return false; }, std::chrono::milliseconds(50));
@@ -938,11 +960,11 @@ TEST_F(EditorTest, LeavesNoHandlesBehindWhenClosedAfterLoading)
         }
         HWND window = makeWindow();
         std::vector<std::string> received;
-        auto editor = makeEditor(received);
-        ASSERT_EQ(attach(window, *editor), kResultTrue);
-        ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->webView()); }, kPageTimeout))
+        auto editor = makeBareView(received);
+        attach(window, *editor);
+        ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*editor->core.webView()); }, kPageTimeout))
             << "cycle " << cycle;
-        EXPECT_EQ(editor->removed(), kResultOk);
+        editor->close();
         DestroyWindow(window);
         pumpUntil([] { return false; }, std::chrono::milliseconds(50));
     }
@@ -1010,7 +1032,7 @@ protected:
     void TearDown() override
     {
         if (editor && !closed) {
-            editor->removed();
+            editor->close();
         }
         DestroyWindow(window);
         awareness.reset();
@@ -1024,11 +1046,10 @@ protected:
                                      : DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         window = makeWindow();
         setPointerControlForTests(&pointer, [this] { return shift; }, scale);
-        editor = makeEditor(received);
-        const tresult attachedResult = attach(window, *editor);
+        editor = makeBareView(received);
+        attach(window, *editor);
         setPointerControlForTests(nullptr, {}, 0);
-        ASSERT_EQ(attachedResult, kResultTrue);
-        view = editor->webView();
+        view = editor->core.webView();
         ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(*view); }, kPageTimeout));
         // What the page's drag field does when a value is pressed.
         evaluate(*view, "window.travels = []; window.orizonPointerHold.onTravel = "
@@ -1073,7 +1094,7 @@ protected:
     std::optional<ScopedDpiAwareness> awareness;
     HWND window = nullptr;
     std::vector<std::string> received;
-    IPtr<Editor> editor;
+    std::unique_ptr<BareView> editor;
     WebView* view = nullptr;
 };
 
@@ -1178,7 +1199,7 @@ TEST_P(PointerHoldTest, ShowsThePointerWhenClosedDuringAHold)
 {
     startHold();
     ASSERT_TRUE(waitFor([&] { return pointer.calls == kHeld; }));
-    EXPECT_EQ(editor->removed(), kResultOk);
+    editor->close();
     closed = true;
     EXPECT_EQ(pointer.calls, kHeldAndLetGo);
 }
