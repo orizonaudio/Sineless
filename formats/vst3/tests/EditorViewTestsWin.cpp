@@ -212,6 +212,19 @@ TEST_F(EditorTest, AsksTheHostForTheGripSizeInWindowUnits)
     }
 }
 
+// Lets a window be sized past the screen: by default Windows keeps a top-level window within it
+// (WM_GETMINMAXINFO), and CI's screen is smaller than the sizes the grip test drags to.
+WNDPROC boundedProcedure = nullptr;
+
+LRESULT CALLBACK unboundedProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    const LRESULT result = CallWindowProcW(boundedProcedure, window, message, wParam, lParam);
+    if (message == WM_GETMINMAXINFO) {
+        reinterpret_cast<MINMAXINFO*>(lParam)->ptMaxTrackSize = {.x = 32767, .y = 32767};
+    }
+    return result;
+}
+
 // Under the DPI-unaware window Live opens with Auto-Scale on, the window takes the size the grip
 // was dragged to in its own units and the page fills it. Live sizes the window in the units of the
 // thread that asks, and its thread is per-monitor aware when WebView2 hands over the grip's
@@ -229,6 +242,8 @@ TEST_F(EditorTest, TheGripSizesAnUnawareHostWindowInItsOwnUnits)
         // Live opens its window and the editor in the window's awareness.
         const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_UNAWARE);
         window = makeWindow();
+        boundedProcedure = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+            window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&unboundedProcedure)));
         frame.window = window;
         editor->setFrame(&frame);
         ASSERT_EQ(attach(window, *editor), kResultTrue);
