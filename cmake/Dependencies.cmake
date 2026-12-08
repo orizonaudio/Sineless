@@ -109,3 +109,8 @@ if(NOT ORIZON_ENGINE_ONLY)
     smtg_enable_vst3_sdk()
 endif()
 include(GoogleTest)
+# Each test executable lists its cases when ctest starts, not right after it links: listed after
+# linking, beside a parallel build still compiling, a listing could run past its time limit
+# (DISCOVERY_TIMEOUT) and fail a build with nothing wrong in it. ctest lists them again only for an
+# executable newer than its last list.
+set(CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE PRE_TEST)
