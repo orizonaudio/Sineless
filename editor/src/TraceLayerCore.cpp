@@ -174,7 +174,8 @@ TraceLayerCore::Stats TraceLayerCore::stats() const
 
 // One display refresh: the clock steps, the newest frame and trace view are drawn when either
 // changed, and the next shown refresh's frame is asked for.
-TraceLayerCore::Refreshed TraceLayerCore::refresh(double target, double now)
+TraceLayerCore::Refreshed TraceLayerCore::refresh(double target, double now,
+                                                  std::optional<std::uint64_t> engineNow)
 {
     const std::scoped_lock lock(callbackMutex);
     if (stopped) {
@@ -216,7 +217,8 @@ TraceLayerCore::Refreshed TraceLayerCore::refresh(double target, double now)
     if (comeBack) {
         pacing.shownSooner();
     }
-    const auto decision = pacing.callback(target, now, config.engineNanos());
+    const auto decision =
+        pacing.callback(target, now, engineNow ? *engineNow : config.engineNanos());
     ticksPerFrame.store(pacing.ticks());
     if (comeBack) {
         // Nothing drawn: the picture waiting to be shown fills this refresh, and the next

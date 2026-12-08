@@ -1,6 +1,7 @@
 #include "TracePictures.h"
 #include "editor/TraceView.h"
 #include "engine/FramePacing.h"
+#include "engine/MonotonicClock.h"
 #include "win/TraceLayerWin.h"
 
 // clang-format off
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <gtest/gtest.h>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -172,6 +174,10 @@ struct Source
     std::atomic<int> takes{0};
     std::atomic<int> losses{0};
     engine::FramePacing* pacing = nullptr;
+    // While set, the display clock as each frame is asked for: where the analyzer places the
+    // frame (this source is then the clock's one reader).
+    bool noteClocks = false;
+    std::vector<std::uint64_t> clocks;
     // The threads that asked for a frame or took one, other than the first to.
     std::atomic<DWORD> firstThread{0};
     std::atomic<int> otherThreads{0};
@@ -201,6 +207,9 @@ struct Source
                         const std::scoped_lock lock(mutex);
                         ++requests;
                         ready = true;
+                        if (noteClocks) {
+                            clocks.push_back(pacing->clock(engine::monotonicNanos()));
+                        }
                     },
                 .takeFrame =
                     [this](std::vector<std::byte>& into) {
@@ -372,6 +381,59 @@ TEST_F(TraceLayerWinTest, AsksForFramesAndDrawsEachOneMade)
     EXPECT_LE(static_cast<std::uint64_t>(takes), drawn() + 1) << state();
     EXPECT_NE(source.firstThread.load(), GetCurrentThreadId());
     EXPECT_EQ(source.otherThreads.load(), 0);
+}
+
+// Frames are placed whole refreshes apart, by the display's vertical blanks, and not by the moment
+// the layer's thread happened to run after each one: placed by that moment, every frame would
+// carry its wake's lateness, and the traces would move unevenly (#316).
+TEST_F(TraceLayerWinTest, PlacesFramesWholeRefreshesApartHoweverLateItsThreadRan)
+{
+    open();
+    show();
+    // Past the wakes that place the grid and the refreshes the clock measures its lead over.
+    ASSERT_TRUE(draws(90)) << state();
+    if (!layer->followsVerticalBlanksForTesting()) {
+        GTEST_SKIP() << "this display gives no vertical blanks to wait for";
+    }
+    constexpr std::size_t kFrames = 300;
+    {
+        const std::scoped_lock lock(source.mutex);
+        source.clocks.clear();
+        source.noteClocks = true;
+    }
+    ASSERT_TRUE(pumpUntil(
+        [&] {
+            const std::scoped_lock lock(source.mutex);
+            return source.clocks.size() >= kFrames;
+        },
+        15s))
+        << state();
+    std::vector<double> steps;
+    {
+        const std::scoped_lock lock(source.mutex);
+        source.noteClocks = false;
+        for (std::size_t index = 1; index < source.clocks.size(); ++index) {
+            steps.push_back(static_cast<double>(source.clocks[index] - source.clocks[index - 1]) /
+                            1e9);
+        }
+    }
+    // The display's own period is the step most frames have; a refresh with no frame makes a step
+    // of two.
+    std::vector<double> sorted = steps;
+    std::ranges::sort(sorted);
+    const double period = sorted[sorted.size() / 2];
+    std::vector<double> off;
+    for (const double step : steps) {
+        off.push_back(std::abs(step - std::max(1.0, std::round(step / period)) * period));
+    }
+    std::ranges::sort(off);
+    const double worstOfMost = off[off.size() * 95 / 100];
+    std::cout << "frames placed " << period * 1000.0 << " ms apart; off by "
+              << off[off.size() / 2] * 1000.0 << " ms at the median, " << worstOfMost * 1000.0
+              << " ms at the 95th percentile, " << off.back() * 1000.0 << " ms at most\n";
+    // A tenth of a millisecond for nineteen frames in twenty: the wakes themselves are later
+    // than that for more than one in twenty.
+    EXPECT_LT(worstOfMost, 0.0001);
 }
 
 // Once a refresh, at the display's own rate: twice would draw each frame late or twice, half would

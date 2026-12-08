@@ -106,7 +106,7 @@ public:
 
     [[nodiscard]] std::uint64_t nanos() const
     {
-        return static_cast<std::uint64_t>(std::llround(time * 1e9));
+        return static_cast<std::uint64_t>(std::llround((time + callLate) * 1e9));
     }
     // One refresh: pictures that have landed are reported, the core is called, and the request it
     // asks for is made before the next refresh.
@@ -118,7 +118,10 @@ public:
             flying.pop_front();
         }
         const std::size_t before = drawn.size();
-        const auto refreshed = core.refresh(time + kPeriod, time);
+        const auto refreshed =
+            core.refresh(time + kPeriod, time,
+                         givesEngineTime ? std::optional<std::uint64_t>(std::llround(time * 1e9))
+                                         : std::nullopt);
         if (drawn.size() == before) {
             depth = 1; // A refresh that draws nothing lets the pictures catch up.
         }
@@ -152,6 +155,11 @@ public:
 
     engine::FramePacing pacing{kRate};
     double time = 1000.0;
+    // How long after `time` the core is called: the engine's clock, read then, says so. And
+    // whether the layer gives the core the engine's time of the refresh itself, as a platform does
+    // whose refresh time is not the moment of the call.
+    double callLate = 0.0;
+    bool givesEngineTime = false;
     std::vector<std::byte> base = goldenFrame();
 
     // The frame flow: a frame is ready once asked for.
@@ -514,6 +522,33 @@ TEST(TraceLayerCore, HidesAndPausesWithThePageAndWaitsForTheNextPagesView)
     EXPECT_TRUE(layer.visible);
     EXPECT_TRUE(layer.running);
     EXPECT_TRUE(layer.core.stats().linkRunning);
+}
+
+// A platform whose refresh time is not the moment of the call (Windows: the grid's time of the
+// vertical blank, while its thread runs a varying while later) gives the engine's time of that
+// refresh, and frames are placed by it: whole refreshes apart, however late each call came.
+// Placed by the clock as read at the call, every frame would carry its call's lateness, and the
+// traces would move unevenly.
+TEST(TraceLayerCore, PlacesFramesByTheEngineTimeItIsGivenNotByWhenItWasCalled)
+{
+    Layer layer;
+    layer.givesEngineTime = true;
+    layer.show();
+    layer.refreshes(engine::FramePacing::kLeadCallbacks + 5);
+    const std::vector<double> lateness{0.0001, 0.0009, 0.0003, 0.002, 0.0, 0.0012};
+    std::vector<std::uint64_t> placed;
+    for (std::size_t index = 0; index < 60; ++index) {
+        layer.callLate = lateness[index % lateness.size()];
+        layer.refresh();
+        // Read just before the next refresh, past the moment this one's frame is placed at.
+        placed.push_back(layer.pacing.clock(
+            static_cast<std::uint64_t>(std::llround((layer.time + 0.9 * kPeriod) * 1e9))));
+    }
+    for (std::size_t index = 1; index < placed.size(); ++index) {
+        // Within a twentieth of a millisecond: a fraction of the least lateness given.
+        EXPECT_NEAR(static_cast<double>(placed[index] - placed[index - 1]) / 1e9, kPeriod, 0.00005)
+            << "at refresh " << index;
+    }
 }
 
 // The platform is told to start or stop being called only when that changes. The page sends a
