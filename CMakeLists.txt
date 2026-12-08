@@ -48,15 +48,19 @@ endif()
 # The module order above, checked: a module linking one added after it fails configuration. The
 # engine also stays free of the VST3 SDK, and only the Audio Unit links Apple's AudioUnitSDK (which
 # also brings C++23 with it).
-orizon_forbid_dependencies(protocol engine editor_core editor vst3 SinelessVST3 au audiounitsdk)
-orizon_forbid_dependencies(engine editor_core editor vst3 SinelessVST3 au sdk sdk_common
-                           pluginterfaces base audiounitsdk)
-# The editor's format-free core links neither plugin SDK; the VST3 view around it may link VST3's.
-orizon_forbid_dependencies(editor_core editor vst3 SinelessVST3 au sdk sdk_common pluginterfaces
+orizon_forbid_dependencies(protocol engine editor_core vst3 SinelessVST3 au audiounitsdk)
+orizon_forbid_dependencies(engine editor_core vst3 SinelessVST3 au sdk sdk_common pluginterfaces
                            base audiounitsdk)
-orizon_forbid_dependencies(editor vst3 SinelessVST3 au audiounitsdk)
+# The editor's format-free core links neither plugin SDK; each format's view around it is in the
+# format's own module.
+orizon_forbid_dependencies(editor_core vst3 SinelessVST3 au sdk sdk_common pluginterfaces base
+                           audiounitsdk)
 orizon_forbid_dependencies(vst3 au audiounitsdk)
 orizon_forbid_dependencies(SinelessVST3 au audiounitsdk)
 # The two formats stay apart: the Audio Unit links neither the VST3 glue (processor or view) nor
 # the VST3 SDK.
-orizon_forbid_dependencies(au editor vst3 SinelessVST3 sdk sdk_common pluginterfaces base)
+orizon_forbid_dependencies(au vst3 SinelessVST3 sdk sdk_common pluginterfaces base)
+# What tests, measures and films the editor with no format around it links no VST3 code either.
+foreach(formatFree editor_tests perf_bench showcase)
+    orizon_forbid_dependencies(${formatFree} vst3 SinelessVST3 sdk sdk_common pluginterfaces base)
+endforeach()

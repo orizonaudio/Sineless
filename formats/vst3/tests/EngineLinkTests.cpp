@@ -1,7 +1,7 @@
 #include "Controller.h"
+#include "Editor.h"
 #include "PluginIds.h"
 #include "Processor.h"
-#include "editor/Editor.h"
 #include "engine/InstanceRegistry.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 
@@ -65,7 +65,7 @@ TEST_F(EngineLink, EngineIsUnavailableWithoutConnection)
     EXPECT_EQ(controller->engine(), nullptr);
     IPtr<IPlugView> view = owned(controller->createView(ViewType::kEditor));
     ASSERT_NE(view, nullptr);
-    EXPECT_FALSE(static_cast<editor::Editor*>(view.get())->engineAvailable());
+    EXPECT_FALSE(static_cast<Editor*>(view.get())->engineAvailable());
 }
 
 TEST_F(EngineLink, EditorSeesTheEngineAfterConnect)
@@ -73,7 +73,7 @@ TEST_F(EngineLink, EditorSeesTheEngineAfterConnect)
     connect();
     IPtr<IPlugView> view = owned(controller->createView(ViewType::kEditor));
     ASSERT_NE(view, nullptr);
-    EXPECT_TRUE(static_cast<editor::Editor*>(view.get())->engineAvailable());
+    EXPECT_TRUE(static_cast<Editor*>(view.get())->engineAvailable());
 }
 
 TEST_F(EngineLink, UnknownTokenLeavesTheEngineUnavailable)

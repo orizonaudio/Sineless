@@ -1,7 +1,7 @@
 #include "Controller.h"
 
+#include "Editor.h"
 #include "PluginIds.h"
-#include "editor/Editor.h"
 #include "engine/EngineRegistry.h"
 #include "public.sdk/source/vst/utility/stringconvert.h"
 
@@ -52,7 +52,7 @@ IPlugView* PLUGIN_API Controller::createView(FIDString name)
     if (name == nullptr || std::strcmp(name, Vst::ViewType::kEditor) != 0) {
         return nullptr;
     }
-    return new editor::Editor(engineState);
+    return new Editor(engineState);
 }
 
 tresult PLUGIN_API Controller::setChannelContextInfos(Vst::IAttributeList* list)

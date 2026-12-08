@@ -31,7 +31,7 @@ REAPER must be licensed: with an evaluation copy, its reminder stops the run unt
    REAPER also scans the system's VST3 folder, and loads a Sineless installed there
    (`C:\Program Files\Common Files\VST3`) rather than the build: `measure.txt` names the module it
    loaded. Move the installed copy away to test the build.
-5. For the display scales, build `editor_tests`, set the scale (Settings > System > Display >
+5. For the display scales, build `editor_tests` and `vst3_view_tests`, set the scale (Settings > System > Display >
    Scale), and run `scripts\windows\Test-Scale.ps1` once per scale. Results land in
    `build\scale-results\<scale>\`.
 

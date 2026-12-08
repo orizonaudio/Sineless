@@ -75,7 +75,8 @@ lint() {
     cmake --preset linux
     cmake --build --preset linux --target protocol_header
     git ls-files -co --exclude-standard -- 'engine/*.cpp' 'editor/*.cpp' 'formats/vst3/*.cpp' \
-        ':!editor/src/mac/*' ':!editor/src/win/*' ':!editor/tests/*Win.cpp' |
+        ':!editor/src/mac/*' ':!editor/src/win/*' ':!editor/tests/*Win.cpp' \
+        ':!formats/vst3/tests/*Win.cpp' |
         xargs -P "$jobs" -n 4 "$LLVM_BIN/clang-tidy" -p build/linux --quiet
 }
 

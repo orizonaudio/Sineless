@@ -1,4 +1,4 @@
-#include "editor/Editor.h"
+#include "Editor.h"
 
 #include "pluginterfaces/gui/iplugview.h"
 
@@ -6,7 +6,7 @@
 #include <cstring>
 #include <utility>
 
-namespace orizon::editor {
+namespace orizon::vst3 {
 
 using namespace Steinberg;
 
@@ -107,4 +107,4 @@ tresult PLUGIN_API Editor::checkSizeConstraint(ViewRect* size)
     return kResultTrue;
 }
 
-} // namespace orizon::editor
+} // namespace orizon::vst3
