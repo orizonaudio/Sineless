@@ -1126,7 +1126,12 @@ protected:
                 return ' ';
             }
             ClientToScreen(container, &point);
-            if (MonitorFromPoint(point, MONITOR_DEFAULTTONULL) == nullptr) {
+            // On a display, and not under its taskbar, which stays above every window.
+            MONITORINFO display{};
+            display.cbSize = sizeof(display);
+            HMONITOR monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONULL);
+            if (monitor == nullptr || GetMonitorInfoW(monitor, &display) == 0 ||
+                PtInRect(&display.rcWork, point) == 0) {
                 return ' ';
             }
             const COLORREF pixel = GetPixel(screen, point.x, point.y);
