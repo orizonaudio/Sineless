@@ -123,8 +123,10 @@ test.each(["Trig", "Free"])(
   },
 );
 
+// The engine's clock stands still, so the lines and labels follow the division itself and not a
+// new cycle of the short sweep, which would draw them anyway.
 test("Triplets draws a quarter bar in sixths, strong on the thirds, labelled in thirds", async () => {
-  const app = await startApp();
+  const app = await startApp({ now: () => 1 });
   await set(app, "beatSpan", "quarterBar");
   await set(app, "beatDivision", "triplets");
   const lines = verticalLines();
