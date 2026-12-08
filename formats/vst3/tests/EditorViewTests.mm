@@ -69,11 +69,12 @@ protected:
 
     NSWindow* makeWindow(NSView* content)
     {
-        NSWindow* window = [[NSWindow alloc]
-            initWithContentRect:NSMakeRect(0, 0, Editor::kDefaultWidth, Editor::kDefaultHeight)
-                      styleMask:NSWindowStyleMaskTitled
-                        backing:NSBackingStoreBuffered
-                          defer:NO];
+        NSWindow* window =
+            [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, EditorCore::kDefaultWidth,
+                                                             EditorCore::kDefaultHeight)
+                                        styleMask:NSWindowStyleMaskTitled
+                                          backing:NSBackingStoreBuffered
+                                            defer:NO];
         window.releasedWhenClosed = NO;
         window.contentView = content;
         return window;
@@ -99,11 +100,12 @@ TEST_F(EditorTest, FitsTheMinimumAndDefaultSizesInEveryState)
     std::vector<std::string> received;
     auto editor = makeEditor(received, engine);
     ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto* webView = (__bridge WKWebView*)editor->core().webView()->nativeView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
     ViewRect minimum(0, 0, 0, 0);
     editor->checkSizeConstraint(&minimum);
-    for (ViewRect size : {minimum, ViewRect(0, 0, Editor::kDefaultWidth, Editor::kDefaultHeight)}) {
+    for (ViewRect size :
+         {minimum, ViewRect(0, 0, EditorCore::kDefaultWidth, EditorCore::kDefaultHeight)}) {
         ASSERT_EQ(editor->onSize(&size), kResultTrue);
         ASSERT_TRUE(pumpUntil(
             [&] {
@@ -127,7 +129,8 @@ TEST_F(EditorTest, FitsTheMinimumAndDefaultSizesInEveryState)
             }
             EXPECT_EQ(evaluate(webView, @(fit::kOverflowScript)), "")
                 << state.name << " at " << size.getWidth();
-            EXPECT_LE(std::stoi(evaluate(webView, @(fit::kChromeScript))), Editor::kChromeHeight)
+            EXPECT_LE(std::stoi(evaluate(webView, @(fit::kChromeScript))),
+                      EditorCore::kChromeHeight)
                 << state.name << " at " << size.getWidth();
         }
     }
@@ -149,8 +152,8 @@ TEST_F(EditorTest, EnforcesMinimumSize)
     auto editor = makeEditor(received);
     ViewRect rect(0, 0, 100, 100);
     EXPECT_EQ(editor->checkSizeConstraint(&rect), kResultTrue);
-    EXPECT_EQ(rect.getWidth(), Editor::kMinimumWidth);
-    EXPECT_EQ(rect.getHeight(), Editor::kMinimumHeight);
+    EXPECT_EQ(rect.getWidth(), EditorCore::kMinimumWidth);
+    EXPECT_EQ(rect.getHeight(), EditorCore::kMinimumHeight);
 }
 
 // Stands in for the host's window: records the sizes the editor asks for, and grants them, by
@@ -215,12 +218,12 @@ TEST_F(EditorTest, GrowsTheMinimumHeightWithStackedLanes)
         NSWindow* window = makeWindow(content);
         ASSERT_EQ(editor->attached((__bridge void*)content, kPlatformTypeNSView), kResultTrue);
 
-        const int wanted = Editor::kChromeHeight + 15 * Editor::kMinimumLaneHeight;
+        const int wanted = EditorCore::kChromeHeight + 15 * EditorCore::kMinimumLaneHeight;
         ASSERT_TRUE(pumpUntil([&] { return frame.requests > 0; }, kPageTimeout))
             << "the editor asks for the height its fifteen lanes need";
         EXPECT_EQ(frame.requested.getHeight(), wanted);
         EXPECT_EQ(editor->getRect().getHeight(), wanted) << "granted";
-        auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+        auto* webView = (__bridge WKWebView*)editor->core().webView()->nativeView();
         EXPECT_EQ(webView.frame.size.height, wanted) << "the page has the room";
         ViewRect rect(0, 0, 100, 100);
         EXPECT_EQ(editor->checkSizeConstraint(&rect), kResultTrue);
@@ -230,13 +233,13 @@ TEST_F(EditorTest, GrowsTheMinimumHeightWithStackedLanes)
                             static_cast<double>(protocol::ViewLayout::kOverlaid));
         ASSERT_TRUE(pumpUntil([&] { return frame.requests == 2; }, kPageTimeout))
             << "overlaid lanes share the screen: the window returns to the size chosen";
-        EXPECT_EQ(editor->minimumHeight(), Editor::kMinimumHeight);
-        EXPECT_EQ(frame.requested.getHeight(), Editor::kDefaultHeight);
-        EXPECT_EQ(editor->getRect().getHeight(), Editor::kDefaultHeight) << "granted";
+        EXPECT_EQ(editor->core().minimumHeight(), EditorCore::kMinimumHeight);
+        EXPECT_EQ(frame.requested.getHeight(), EditorCore::kDefaultHeight);
+        EXPECT_EQ(editor->getRect().getHeight(), EditorCore::kDefaultHeight) << "granted";
         EXPECT_FALSE(own->editorSize() && own->editorSize()->height == wanted)
             << "the room for the lanes is never the size saved";
         auto reopened = makeEditor(received, own);
-        EXPECT_EQ(reopened->getRect().getHeight(), Editor::kDefaultHeight)
+        EXPECT_EQ(reopened->getRect().getHeight(), EditorCore::kDefaultHeight)
             << "opens again at the size chosen, not the one the lanes forced";
 
         editor->removed();
@@ -275,14 +278,14 @@ TEST_F(EditorTest, AsksTheHostForTheSizeTheGripIsDraggedTo)
         auto editor = makeEditor(received);
         editor->setFrame(&frame);
         NSView* content = [[OrizonTestKeyRecorder alloc]
-            initWithFrame:NSMakeRect(0, 0, Editor::kDefaultWidth, Editor::kDefaultHeight)];
+            initWithFrame:NSMakeRect(0, 0, EditorCore::kDefaultWidth, EditorCore::kDefaultHeight)];
         NSWindow* window = makeWindow(content);
         ASSERT_EQ(editor->attached((__bridge void*)content, kPlatformTypeNSView), kResultTrue);
-        auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+        auto* webView = (__bridge WKWebView*)editor->core().webView()->nativeView();
         ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
 
-        const int larger = Editor::kDefaultWidth + 300;
-        const int taller = Editor::kDefaultHeight + 200;
+        const int larger = EditorCore::kDefaultWidth + 300;
+        const int taller = EditorCore::kDefaultHeight + 200;
         dragGrip(webView, larger, taller);
         ASSERT_TRUE(pumpUntil([&] { return frame.requests == 1; }, kPageTimeout));
         EXPECT_EQ(frame.requested.getWidth(), larger);
@@ -293,8 +296,8 @@ TEST_F(EditorTest, AsksTheHostForTheSizeTheGripIsDraggedTo)
 
         dragGrip(webView, 300, 200);
         ASSERT_TRUE(pumpUntil([&] { return frame.requests == 2; }, kPageTimeout));
-        EXPECT_EQ(frame.requested.getWidth(), Editor::kMinimumWidth);
-        EXPECT_EQ(frame.requested.getHeight(), editor->minimumHeight());
+        EXPECT_EQ(frame.requested.getWidth(), EditorCore::kMinimumWidth);
+        EXPECT_EQ(frame.requested.getHeight(), editor->core().minimumHeight());
 
         for (const std::string fields : {"width: 'wide', height: 700", "width: 1200, height: null",
                                          "width: 1200", "height: 700", ""}) {
@@ -339,16 +342,16 @@ TEST_F(EditorTest, KeepsTheLanesHeightWhenTheGripIsDraggedIn)
     auto editor = makeEditor(received, own);
     editor->setFrame(&frame);
     NSView* content = [[OrizonTestKeyRecorder alloc]
-        initWithFrame:NSMakeRect(0, 0, Editor::kDefaultWidth, Editor::kDefaultHeight)];
+        initWithFrame:NSMakeRect(0, 0, EditorCore::kDefaultWidth, EditorCore::kDefaultHeight)];
     NSWindow* window = makeWindow(content);
     ASSERT_EQ(editor->attached((__bridge void*)content, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
-    const int wanted = Editor::kChromeHeight + 15 * Editor::kMinimumLaneHeight;
+    auto* webView = (__bridge WKWebView*)editor->core().webView()->nativeView();
+    const int wanted = EditorCore::kChromeHeight + 15 * EditorCore::kMinimumLaneHeight;
     ASSERT_TRUE(pumpUntil([&] { return frame.requests == 1; }, kPageTimeout))
         << "the editor asks for the height its fifteen lanes need";
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
 
-    dragGrip(webView, Editor::kMinimumWidth, Editor::kMinimumHeight);
+    dragGrip(webView, EditorCore::kMinimumWidth, EditorCore::kMinimumHeight);
     ASSERT_TRUE(pumpUntil([&] { return frame.requests == 2; }, kPageTimeout));
     EXPECT_EQ(frame.requested.getHeight(), wanted);
 
@@ -399,7 +402,7 @@ private:
 };
 
 // Twelve stacked tracks need this height (DESIGN.md 1.5).
-constexpr int kTwelveLanes = Editor::kChromeHeight + 12 * Editor::kMinimumLaneHeight;
+constexpr int kTwelveLanes = EditorCore::kChromeHeight + 12 * EditorCore::kMinimumLaneHeight;
 
 // The user drags the host's window edge: the host checks the size, then gives it.
 void dragHostEdge(Editor& editor, int width, int height)
@@ -492,15 +495,15 @@ TEST_F(EditorTest, ARefusedResizeSavesNothing)
     auto editor = makeEditor(received, tracks.own);
     editor->setFrame(&frame);
     NSView* content = [[OrizonTestKeyRecorder alloc]
-        initWithFrame:NSMakeRect(0, 0, Editor::kDefaultWidth, Editor::kDefaultHeight)];
+        initWithFrame:NSMakeRect(0, 0, EditorCore::kDefaultWidth, EditorCore::kDefaultHeight)];
     NSWindow* window = makeWindow(content);
     ASSERT_EQ(editor->attached((__bridge void*)content, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto* webView = (__bridge WKWebView*)editor->core().webView()->nativeView();
     ASSERT_TRUE(pumpUntil([&] { return frame.requests == 1; }, kPageTimeout)) << "for the lanes";
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
     dragGrip(webView, 1400, 900);
     ASSERT_TRUE(pumpUntil([&] { return frame.requests == 2; }, kPageTimeout));
-    EXPECT_EQ(editor->getRect().getHeight(), Editor::kDefaultHeight);
+    EXPECT_EQ(editor->getRect().getHeight(), EditorCore::kDefaultHeight);
     EXPECT_FALSE(tracks.own->editorSize());
 
     editor->removed();
@@ -520,9 +523,10 @@ TEST_F(EditorTest, AGripDragDownToTheLanesMinimumLowersTheHeightChosen)
     NSView* content = [[OrizonTestKeyRecorder alloc] initWithFrame:NSMakeRect(0, 0, 1200, 700)];
     NSWindow* window = makeWindow(content);
     ASSERT_EQ(editor->attached((__bridge void*)content, kPlatformTypeNSView), kResultTrue);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    auto* webView = (__bridge WKWebView*)editor->core().webView()->nativeView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
-    ASSERT_TRUE(pumpUntil([&] { return editor->minimumHeight() == kTwelveLanes; }, kPageTimeout));
+    ASSERT_TRUE(
+        pumpUntil([&] { return editor->core().minimumHeight() == kTwelveLanes; }, kPageTimeout));
     dragGrip(webView, 1200, 300);
     ASSERT_TRUE(pumpUntil([&] { return frame.requests == 1; }, kPageTimeout));
     EXPECT_EQ(editor->getRect().getHeight(), kTwelveLanes);
@@ -531,7 +535,8 @@ TEST_F(EditorTest, AGripDragDownToTheLanesMinimumLowersTheHeightChosen)
 
     tracks.setLayout(protocol::ViewLayout::kOverlaid);
     ASSERT_TRUE(
-        pumpUntil([&] { return editor->minimumHeight() == Editor::kMinimumHeight; }, kPageTimeout));
+        pumpUntil([&] { return editor->core().minimumHeight() == EditorCore::kMinimumHeight; },
+                  kPageTimeout));
     pumpUntil([] { return false; }, std::chrono::milliseconds(300)); // A sync or two.
     EXPECT_EQ(frame.requests, 1) << "the window is at the size chosen already";
 
@@ -571,7 +576,7 @@ TEST_F(EditorTest, ADisplayChangeWhileOpenNeverChangesTheSizeSaved)
         NSView* content = [[OrizonTestKeyRecorder alloc] initWithFrame:NSMakeRect(0, 0, 1200, 500)];
         NSWindow* window = makeWindow(content);
         ASSERT_EQ(editor->attached((__bridge void*)content, kPlatformTypeNSView), kResultTrue);
-        ASSERT_TRUE(pumpUntil([&] { return editor->windowOpened(); }, kPageTimeout));
+        ASSERT_TRUE(pumpUntil([&] { return editor->core().windowOpened(); }, kPageTimeout));
 
         displayed = 1.5;
         ASSERT_TRUE(pumpUntil([&] { return frame.requests == 1; }, kPageTimeout))
@@ -603,7 +608,7 @@ TEST_F(EditorTest, ADisplayChangeAsTheEditorAttachesNeverChangesTheSizeSaved)
     NSWindow* window = makeWindow(content);
     ASSERT_EQ(editor->attached((__bridge void*)content, kPlatformTypeNSView), kResultTrue);
     EXPECT_EQ(editor->getRect().getWidth(), 1800) << "the size in the window's units";
-    ASSERT_TRUE(pumpUntil([&] { return editor->windowOpened(); }, kPageTimeout));
+    ASSERT_TRUE(pumpUntil([&] { return editor->core().windowOpened(); }, kPageTimeout));
     ViewRect late(0, 0, 1200, 500);
     editor->onSize(&late);
     EXPECT_EQ(engine->editorSize(), (engine::EditorSize{.width = 1200, .height = 500}));
@@ -622,10 +627,10 @@ TEST_F(EditorTest, OpensAtTheSizeItWasLeftAt)
         auto editor = makeEditor(received, engine);
         editor->setFrame(&frame);
         NSView* content = [[OrizonTestKeyRecorder alloc]
-            initWithFrame:NSMakeRect(0, 0, Editor::kDefaultWidth, Editor::kDefaultHeight)];
+            initWithFrame:NSMakeRect(0, 0, EditorCore::kDefaultWidth, EditorCore::kDefaultHeight)];
         NSWindow* window = makeWindow(content);
         ASSERT_EQ(editor->attached((__bridge void*)content, kPlatformTypeNSView), kResultTrue);
-        auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+        auto* webView = (__bridge WKWebView*)editor->core().webView()->nativeView();
         ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
         dragGrip(webView, 1300, 800);
         ASSERT_TRUE(pumpUntil([&] { return frame.requests == 1; }, kPageTimeout));
@@ -637,13 +642,13 @@ TEST_F(EditorTest, OpensAtTheSizeItWasLeftAt)
     EXPECT_EQ(reopened->getRect().getHeight(), 800);
 
     auto another = makeEditor(received);
-    EXPECT_EQ(another->getRect().getWidth(), Editor::kDefaultWidth) << "another instance's own";
+    EXPECT_EQ(another->getRect().getWidth(), EditorCore::kDefaultWidth) << "another instance's own";
 
     // A size saved smaller than the minimum: it opens again at the minimum, not cropped.
     engine->setEditorSize(engine::EditorSize{.width = 300, .height = 200});
     auto again = makeEditor(received, engine);
-    EXPECT_EQ(again->getRect().getWidth(), Editor::kMinimumWidth);
-    EXPECT_EQ(again->getRect().getHeight(), Editor::kMinimumHeight);
+    EXPECT_EQ(again->getRect().getWidth(), EditorCore::kMinimumWidth);
+    EXPECT_EQ(again->getRect().getHeight(), EditorCore::kMinimumHeight);
 }
 
 // A host removes the view each time its plugin window closes and attaches it again when the
@@ -657,22 +662,22 @@ TEST_F(EditorTest, ClosesTheEditorWhenTheHostRemovesTheView)
     std::vector<std::string> received;
     auto editor = makeEditor(received);
     ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    EXPECT_TRUE(editor->workerRunning());
-    ASSERT_NE(editor->webView(), nullptr);
-    auto* shown = (__bridge WKWebView*)editor->webView()->nativeView();
+    EXPECT_TRUE(editor->core().workerRunning());
+    ASSERT_NE(editor->core().webView(), nullptr);
+    auto* shown = (__bridge WKWebView*)editor->core().webView()->nativeView();
     ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(shown); }, kPageTimeout));
     EXPECT_GT(parent.subviews.count, 0U) << "the web view, in the host's window";
 
     EXPECT_EQ(editor->removed(), kResultOk);
-    EXPECT_FALSE(editor->workerRunning());
-    EXPECT_FALSE(editor->analyzerAllocated());
-    EXPECT_EQ(editor->webView(), nullptr);
+    EXPECT_FALSE(editor->core().workerRunning());
+    EXPECT_FALSE(editor->core().analyzerAllocated());
+    EXPECT_EQ(editor->core().webView(), nullptr);
     EXPECT_EQ(parent.subviews.count, 0U) << "nothing of the editor's left in the host's window";
 
     ASSERT_EQ(editor->attached((__bridge void*)parent, kPlatformTypeNSView), kResultTrue);
-    EXPECT_TRUE(editor->workerRunning());
-    ASSERT_NE(editor->webView(), nullptr);
-    auto* webView = (__bridge WKWebView*)editor->webView()->nativeView();
+    EXPECT_TRUE(editor->core().workerRunning());
+    ASSERT_NE(editor->core().webView(), nullptr);
+    auto* webView = (__bridge WKWebView*)editor->core().webView()->nativeView();
     EXPECT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout))
         << "the page loads again";
     EXPECT_EQ(editor->removed(), kResultOk);

@@ -20,16 +20,16 @@ bool isSupportedPlatform(FIDString type)
     return type != nullptr && std::strcmp(type, kPlatformTypeNSView) == 0;
 #else
     (void)type;
-    return false; // No editor on Linux (src/linux/PlatformLinux.cpp).
+    return false; // No editor on Linux (editor/src/linux/PlatformLinux.cpp).
 #endif
 }
 
 } // namespace
 
-Editor::Editor(std::shared_ptr<engine::Engine> engine, MessageObserver observer)
-    : core(std::move(engine), std::move(observer))
+Editor::Editor(std::shared_ptr<engine::Engine> engine, EditorCore::MessageObserver observer)
+    : editorCore(std::move(engine), std::move(observer))
 {
-    core.setSizeRequest([this](int width, int height) {
+    editorCore.setSizeRequest([this](int width, int height) {
         const ViewRect current = getRect();
         requestSize({current.left, current.top, current.left + width, current.top + height});
     });
@@ -39,7 +39,8 @@ Editor::Editor(std::shared_ptr<engine::Engine> engine, MessageObserver observer)
 ViewRect Editor::hostRect() const
 {
     const ViewRect current = getRect();
-    return {current.left, current.top, current.left + core.width(), current.top + core.height()};
+    return {current.left, current.top, current.left + editorCore.width(),
+            current.top + editorCore.height()};
 }
 
 tresult PLUGIN_API Editor::isPlatformTypeSupported(FIDString type)
@@ -52,11 +53,11 @@ tresult PLUGIN_API Editor::attached(void* parent, FIDString type)
     if (parent == nullptr || !isSupportedPlatform(type)) {
         return kResultFalse;
     }
-    const bool scaleChanged = core.takeScaleOf(parent);
+    const bool scaleChanged = editorCore.takeScaleOf(parent);
     if (scaleChanged) {
         setRect(hostRect());
     }
-    core.attach(parent);
+    editorCore.attach(parent);
     const tresult result = CPluginView::attached(parent, type);
     if (scaleChanged) {
         requestSize(getRect());
@@ -77,7 +78,7 @@ void Editor::requestSize(ViewRect wanted)
 
 tresult PLUGIN_API Editor::removed()
 {
-    core.detach();
+    editorCore.detach();
     return CPluginView::removed();
 }
 
@@ -88,7 +89,7 @@ tresult PLUGIN_API Editor::onSize(ViewRect* newSize)
     }
     sizedByHost = true;
     setRect(*newSize);
-    core.setSize(newSize->getWidth(), newSize->getHeight());
+    editorCore.setSize(newSize->getWidth(), newSize->getHeight());
     return kResultTrue;
 }
 
@@ -102,8 +103,10 @@ tresult PLUGIN_API Editor::checkSizeConstraint(ViewRect* size)
     if (size == nullptr) {
         return kInvalidArgument;
     }
-    size->right = size->left + std::max(size->getWidth(), core.toHostUnits(kMinimumWidth));
-    size->bottom = size->top + std::max(size->getHeight(), core.toHostUnits(minimumHeight()));
+    size->right =
+        size->left + std::max(size->getWidth(), editorCore.toHostUnits(EditorCore::kMinimumWidth));
+    size->bottom =
+        size->top + std::max(size->getHeight(), editorCore.toHostUnits(editorCore.minimumHeight()));
     return kResultTrue;
 }
 
