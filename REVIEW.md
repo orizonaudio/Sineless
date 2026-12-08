@@ -3,7 +3,7 @@
 How changes to Sineless are reviewed: by the `review` skill before a push, and by the
 `ai-review` check on every pull request that is not a draft and not from a fork. Both run the
 specialist reviewers in `.claude/agents` (correctness, rules, tests and, for C++ in `engine/`,
-`formats/vst3/` or `editor/`, real-time safety; `review-rules` alone for a change to documentation
+`formats/` or `editor/`, real-time safety; `review-rules` alone for a change to documentation
 only: Markdown, or files under `docs/`),
 then a `review-verifier` on each Important finding, which keeps
 it only if it can prove it from the code. The `plan-review-*` agents review plans before code,
