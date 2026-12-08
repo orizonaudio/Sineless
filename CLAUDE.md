@@ -5,7 +5,7 @@ macOS and Windows. [CONTRIBUTING.md](CONTRIBUTING.md) is the definition of done;
 is how to meet it the first time.
 
 - `engine/`: C++ analysis, format-agnostic (the build forbids SDK dependencies).
-- `plugin/`: VST3 glue. `editor/`: the plugin window, hosting the UI in WKWebView
+- `formats/vst3/`: VST3 glue. `editor/`: the plugin window, hosting the UI in WKWebView
   (`editor/src/mac`) and WebView2 (`editor/src/win`).
 - `protocol/`: frame format, settings and limits in TypeScript; the build generates the
   C++ header from it. `ui/`: the web page.
@@ -116,7 +116,7 @@ message with a short `Prior art:` note naming the sources.
 | Write the recorded engine sessions again (after an intended change to what the engine sends; review the diff) | `ORIZON_UPDATE_RECORDINGS=1 ctest --preset dev -R SessionRecording` |
 | Mutation testing (TypeScript lines changed since a base, or all without one) | `scripts/mutation.sh origin/main` |
 | Mutation testing (engine, plugin and editor C++ lines changed since a base, or all without one; on macOS in Docker) | `scripts/mutation-cpp.sh origin/main`; a file at a time rather than the whole engine's nine hours: `scripts/mutation-cpp.sh --file engine/src/PairAnalysis.cpp` |
-| Mutation testing (Audio Unit lines changed since a base, or all of `au/src` in a few minutes without one; macOS, with `brew install llvm@20` and a macOS 26 SDK) | `scripts/mutation-au.sh origin/main` |
+| Mutation testing (Audio Unit lines changed since a base, or all of `formats/au/src` in a few minutes without one; macOS, with `brew install llvm@20` and a macOS 26 SDK) | `scripts/mutation-au.sh origin/main` |
 | The engine's instructions per frame in each benchmark scenario (Linux, or Docker on macOS) | `scripts/engine-work.sh`; compare two runs' output folders with `node scripts/engine-work.ts compare BASE HEAD` |
 | Everything on macOS | `scripts/check.sh` (format, build, tests, pluginval, the Audio Unit's auval and pluginval on a copy installed in `~/Library/Audio/Plug-Ins/Components`, performance; the macOS glue's sanitizers and lint; the Linux checks in Docker). Every stage runs whatever another finds, the checks that need no build first and performance last, and a summary lists the failures, with the command that reruns each alone where there is one (`scripts/performance.sh` for performance). `CHECKS="main glue"` skips the Linux part |
 | The shared code's sanitizers and clang-tidy (Linux, or Docker on macOS) | `scripts/check-linux.sh [lint\|asan\|tsan\|rtsan]`, every check whatever another finds, the failures listed at the end |
@@ -165,7 +165,7 @@ checks you could not run.
   ("Planning a change").
 - Before opening a pull request, run the `review` skill on its diff and fix or answer each
   finding it verifies. Pushes to an open pull request are reviewed by CI.
-- Area rules in `.claude/rules/` load when you work in `engine/`, `plugin/`, `editor/`,
+- Area rules in `.claude/rules/` load when you work in `engine/`, `formats/vst3/`, `editor/`,
   `ui/` or `protocol/`.
 - A hook blocks `git push` to `main` (`.claude/hooks/no-push-to-main.mjs`).
 - A hook blocks pushing to, `/ai-review` on and removing the label of a pull request labelled

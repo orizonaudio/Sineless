@@ -7,7 +7,7 @@ Checks: >
   -bugprone-easily-swappable-parameters,
   readability-identifier-naming
 WarningsAsErrors: "*"
-HeaderFilterRegex: "(engine|editor|plugin)/"
+HeaderFilterRegex: "(engine|editor|formats/vst3)/"
 CheckOptions:
   readability-identifier-naming.NamespaceCase: lower_case
   readability-identifier-naming.ClassCase: CamelCase

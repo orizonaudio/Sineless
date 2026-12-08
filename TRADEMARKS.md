@@ -29,7 +29,7 @@ require that modified versions be marked as different from the original.
 - Configure with `-DSINELESS_BRANDING=OFF`. The build then leaves the logo and its terms out,
   takes a neutral name, and uses placeholder VST3 class IDs and Audio Unit codes, so hosts don't
   confuse your plugin with Sineless.
-- Put your own name, IDs and codes in `cmake/Branding.cmake`, `plugin/src/PluginIds.h` and
-  `au/src/ComponentDescription.h` before you release it.
+- Put your own name, IDs and codes in `cmake/Branding.cmake`, `formats/vst3/src/PluginIds.h` and
+  `formats/au/src/ComponentDescription.h` before you release it.
 
 Questions and requests: [hello@orizonaudio.com](mailto:hello@orizonaudio.com).

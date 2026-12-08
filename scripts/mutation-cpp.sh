@@ -49,7 +49,7 @@ while (($#)); do
         shift
         ;;
     --file)
-        sources='^(engine/(src|include)|plugin/src|editor/(src|include))/'
+        sources='^(engine/(src|include)|formats/vst3/src|editor/(src|include))/'
         if ! [[ $# -ge 2 && -f "$2" && "$2" =~ $sources ]]; then
             echo "--file needs a source or header of the engine, plugin or editor," \
                 "as engine/src/Analyzer.cpp." >&2
@@ -70,9 +70,17 @@ modules=(engine plugin editor)
 sourcesOf() {
     case "$1" in
     engine) echo engine/src engine/include ;;
-    plugin) echo plugin/src ;;
+    plugin) echo formats/vst3/src ;;
     editor) echo editor/src editor/include ;;
     esac
+}
+# Whether file $1 is one of module $2's sources.
+inModule() {
+    local folder
+    for folder in $(sourcesOf "$2"); do
+        if [[ "$1" == "$folder"/* ]]; then return 0; fi
+    done
+    return 1
 }
 # With the VST3 SDK in the build, every executable is written to its bin/ folder.
 testsOf() {
@@ -160,7 +168,7 @@ selected=()
 for module in "${modules[@]}"; do
     named=0
     for file in ${files[@]+"${files[@]}"}; do
-        if [[ "${file%%/*}" == "$module" ]]; then named=1; fi
+        if inModule "$file" "$module"; then named=1; fi
     done
     if ((named || ${#files[@]} == 0)); then
         selected+=("$module")
@@ -211,7 +219,7 @@ fi
 settings=(tools/mutation/mull.yml tools/mutation/install-mull.sh "$config")
 stamp="$(cat "${settings[@]}" | sha256sum | cut -d' ' -f1)"
 if [[ "$(cat build/mutation-cpp/settings.sha256 2> /dev/null)" != "$stamp" ]]; then
-    rm -rf build/mutation-cpp/engine build/mutation-cpp/plugin build/mutation-cpp/editor
+    rm -rf build/mutation-cpp/engine build/mutation-cpp/formats/vst3 build/mutation-cpp/editor
 fi
 export CCACHE_EXTRAFILES="$root/tools/mutation/mull.yml:$root/tools/mutation/install-mull.sh:$config"
 MULL_CONFIG="$config" cmake --preset mutation > "$out/configure.log"
@@ -233,7 +241,7 @@ for module in "${selected[@]}"; do
         if ((${#files[@]})); then
             for file in "${files[@]}"; do
                 # Single quotes: YAML reads backslashes in them as they are, regex escapes included.
-                if [[ "${file%%/*}" == "$module" ]]; then
+                if inModule "$file" "$module"; then
                     printf "  - '.*/%s\$'\n" "${file//./\\.}"
                 fi
             done

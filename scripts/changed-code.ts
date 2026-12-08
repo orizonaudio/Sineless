@@ -1,7 +1,7 @@
 // Whether a change touches more than documentation, which decides whether CI builds and tests it
 // (.github/workflows/ci.yml), or with a folder, whether it touches a file in that folder, which
-// decides whether a job for that folder alone runs (the Audio Unit's mutation testing, au/src).
-// Prints "true" or "false".
+// decides whether a job for that folder alone runs (the Audio Unit's mutation testing,
+// formats/au/src). Prints "true" or "false".
 //   node scripts/changed-code.ts <git range> [folder]
 import { execFileSync } from "node:child_process";
 

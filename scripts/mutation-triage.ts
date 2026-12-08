@@ -87,9 +87,7 @@ export function repositoryPath(file: string): string {
     return file;
   }
   const match =
-    /(?:^|\/)((?:engine|plugin|editor|au|protocol|ui|scripts)\/.*)$/u.exec(
-      file,
-    );
+    /(?:^|\/)((?:engine|formats|editor|protocol|ui|scripts)\/.*)$/u.exec(file);
   return match?.[1] ?? file;
 }
 

@@ -57,32 +57,32 @@ describe("a change", () => {
 
 describe("whether a change touches the Audio Unit's sources, which decides whether its mutation job runs", () => {
   test.each([
-    [["au/src/AudioUnit.cpp"]],
-    [["README.md", "au/src/AudioUnitView.mm"]],
+    [["formats/au/src/AudioUnit.cpp"]],
+    [["README.md", "formats/au/src/AudioUnitView.mm"]],
   ])("%j does", (files) => {
-    expect(changesUnder(files, "au/src")).toBe(true);
+    expect(changesUnder(files, "formats/au/src")).toBe(true);
   });
 
   test.each([
-    [["au/tests/AudioUnitTests.cpp"]],
-    [["engine/src/Analyzer.cpp", "au/CMakeLists.txt"]],
+    [["formats/au/tests/AudioUnitTests.cpp"]],
+    [["engine/src/Analyzer.cpp", "formats/au/CMakeLists.txt"]],
     [["autumn/src/a.cpp"]],
-    [["au/srcs/a.cpp"]],
+    [["formats/au/srcs/a.cpp"]],
   ])("%j does not", (files) => {
-    expect(changesUnder(files, "au/src")).toBe(false);
+    expect(changesUnder(files, "formats/au/src")).toBe(false);
   });
 
   test("counts a change whose files could not be listed, or that lists none, as touching them, so a failure here never skips the job", () => {
-    expect(changesUnder(undefined, "au/src")).toBe(true);
-    expect(changesUnder([], "au/src")).toBe(true);
+    expect(changesUnder(undefined, "formats/au/src")).toBe(true);
+    expect(changesUnder([], "formats/au/src")).toBe(true);
   });
 
-  // CI's changes job asks both: whether code changed, which gates every build, and whether au/src
-  // did, which gates the Audio Unit's mutation job.
+  // CI's changes job asks both: whether code changed, which gates every build, and whether
+  // formats/au/src did, which gates the Audio Unit's mutation job.
   test.each([
     ["engine/src/a.cpp", [], "true"],
-    ["engine/src/a.cpp", ["au/src"], "false"],
-    ["au/src/a.cpp", ["au/src"], "true"],
+    ["engine/src/a.cpp", ["formats/au/src"], "false"],
+    ["formats/au/src/a.cpp", ["formats/au/src"], "true"],
     ["README.md", [], "false"],
   ])(
     "is printed for a change to %s, asked %j, as %s",

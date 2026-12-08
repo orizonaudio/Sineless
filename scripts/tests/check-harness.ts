@@ -22,7 +22,7 @@ const repository = resolve(import.meta.dirname, "../..");
 // What a stub prints, for the calls whose output a script reads.
 const stubOutput = `
 case "$name $*" in
-  "git ls-files"*) printf '%s\\n' engine/src/A.cpp editor/src/mac/B.mm au/src/C.cpp ;;
+  "git ls-files"*) printf '%s\\n' engine/src/A.cpp editor/src/mac/B.mm formats/au/src/C.cpp ;;
   "uname -s") echo "\${STUB_UNAME:-Linux}" ;;
   "git -C "*" rev-parse "*) echo "\${STUB_GIT_COMMON:-$PWD/.git}" ;;
   "nproc"*) echo 4 ;;

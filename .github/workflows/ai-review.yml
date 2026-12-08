@@ -186,7 +186,7 @@ jobs:
               specialists="review-rules"
             else
               specialists="review-correctness review-rules review-tests"
-              if grep -qE '^(engine|plugin|editor)/.*\.(cpp|cc|h|hpp|mm)$' <<< "$files"; then
+              if grep -qE '^(engine|formats/vst3|editor)/.*\.(cpp|cc|h|hpp|mm)$' <<< "$files"; then
                 specialists+=" review-realtime"
               fi
             fi
