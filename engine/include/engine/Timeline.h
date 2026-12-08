@@ -66,7 +66,8 @@ public:
     static constexpr std::size_t kPositionChanges = 256;
 
     // Audio thread, after the block's samples were captured. `numSamples` must match what the
-    // capture ring recorded for the block, so that sample indices agree.
+    // capture ring recorded for the block, so that sample indices agree: Engine::recordBlock does
+    // both for a plugin's block, whatever the format.
     void advance(const HostTimeline& host, int numSamples,
                  double sampleRate) noexcept ORIZON_NONBLOCKING;
 

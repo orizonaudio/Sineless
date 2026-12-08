@@ -226,26 +226,25 @@ tresult PLUGIN_API Processor::process(ProcessData& data) noexcept ORIZON_NONBLOC
     AudioBusBuffers& output = data.outputs[0];
     const int32 numChannels = std::min(input.numChannels, output.numChannels);
 
+    // Offline and prefetch processing run at no steady rate: those blocks are not paced.
+    const auto stamping = engine::BlockStamping::now(data.processMode == kRealtime);
+    const auto readHost = [&]() noexcept ORIZON_NONBLOCKING {
+        return hostTimeline(data.processContext);
+    };
     if (data.symbolicSampleSize == kSample64) {
         copyChannels(input.channelBuffers64, output.channelBuffers64, numChannels, data.numSamples);
         if (engineState) {
-            engine::captureBlock(engineState->captureRing(), input.channelBuffers64,
-                                 input.numChannels, input.silenceFlags, data.numSamples);
+            engineState->recordBlock(input.channelBuffers64, input.numChannels, input.silenceFlags,
+                                     data.numSamples, stamping, processSetup.sampleRate, readHost);
         }
     } else {
         copyChannels(input.channelBuffers32, output.channelBuffers32, numChannels, data.numSamples);
         if (engineState) {
-            engine::captureBlock(engineState->captureRing(), input.channelBuffers32,
-                                 input.numChannels, input.silenceFlags, data.numSamples);
+            engineState->recordBlock(input.channelBuffers32, input.numChannels, input.silenceFlags,
+                                     data.numSamples, stamping, processSetup.sampleRate, readHost);
         }
     }
     output.silenceFlags = input.silenceFlags;
-    if (engineState) {
-        // Offline and prefetch processing run at no steady rate: those blocks are not paced.
-        engineState->stampBlock(data.processMode == kRealtime);
-        engineState->timeline().advance(hostTimeline(data.processContext), data.numSamples,
-                                        processSetup.sampleRate);
-    }
     return kResultOk;
 }
 
