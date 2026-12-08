@@ -111,6 +111,8 @@ public:
     virtual void moveToDisplayForTesting(double hertz) = 0;
     // The times the thread that waits for the vertical blanks has come round.
     [[nodiscard]] virtual std::uint64_t wakesForTesting() const = 0;
+    // Whether the display gives vertical blanks to wait for, so that refreshes are on their grid.
+    [[nodiscard]] virtual bool followsVerticalBlanksForTesting() const = 0;
     // While set, the device cannot be made (again).
     virtual void failDeviceCreationForTesting(bool fail) = 0;
     // The next `draws` pictures find the swap chain's slot not free in time.

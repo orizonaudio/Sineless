@@ -582,8 +582,13 @@ void State::run()
             refresh = {.blank = wake, .next = wake + 1.0 / displayHertz.load()};
         }
         // The clock is called with the grid's times, not the time this thread ran: a wake that
-        // came sooner than the first ones would be placed by itself.
-        const TraceLayerCore::Refreshed refreshed = core.refresh(refresh.next, refresh.blank);
+        // came sooner than the first ones would be placed by itself. And with the engine's time
+        // of the same vertical blank, since the clock places a frame by the two together: the
+        // engine's clock and seconds() are one counter, so it is the blank's time in nanoseconds.
+        // Given the time this thread ran instead, every frame would carry its wake's lateness.
+        const TraceLayerCore::Refreshed refreshed =
+            core.refresh(refresh.next, refresh.blank,
+                         static_cast<std::uint64_t>(std::llround(refresh.blank * 1e9)));
         if (refreshed.stop) {
             called = false;
             vblankWanted.store(false);
@@ -640,6 +645,10 @@ public:
     [[nodiscard]] std::uint64_t wakesForTesting() const override
     {
         return state->vblankCount.load();
+    }
+    [[nodiscard]] bool followsVerticalBlanksForTesting() const override
+    {
+        return state->waitWorks.load();
     }
     void failDeviceCreationForTesting(bool fail) override { state->failDeviceCreation.store(fail); }
     void holdSlotForTesting(int draws) override { state->holdSlot.store(draws); }

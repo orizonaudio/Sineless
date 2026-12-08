@@ -180,8 +180,14 @@ public:
         std::optional<double> requestAfterSeconds;
     };
     // One display refresh. `target`: the time of the next refresh; `now`: when this one is called;
-    // both seconds on the platform's clock.
-    Refreshed refresh(double target, double now);
+    // both seconds on the platform's clock. `engineNow`: the engine's clock at the instant `now`
+    // names. The display clock places a frame by the two together (FramePacing::callback), so they
+    // must be one instant. A platform whose `now` is the moment of the call gives none, and the
+    // engine's clock is read then; one whose `now` is another moment (Windows gives the grid's
+    // time of the vertical blank, while its thread runs a varying while after it) gives that
+    // moment's reading, or every frame would carry the lateness of its call.
+    Refreshed refresh(double target, double now,
+                      std::optional<std::uint64_t> engineNow = std::nullopt);
     // The request's time has come, `lateSeconds` after it was due.
     void request(double lateSeconds);
     // The layer starts or stops being called at each refresh (Shown::run). False once stopped or
