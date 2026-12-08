@@ -2354,6 +2354,10 @@ TEST_P(SteadyLaneSteps, AllocateNothingWhileNothingChanges)
     play(9600);
     ASSERT_TRUE(produce());
     analyzer->advance(); // The step after a frame may still settle what the frame chose.
+    // A host that sends the track's details again as they are, or an editor the same ticked
+    // tracks, changes nothing either.
+    own->setTrackInfo(own->trackInfo());
+    analyzer->setShown(own->shown());
     std::size_t allocations = 0;
     {
         const testing::AllocationCounter counter;
