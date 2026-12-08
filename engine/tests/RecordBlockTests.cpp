@@ -15,6 +15,15 @@
 // once per block: across both sample sizes a host processes in, mono and stereo, every sample rate
 // hosts run at, and blocks of no samples, one, and a host's usual 512.
 
+// Whether the compiler checks what ORIZON_NONBLOCKING functions call (-Wfunction-effects), which
+// one helper below silences. Nested: only Clang knows __has_warning, and other compilers read the
+// whole of an #if line.
+#if defined(__clang__)
+#if __has_warning("-Wfunction-effects")
+#define ORIZON_TEST_SILENCES_FUNCTION_EFFECTS
+#endif
+#endif
+
 namespace orizon::engine {
 namespace {
 
@@ -114,12 +123,12 @@ struct Recorded
 // thread, so a format's callback must not call it; a test, to see the order of the steps, may.
 Recorded recordedIn(const Engine& engine) noexcept ORIZON_NONBLOCKING
 {
-#if defined(__clang__) && __has_warning("-Wfunction-effects")
+#ifdef ORIZON_TEST_SILENCES_FUNCTION_EFFECTS
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfunction-effects"
 #endif
     return {.written = engine.captureRing().writeIndex(), .stamp = engine.blockStamp().latest()};
-#if defined(__clang__) && __has_warning("-Wfunction-effects")
+#ifdef ORIZON_TEST_SILENCES_FUNCTION_EFFECTS
 #pragma clang diagnostic pop
 #endif
 }
