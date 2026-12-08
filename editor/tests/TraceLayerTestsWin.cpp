@@ -422,6 +422,16 @@ TEST_F(TraceLayerWinTest, PlacesFramesWholeRefreshesApartHoweverLateItsThreadRan
     std::vector<double> sorted = steps;
     std::ranges::sort(sorted);
     const double period = sorted[sorted.size() / 2];
+    // Judged on a real display only. One whose vertical blanks do not come at its mode's rate is
+    // a virtual machine's, made by a timer: they come unevenly, and how evenly frames are placed
+    // on them says nothing of the layer (a hosted runner's came 15.93 ms apart for a 60 or 64 Hz
+    // mode, and its frames 0.12 ms off for one in twenty).
+    if (const double perRefresh = period * layer->displayHertzForTesting();
+        std::abs(perRefresh - 1.0) > 0.005) {
+        GTEST_SKIP() << "the vertical blanks come " << period * 1000.0
+                     << " ms apart on a display of " << layer->displayHertzForTesting()
+                     << " Hz: not a real display's";
+    }
     std::vector<double> off;
     for (const double step : steps) {
         off.push_back(std::abs(step - std::max(1.0, std::round(step / period)) * period));
