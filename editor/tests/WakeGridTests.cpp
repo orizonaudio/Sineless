@@ -154,6 +154,13 @@ TEST_P(WakeGridAtRate, TheDisplayClockPlacesFramesWholeRefreshesApart)
                 // The clock's lead is measured over its first callbacks.
                 if (++callbacks > engine::FramePacing::kLeadCallbacks + 2 &&
                     decision.requestFrame) {
+                    // And asked for as long after the wake as the clock means to: a callback
+                    // period less its margin, so that the frame is made for the refresh that
+                    // draws it. Given a next refresh that is not a period after the wake's, the
+                    // clock would ask at the wake and place every frame a refresh early.
+                    ASSERT_NEAR(decision.requestAfterSeconds, pacing.requestDelaySeconds(),
+                                kGridShareSeconds)
+                        << "at callback " << callbacks;
                     const auto asked = now + static_cast<std::uint64_t>(
                                                  std::llround(decision.requestAfterSeconds * 1e9));
                     frames.push_back({.clock = pacing.clock(asked), .blank = wake.blank});
@@ -322,6 +329,28 @@ TEST_P(WakeGridAtRate, StartedAgainItFollowsAnotherDisplaysRate)
     const auto given = targets(grid, moved, prompt(400));
     ASSERT_FALSE(given.empty());
     expectOnOneGrid(given, moved.period, kGridShareSeconds / 10.0);
+}
+
+// The editor hidden for some seconds and shown again: the layer starts its grid again, and the
+// first targets are as steady as on a fresh grid, late wakes among the first and all. The wakes
+// kept from before the pause are not counted with the new ones: the mode's period is a little off
+// the display's, so over those seconds they have drifted from where its vertical blanks are now.
+TEST_P(WakeGridAtRate, StartedAgainAfterAPauseItsFirstTargetsAreAsSteadyAsLaterOnes)
+{
+    Display shown = display();
+    WakeGrid grid(rate());
+    (void)targets(grid, shown, prompt(300));
+    shown.miss(static_cast<std::int64_t>(std::llround(4.0 * rate())));
+    grid.restart(rate());
+    std::vector<double> late = prompt(400);
+    late[3] = 0.6 / rate();
+    late[9] = 0.4 / rate();
+    const auto given = targets(grid, shown, late);
+    ASSERT_GT(given.size(), 300U);
+    expectOnOneGrid(given, shown.period, kGridShareSeconds / 10.0);
+    const auto blanks = static_cast<double>(given.back().blank - given.front().blank);
+    EXPECT_NEAR(given.back().target - given.front().target, blanks * shown.period,
+                kGridShareSeconds / 10.0);
 }
 
 INSTANTIATE_TEST_SUITE_P(Rates, WakeGridAtRate, ::testing::Values(60.0, 75.0, 120.0, 144.0, 240.0),
