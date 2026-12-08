@@ -160,7 +160,7 @@ public:
     // drawing. True when one ended, so that a frame shows it.
     bool stepSpreadWork(double liveRate);
     // Whether a sum is still being recomputed: frames go on meanwhile, also while frozen.
-    // A track's shifted levels (Lane::fixedRefresh) need no term of their own: a shift that changes
+    // A track's shifted levels (Lane::shifted) need no term of their own: a shift that changes
     // them changes the fixed sum's parts too, and the sum, of at least two parts, is redone at
     // most half as fast, so it is still refreshing until they are done.
     // The same for a lane drawn from another alignment than the one now in use: a search that
