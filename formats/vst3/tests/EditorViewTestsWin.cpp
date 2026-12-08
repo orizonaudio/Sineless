@@ -9,6 +9,7 @@
 #include "engine/Engine.h"
 #include "engine/InstanceRegistry.h"
 #include "pluginterfaces/gui/iplugview.h"
+#include "win/WebViewWinTesting.h"
 
 #include <array>
 #include <chrono>
@@ -66,7 +67,9 @@ TEST_F(EditorTest, SupportsOnlyHwnd)
 }
 
 // Stands in for the host's window: records the sizes the editor asks for, and grants them, by
-// calling onSize as the VST3 contract has it or, like some hosts, without; or refuses them.
+// calling onSize as the VST3 contract has it or, like some hosts, without; or refuses them. Given
+// a window, it also sizes the window's client area to each, as Live does: in the units of the
+// thread that asks, before calling onSize with the size asked for.
 class TestFrame final : public IPlugFrame
 {
 public:
@@ -86,8 +89,19 @@ public:
     {
         requested = *newSize;
         ++requests;
+        awareness = GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext());
         if (refuses) {
             return kResultFalse;
+        }
+        if (window != nullptr) {
+            RECT client{};
+            RECT outer{};
+            GetClientRect(window, &client);
+            GetWindowRect(window, &outer);
+            SetWindowPos(window, nullptr, 0, 0,
+                         newSize->getWidth() + (outer.right - outer.left) - client.right,
+                         newSize->getHeight() + (outer.bottom - outer.top) - client.bottom,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
         return callsOnSize ? view->onSize(newSize) : kResultTrue;
     }
@@ -96,6 +110,9 @@ public:
     int requests = 0;
     bool callsOnSize = true;
     bool refuses = false;
+    HWND window = nullptr;
+    // The calling thread's DPI awareness at the last request: the units a Win32 host reads it in.
+    DPI_AWARENESS awareness = DPI_AWARENESS_INVALID;
 };
 
 // Fifteen stacked tracks, the most Multi shows and more than the default height fits, registered
@@ -139,11 +156,16 @@ private:
 };
 
 // What the page sends when the user drags its resize grip to a size in CSS pixels.
+std::string gripMessage(int width, int height)
+{
+    return R"({"type":")" + std::string(messageName(protocol::MessageType::kResize)) +
+           R"(","width":)" + std::to_string(width) + R"(,"height":)" + std::to_string(height) + "}";
+}
+
+// The page sends it.
 void dragGrip(WebView& view, int width, int height)
 {
-    view.evaluate("window.chrome.webview.postMessage(JSON.stringify({type: '" +
-                      std::string(messageName(protocol::MessageType::kResize)) + "', width: " +
-                      std::to_string(width) + ", height: " + std::to_string(height) + "})); ''",
+    view.evaluate("window.chrome.webview.postMessage('" + gripMessage(width, height) + "'); ''",
                   [](const std::string&) {});
 }
 
@@ -188,6 +210,60 @@ TEST_F(EditorTest, AsksTheHostForTheGripSizeInWindowUnits)
         EXPECT_EQ(editor->removed(), kResultOk);
         DestroyWindow(window);
     }
+}
+
+// Under the DPI-unaware window Live opens with Auto-Scale on, the window takes the size the grip
+// was dragged to in its own units and the page fills it. Live sizes the window in the units of the
+// thread that asks, and its thread is per-monitor aware when WebView2 hands over the grip's
+// message; in a test process WebView2 calls back in the parent's awareness, so the message is
+// handed in with the thread as Live's is. The awareness is checked at any display scale; the size
+// is meaningful above 100 %, where the units differ (the window came out at 1/1.25 at 125 %), and
+// the scale is printed.
+TEST_F(EditorTest, TheGripSizesAnUnawareHostWindowInItsOwnUnits)
+{
+    TestFrame frame; // Outlives the editor, which keeps a pointer to it.
+    std::vector<std::string> received;
+    auto editor = makeEditor(received);
+    HWND window = nullptr;
+    {
+        // Live opens its window and the editor in the window's awareness.
+        const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_UNAWARE);
+        window = makeWindow();
+        frame.window = window;
+        editor->setFrame(&frame);
+        ASSERT_EQ(attach(window, *editor), kResultTrue);
+    }
+    WebView& view = *editor->core().webView();
+    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
+    const int requestsBefore = frame.requests;
+
+    const int width = EditorCore::kDefaultWidth + 300;
+    const int height = EditorCore::kDefaultHeight + 200;
+    {
+        const ScopedDpiAwareness perMonitor(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        ASSERT_TRUE(receivePageMessageForTests(view, gripMessage(width, height)));
+    }
+    ASSERT_GT(frame.requests, requestsBefore) << "the editor asks for the size dragged to";
+    EXPECT_EQ(frame.awareness, DPI_AWARENESS_UNAWARE) << "asked in the window's units";
+    RECT client{};
+    {
+        const ScopedDpiAwareness awareness(DPI_AWARENESS_CONTEXT_UNAWARE);
+        GetClientRect(window, &client);
+    }
+    RECT physical{};
+    {
+        const ScopedDpiAwareness perMonitor(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        GetClientRect(window, &physical);
+    }
+    std::cout << "display scale " << static_cast<double>(physical.right) / client.right << "\n";
+    EXPECT_EQ(client.right, width) << "the window, in its own units";
+    EXPECT_EQ(client.bottom, height) << "the window, in its own units";
+    EXPECT_TRUE(
+        pumpUntil([&] { return evaluate(view, "String(innerWidth)") == std::to_string(width); },
+                  kPageTimeout))
+        << "the page has the width dragged to";
+    EXPECT_EQ(editor->removed(), kResultOk);
+    DestroyWindow(window);
 }
 
 // A host that refuses the editor's request leaves the window and the page as they are, and

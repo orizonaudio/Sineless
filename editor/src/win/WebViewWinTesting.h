@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <string>
+#include <string_view>
 
 namespace orizon::editor {
 
@@ -17,6 +18,12 @@ void setBrowserFolderForTests(std::wstring folder);
 // For tests: ends the view's renderer process, or its whole browser, as a crash would. False if
 // the view has not started or the process could not be found.
 bool terminateProcessForTests(WebView& view, bool browser);
+
+// For tests: hands the view `message` from the page, as WebView2's callback does, on the calling
+// thread in whatever DPI awareness the test has set: WebView2 calls back in its own, which in a
+// test process is not the one a host's thread has (Live's per-monitor one under its DPI-unaware
+// Auto-Scale window). False if `view` is not a WebView2 view.
+bool receivePageMessageForTests(WebView& view, std::string_view message);
 
 // For tests: the pointer that views created from now on hold, in physical pixels, instead of the
 // real one (nullptr); what they read the Shift key from (empty: the keyboard); and the physical
