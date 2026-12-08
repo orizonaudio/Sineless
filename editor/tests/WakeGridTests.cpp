@@ -270,18 +270,44 @@ TEST_P(WakeGridAtRate, AfterSecondsWithoutAWakeItStartsAgainOnTheSameGrid)
 
 TEST_P(WakeGridAtRate, TheFirstTargetsAreAsSteadyAsLaterOnesWithALateWakeAmongTheFirst)
 {
-    std::vector<double> late = prompt(600);
-    late[3] = 0.6 / rate();
-    late[9] = 0.4 / rate();
+    // Among the wakes that only place the grid, or the very last of them, at which it is placed.
+    for (const bool lastOne : {false, true}) {
+        SCOPED_TRACE(lastOne ? "the wake the grid is placed at" : "two of the earlier ones");
+        std::vector<double> late = prompt(600);
+        if (lastOne) {
+            late[WakeGrid::kSeedWakes - 1] = 0.5 / rate();
+        } else {
+            late[3] = 0.6 / rate();
+            late[9] = 0.4 / rate();
+        }
+        Display shown = display();
+        WakeGrid grid(rate());
+        const auto given = targets(grid, shown, late);
+        ASSERT_GT(given.size(), 500U);
+        expectOnOneGrid(given, shown.period, kGridShareSeconds / 10.0);
+        // The first target is where the settled grid puts it.
+        const auto blanks = static_cast<double>(given.back().blank - given.front().blank);
+        EXPECT_NEAR(given.back().target - given.front().target, blanks * shown.period,
+                    kGridShareSeconds / 10.0);
+    }
+}
+
+// A few wakes late in a row, as when another thread kept the processor for some refreshes, move
+// no target, whichever of the last half second's wakes they are: the grid sits where most of
+// those wakes put it. Placed by fewer of them, it would take the late ones for the display's.
+TEST_P(WakeGridAtRate, AFewLateWakesInARowMoveNoTarget)
+{
+    std::vector<double> late = prompt(1200);
+    const double lateness = std::min(0.002, 0.6 * tellable());
+    // Every 37 wakes, so that the runs fall on every part of the wakes kept in turn.
+    for (std::size_t run = 100; run + 3 < late.size(); run += 37) {
+        late[run] = late[run + 1] = late[run + 2] = lateness;
+    }
     Display shown = display();
     WakeGrid grid(rate());
     const auto given = targets(grid, shown, late);
-    ASSERT_GT(given.size(), 500U);
+    ASSERT_GT(given.size(), 1100U);
     expectOnOneGrid(given, shown.period, kGridShareSeconds / 10.0);
-    // The first target is where the settled grid puts it.
-    const auto blanks = static_cast<double>(given.back().blank - given.front().blank);
-    EXPECT_NEAR(given.back().target - given.front().target, blanks * shown.period,
-                kGridShareSeconds / 10.0);
 }
 
 TEST_P(WakeGridAtRate, StartedAgainItFollowsAnotherDisplaysRate)
