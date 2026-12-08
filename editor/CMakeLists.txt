@@ -64,8 +64,9 @@ if(APPLE)
                                 PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 elseif(WIN32)
     target_sources(editor_core PRIVATE src/win/D3D11TraceRenderer.cpp src/win/DisplayScaleWin.cpp
-                                       src/win/UiDispatcherWin.cpp src/win/WebViewWin.cpp)
-    target_link_libraries(editor_core PRIVATE webview2 shlwapi shell32 ole32 d3d11 dxgi)
+                                       src/win/TraceLayerWin.cpp src/win/UiDispatcherWin.cpp
+                                       src/win/WebViewWin.cpp)
+    target_link_libraries(editor_core PRIVATE webview2 shlwapi shell32 ole32 d3d11 dxgi dcomp)
     # The trace renderer's shaders (src/win/shaders) are compiled here, when the editor is built,
     # into headers of bytecode that D3D11TraceRenderer.cpp includes: the plugin carries no shader
     # compiler and loads none. Only the Visual Studio generators compile .hlsl sources; with
@@ -170,7 +171,7 @@ if(BUILD_TESTING)
         add_dependencies(editor_tests layout_probe layout_probe_old_sdk)
     elseif(WIN32)
         target_sources(editor_tests PRIVATE tests/D3D11TraceRendererTests.cpp
-                                            tests/EditorTestsWin.cpp)
+                                            tests/EditorTestsWin.cpp tests/TraceLayerWinTests.cpp)
     endif()
     # The editor tests run alone, though the other tests run in parallel: on Windows every
     # process's views share one WebView2 browser process, which some tests end on purpose, and a
