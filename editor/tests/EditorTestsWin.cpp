@@ -14,6 +14,7 @@
 #include "win/WebViewWinTesting.h"
 
 // windows.h comes with WinPageTesting.h, before the other Windows headers.
+#include <WebView2.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -27,6 +28,7 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#include <wrl.h>
 
 // The Windows counterpart of EditorTests.mm: the editor in a real top-level window, with
 // WebView2, the embedded UI and the session over the native channel.
@@ -488,6 +490,50 @@ TEST_F(EditorTest, ReloadsAfterTheRendererCrashes)
     ASSERT_TRUE(terminateProcessForTests(view, false));
     EXPECT_TRUE(pumpUntil([&] { return hellos() == 2 && hasSnapshot(view); }, kPageTimeout))
         << "the page did not come back";
+    editor->close();
+    DestroyWindow(window);
+}
+
+// A frame held for the page belongs to that page: when its renderer dies, the page that comes back
+// does not receive the dead page's last frame first.
+TEST_F(EditorTest, DropsTheDeadPagesFrame)
+{
+    HWND window = makeWindow();
+    std::vector<std::string> received;
+    auto editor = makeBareView(received, nullptr); // No engine: no frame arrives by itself.
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
+    ASSERT_TRUE(pumpUntil([&] { return saw(received, "hello"); }, kPageTimeout));
+    // The page asks for its first frame as it says hello. An empty frame answers that request,
+    // whether it has reached the editor yet or not, and the page takes it as superseded and asks
+    // for no other: from then on no request is open.
+    view.sendFrame({});
+    ASSERT_TRUE(pumpUntil([&] { return !heldFrameForTests(view); }, std::chrono::seconds(10)));
+    ICoreWebView2* core = coreForTests(view);
+    ASSERT_NE(core, nullptr);
+    std::optional<bool> heldAsTheReloadStarts;
+    EventRegistrationToken token{};
+    core->add_NavigationStarting(
+        Microsoft::WRL::Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [&](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*) -> HRESULT {
+                if (!heldAsTheReloadStarts) {
+                    heldAsTheReloadStarts = heldFrameForTests(view);
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
+    // A frame made while no request is open is held; the renderer ends before any request could
+    // take it (no messages are handled in between).
+    const std::array<std::byte, 4> frame{std::byte{0xde}, std::byte{0xad}, std::byte{0xbe},
+                                         std::byte{0xef}};
+    view.sendFrame(frame);
+    ASSERT_TRUE(heldFrameForTests(view));
+    ASSERT_TRUE(terminateProcessForTests(view, false));
+    ASSERT_TRUE(pumpUntil([&] { return heldAsTheReloadStarts.has_value(); }, kPageTimeout))
+        << "the page was not reloaded";
+    EXPECT_FALSE(*heldAsTheReloadStarts) << "the reloaded page would receive the dead page's frame";
+    core->remove_NavigationStarting(token);
     editor->close();
     DestroyWindow(window);
 }
