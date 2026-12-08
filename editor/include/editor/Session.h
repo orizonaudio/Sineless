@@ -5,6 +5,7 @@
 #include "engine/Engine.h"
 #include "engine/Settings.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <nlohmann/json.hpp>
@@ -18,6 +19,12 @@ namespace orizon::editor {
 class Session
 {
 public:
+    // The widest trace area the page can ask for, in device pixels: wider than any display
+    // (an 8K display at twice its density is 15360), so that only a page that misbehaves meets
+    // it, and it bounds the analyser's buffers, sized to the columns, in the host's process. The
+    // engine has no limit of its own.
+    static constexpr std::size_t kMaxColumns = 16384;
+
     // Display frames do not pass through the session: the page fetches them (see WebView).
     Session(engine::Engine& engine, engine::Analyzer& analyzer, Transport& transport);
 

@@ -15,9 +15,6 @@ using protocol::MessageType;
 
 namespace {
 
-// Widest trace area accepted, in device pixels.
-constexpr double kMaxColumns = 16384.0;
-
 std::optional<MessageType> messageType(const nlohmann::json& message)
 {
     const auto& name = message["type"].get_ref<const std::string&>();
@@ -210,8 +207,8 @@ void Session::setViewport(const nlohmann::json& message)
     if (!width || !ratio || *width <= 0.0 || *ratio <= 0.0) {
         return;
     }
-    analyzer.setColumns(
-        static_cast<std::size_t>(std::clamp(std::round(*width * *ratio), 1.0, kMaxColumns)));
+    analyzer.setColumns(static_cast<std::size_t>(
+        std::clamp(std::round(*width * *ratio), 1.0, static_cast<double>(kMaxColumns))));
 }
 
 void Session::sync()
