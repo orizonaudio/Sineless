@@ -1,5 +1,6 @@
 #include "D3D11TraceRenderer.h"
 
+#include "editor/PictureChange.h"
 #include "editor/TraceGeometry.h"
 
 // windows.h first: the other Windows headers depend on it, and the shaders' headers on its BYTE.
@@ -12,8 +13,10 @@
 // header holds one stage's bytecode.
 #include "shaders/BandPixel.h"
 #include "shaders/BandVertex.h"
+#include "shaders/ClearPixel.h"
 #include "shaders/CompositePixel.h"
 #include "shaders/CompositeVertex.h"
+#include "shaders/LayerPixel.h"
 #include "shaders/TracePixel.h"
 #include "shaders/TraceVertex.h"
 
@@ -26,6 +29,7 @@
 #include <d3d11.h>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 #include <wrl/client.h>
 
@@ -83,8 +87,14 @@ struct TraceUniforms
     std::int32_t thin = 0;
     // 1 for a trace drawn filled: the area between its wave and zero (trace-renderer.ts, `fill`).
     std::int32_t fill = 0;
+    // How far past the line a piece's quad reaches (device pixels): shared with what works out the
+    // pixels to draw again (PictureChange).
+    float piecePad = static_cast<float>(kPiecePadPixels);
+    // The point a draw's first instance is: Direct3D counts a draw's instances from zero, so a
+    // part of the picture says here where its points start.
+    std::int32_t firstPoint = 0;
     // Direct3D takes a constant buffer in whole 16-byte rows.
-    std::array<std::int32_t, 3> unused{};
+    std::int32_t unused = 0;
 };
 static_assert(sizeof(TraceUniforms) == 80, "the shaders' TraceUniforms, in whole 16-byte rows");
 
@@ -165,6 +175,29 @@ D3D11_RENDER_TARGET_BLEND_DESC blendOver()
     return blend;
 }
 
+// A premultiplied colour over what is there: the traces' layer over the screen.
+D3D11_RENDER_TARGET_BLEND_DESC blendPremultiplied()
+{
+    D3D11_RENDER_TARGET_BLEND_DESC blend = blendOver();
+    blend.SrcBlend = D3D11_BLEND_ONE;
+    return blend;
+}
+
+// Written as it is, not blended: nothing, over a part of a target that is drawn again.
+D3D11_RENDER_TARGET_BLEND_DESC unblended()
+{
+    D3D11_RENDER_TARGET_BLEND_DESC blend{};
+    blend.BlendEnable = FALSE;
+    blend.SrcBlend = D3D11_BLEND_ONE;
+    blend.DestBlend = D3D11_BLEND_ZERO;
+    blend.BlendOp = D3D11_BLEND_OP_ADD;
+    blend.SrcBlendAlpha = D3D11_BLEND_ONE;
+    blend.DestBlendAlpha = D3D11_BLEND_ZERO;
+    blend.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    blend.RenderTargetWriteMask = static_cast<UINT8>(D3D11_COLOR_WRITE_ENABLE_ALL);
+    return blend;
+}
+
 // The larger kept, in one trace's channel only.
 D3D11_RENDER_TARGET_BLEND_DESC keepLarger(D3D11_COLOR_WRITE_ENABLE channel)
 {
@@ -198,15 +231,16 @@ ComPtr<ID3D11BlendState> makeBlendState(ID3D11Device* device,
 }
 
 // Both sides of every triangle drawn, as Metal draws them unless told otherwise: the passes' quads
-// are wound either way.
-ComPtr<ID3D11RasterizerState> makeRasterizerState(ID3D11Device* device)
+// are wound either way. `clipped`: to the scissor rectangle, which Direct3D applies only where the
+// state says so, for the parts of a picture drawn again.
+ComPtr<ID3D11RasterizerState> makeRasterizerState(ID3D11Device* device, bool clipped)
 {
     D3D11_RASTERIZER_DESC description{};
     description.FillMode = D3D11_FILL_SOLID;
     description.CullMode = D3D11_CULL_NONE;
     description.FrontCounterClockwise = FALSE;
     description.DepthClipEnable = TRUE;
-    description.ScissorEnable = FALSE;
+    description.ScissorEnable = clipped ? TRUE : FALSE;
     description.MultisampleEnable = FALSE;
     description.AntialiasedLineEnable = FALSE;
     ComPtr<ID3D11RasterizerState> state;
@@ -274,37 +308,44 @@ ComPtr<ID3D11Buffer> makeConstantBuffer(ID3D11Device* device, std::size_t bytes)
     return buffer;
 }
 
-// A coverage target: a texture the trace pass draws into and the composite pass reads.
+// An offscreen target: a texture one pass draws into and a later one reads. The coverage targets
+// (the trace pass draws, the composite reads) and the traces' layers (the composite draws, the
+// screen's pass reads, a roll copies from one to the other).
 struct CoverageTarget
 {
+    ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11ShaderResourceView> view;
 };
 
-// A coverage target `width` by `height`, a byte a channel and a channel a trace; empty when
-// Direct3D refuses it.
-CoverageTarget makeCoverageTarget(ID3D11Device* device, UINT width, UINT height)
+// A target `width` by `height` of a byte a channel; empty when Direct3D refuses it. A coverage
+// target holds a trace a channel (RGBA); a traces' layer is the picture's format (BGRA).
+CoverageTarget makeTarget(ID3D11Device* device, UINT width, UINT height, DXGI_FORMAT format)
 {
     D3D11_TEXTURE2D_DESC description{};
     description.Width = width;
     description.Height = height;
     description.MipLevels = 1;
     description.ArraySize = 1;
-    description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    description.Format = format;
     description.SampleDesc.Count = 1;
     description.SampleDesc.Quality = 0;
     description.Usage = D3D11_USAGE_DEFAULT;
     description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    ComPtr<ID3D11Texture2D> texture;
     CoverageTarget made;
-    if (FAILED(device->CreateTexture2D(&description, nullptr, texture.GetAddressOf())) ||
-        FAILED(
-            device->CreateRenderTargetView(texture.Get(), nullptr, made.target.GetAddressOf())) ||
-        FAILED(
-            device->CreateShaderResourceView(texture.Get(), nullptr, made.view.GetAddressOf()))) {
+    if (FAILED(device->CreateTexture2D(&description, nullptr, made.texture.GetAddressOf())) ||
+        FAILED(device->CreateRenderTargetView(made.texture.Get(), nullptr,
+                                              made.target.GetAddressOf())) ||
+        FAILED(device->CreateShaderResourceView(made.texture.Get(), nullptr,
+                                                made.view.GetAddressOf()))) {
         return {};
     }
     return made;
+}
+
+CoverageTarget makeCoverageTarget(ID3D11Device* device, UINT width, UINT height)
+{
+    return makeTarget(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM);
 }
 
 // One of the two buffers each frame's values and bands are written into, with the view the
@@ -400,7 +441,11 @@ public:
         compositePixelShader = makePixelShader(from, kCompositePixelShader);
         bandVertexShader = makeVertexShader(from, kBandVertexShader);
         bandPixelShader = makePixelShader(from, kBandPixelShader);
+        clearPixelShader = makePixelShader(from, kClearPixelShader);
+        layerPixelShader = makePixelShader(from, kLayerPixelShader);
         overBlend = makeBlendState(from, blendOver());
+        layerBlend = makeBlendState(from, blendPremultiplied());
+        clearBlend = makeBlendState(from, unblended());
         const std::array channels{D3D11_COLOR_WRITE_ENABLE_RED, D3D11_COLOR_WRITE_ENABLE_GREEN,
                                   D3D11_COLOR_WRITE_ENABLE_BLUE, D3D11_COLOR_WRITE_ENABLE_ALPHA};
         bool blends = true;
@@ -408,20 +453,27 @@ public:
             traceBlends[channel] = makeBlendState(from, keepLarger(channels[channel]));
             blends = blends && traceBlends[channel].Get() != nullptr;
         }
-        rasterizer = makeRasterizerState(from);
+        rasterizer = makeRasterizerState(from, false);
+        clippedRasterizer = makeRasterizerState(from, true);
         depthStencil = makeDepthStencilState(from);
         traceConstants = makeConstantBuffer(from, sizeof(TraceUniforms));
         compositeConstants = makeConstantBuffer(from, sizeof(CompositeUniforms));
         bandConstants = makeConstantBuffer(from, sizeof(BandUniforms));
+        layerConstants = makeConstantBuffer(from, sizeof(Fade));
         return blends && traceVertexShader.Get() != nullptr && tracePixelShader.Get() != nullptr &&
                compositeVertexShader.Get() != nullptr && compositePixelShader.Get() != nullptr &&
                bandVertexShader.Get() != nullptr && bandPixelShader.Get() != nullptr &&
-               overBlend.Get() != nullptr && rasterizer.Get() != nullptr &&
-               depthStencil.Get() != nullptr && traceConstants.Get() != nullptr &&
-               compositeConstants.Get() != nullptr && bandConstants.Get() != nullptr;
+               clearPixelShader.Get() != nullptr && layerPixelShader.Get() != nullptr &&
+               overBlend.Get() != nullptr && layerBlend.Get() != nullptr &&
+               clearBlend.Get() != nullptr && rasterizer.Get() != nullptr &&
+               clippedRasterizer.Get() != nullptr && depthStencil.Get() != nullptr &&
+               traceConstants.Get() != nullptr && compositeConstants.Get() != nullptr &&
+               bandConstants.Get() != nullptr && layerConstants.Get() != nullptr;
     }
 
     void refuseCoverageTargetsForTesting(bool refuse) override { refuseTargets = refuse; }
+    void refuseLayerForTesting(bool refuse) override { refuseLayer = refuse; }
+    [[nodiscard]] Work work() const override { return done; }
     void refuseFrameBuffersForTesting(bool refuse) override { refuseBuffers = refuse; }
 
     Result draw(ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
@@ -463,6 +515,21 @@ public:
             areas = differenceAreas(*frame, view.ownLane(*frame));
         }
         if (!areas.empty() && !fitAreaCoverage(targetWidth, targetHeight)) {
+            return Result::kOutOfMemory;
+        }
+        if (traces && !fitLayer(targetWidth, targetHeight)) {
+            return Result::kOutOfMemory;
+        }
+        // What of the traces differs from those the layer holds: all of them, or parts.
+        if (!traces) {
+            drawn.drop();
+        }
+        const PictureChange change =
+            traces
+                ? PictureChange::between(drawn, *frame, view, targetWidth, targetHeight, pixelRatio)
+                : PictureChange{};
+        // A roll needs the second layer: refused, nothing kept has been touched yet.
+        if (!change.whole && change.rolled > 0 && !fitSpare()) {
             return Result::kOutOfMemory;
         }
 
@@ -571,8 +638,8 @@ public:
         CompositeUniforms composite;
         CompositeUniforms areaComposite;
         if (traces) {
-            composite =
-                drawCoverage(context, *frame, view, blocks, colours, firsts, width, height, filled);
+            composite = drawCoverage(context, *frame, view, blocks, colours, firsts, width, height,
+                                     filled, change);
         }
         if (filled) {
             // What both cover in this track's colour moved toward the screen's, opaque, so that
@@ -586,10 +653,60 @@ public:
             areaComposite =
                 drawAreaCoverage(context, *frame, view, areasFirst,
                                  traceLanes(blocks.size(), view.layout, frame->compared()).back(),
-                                 {shared, view.lost, view.gained}, width, height);
+                                 {shared, view.lost, view.gained}, width, height, change);
         }
-        composite.fade = fade;
-        areaComposite.fade = fade;
+        // The traces' layer: the difference's parts, then the traces, undimmed, over nothing. For
+        // a change in parts, only the parts, cleared first; for no change, the layer as it is.
+        composite.fade = undimmed;
+        areaComposite.fade = undimmed;
+        if (!change.whole && change.rolled > 0) {
+            // A roll: the kept traces from `rolled` pixel columns on, copied to the left of the
+            // other layer, which takes the first one's place (Direct3D copies no texture onto
+            // itself). What its right edge then holds is older, and inside the part drawn again.
+            const D3D11_BOX stays{.left = static_cast<UINT>(change.rolled),
+                                  .top = 0,
+                                  .front = 0,
+                                  .right = targetWidth,
+                                  .bottom = targetHeight,
+                                  .back = 1};
+            context->CopySubresourceRegion(spare.texture.Get(), 0, 0, 0, 0, kept.texture.Get(), 0,
+                                           &stays);
+            std::swap(kept, spare);
+            ++done.rolls;
+        }
+        if (traces && (change.whole || change.partCount > 0)) {
+            ID3D11RenderTargetView* const onto = kept.target.Get();
+            context->OMSetRenderTargets(1, &onto, nullptr);
+            if (change.whole) {
+                const std::array<float, 4> nothing{};
+                context->ClearRenderTargetView(onto, nothing.data());
+            }
+            forEachPart(context, change, frame->pointCount, targetHeight,
+                        [&](const PictureChange::Part& part) {
+                            done.partColumns += part.right - part.left;
+                            context->OMSetBlendState(overBlend.Get(), nullptr, kEverySample);
+                            if (filled) {
+                                // A difference's filled parts, from their own target (the
+                                // composite reads only as many targets as its uniforms name).
+                                std::array<ID3D11ShaderResourceView*, kCoverageTargets> views{};
+                                views.fill(areaCoverage.view.Get());
+                                layTraces(context, areaComposite, views);
+                            }
+                            // Then the traces layered over them, once. A slot the composite does
+                            // not read holds the first target.
+                            std::array<ID3D11ShaderResourceView*, kCoverageTargets> views{};
+                            for (std::size_t index = 0; index < kCoverageTargets; ++index) {
+                                views[index] = coverage[index].view.Get() != nullptr
+                                                   ? coverage[index].view.Get()
+                                                   : coverage[0].view.Get();
+                            }
+                            layTraces(context, composite, views);
+                        });
+        }
+        if (traces) {
+            drawn.keep(*frame, view, targetWidth, targetHeight, pixelRatio);
+            ++(change.whole ? done.whole : done.parts);
+        }
 
         // The picture itself: the screen's colour, then each pass over what is there.
         context->OMSetRenderTargets(1, &target, nullptr);
@@ -620,27 +737,24 @@ public:
         };
         drawBands(0, gridBands, undimmed);
         drawBands(gridBands, under.size() - gridBands, fade);
-        if (filled) {
-            // A difference's filled parts, from their own target (the composite reads only as
-            // many targets as its uniforms name).
-            std::array<ID3D11ShaderResourceView*, kCoverageTargets> views{};
-            views.fill(areaCoverage.view.Get());
-            layer(context, areaComposite, views);
-        }
         if (traces) {
-            // Then the traces layered over the screen, once. A slot the composite does not read
-            // holds the first target, as above.
-            std::array<ID3D11ShaderResourceView*, kCoverageTargets> views{};
-            for (std::size_t index = 0; index < kCoverageTargets; ++index) {
-                views[index] = coverage[index].view.Get() != nullptr ? coverage[index].view.Get()
-                                                                     : coverage[0].view.Get();
-            }
-            layer(context, composite, views);
+            // The layer over the grid and the shading, dimmed here. The coverage targets leave
+            // the slots the composite read them from: the layer takes the first.
+            const std::array<ID3D11ShaderResourceView*, kCoverageTargets> views{kept.view.Get()};
+            context->OMSetBlendState(layerBlend.Get(), nullptr, kEverySample);
+            context->UpdateSubresource(layerConstants.Get(), 0, nullptr, &fade, 0, 0);
+            context->VSSetShader(compositeVertexShader.Get(), nullptr, 0);
+            context->PSSetShader(layerPixelShader.Get(), nullptr, 0);
+            ID3D11Buffer* const constants = layerConstants.Get();
+            context->PSSetConstantBuffers(0, 1, &constants);
+            context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+            context->Draw(3, 0);
+            context->OMSetBlendState(overBlend.Get(), nullptr, kEverySample);
         }
         drawBands(under.size(), over.size(), undimmed);
 
         // Nothing of the picture left bound: the caller's target is free to be presented or
-        // resized, and the coverage targets to be drawn into for the next picture.
+        // resized, and the coverage targets and the layer to be drawn into for the next picture.
         context->OMSetRenderTargets(0, nullptr, nullptr);
         const std::array<ID3D11ShaderResourceView*, kCoverageTargets> none{};
         context->PSSetShaderResources(0, static_cast<UINT>(none.size()), none.data());
@@ -692,6 +806,39 @@ private:
         return areaCoverage.target.Get() != nullptr;
     }
 
+    // A texture for the traces' layer, of the target's size; empty when Direct3D refuses it.
+    [[nodiscard]] CoverageTarget makeLayer(UINT width, UINT height) const
+    {
+        return refuseTargets || refuseLayer
+                   ? CoverageTarget{}
+                   : makeTarget(device.Get(), width, height, DXGI_FORMAT_B8G8R8A8_UNORM);
+    }
+
+    // The traces' layer, at the target's size: kept while the size holds, released and made anew
+    // when it changes, its spare with it. A layer made anew shows nothing, so the frame drawn is
+    // forgotten with it.
+    bool fitLayer(UINT width, UINT height)
+    {
+        if (kept.target.Get() != nullptr && keptWidth == width && keptHeight == height) {
+            return true;
+        }
+        drawn.drop();
+        spare = {};
+        kept = makeLayer(width, height);
+        keptWidth = width;
+        keptHeight = height;
+        return kept.target.Get() != nullptr;
+    }
+
+    // The layer a roll copies the kept traces into, made when the first roll needs it.
+    bool fitSpare()
+    {
+        if (spare.target.Get() == nullptr) {
+            spare = makeLayer(keptWidth, keptHeight);
+        }
+        return spare.target.Get() != nullptr;
+    }
+
     // What every trace of a frame shares: where its points sit across the screen, the scale and
     // the line.
     static TraceUniforms traceUniforms(const FrameView& frame, const TraceView& view, double width,
@@ -701,34 +848,21 @@ private:
         TraceUniforms uniforms;
         uniforms.count = static_cast<std::int32_t>(frame.pointCount);
         uniforms.stride = minMax ? 2 : 1;
-        const auto perSample = static_cast<float>(frame.pointsPerSample);
-        uniforms.offset = minMax ? 0.5f : -frame.startFraction * perSample;
-        uniforms.positions = minMax                        ? static_cast<float>(frame.pointCount)
-                             : frame.visibleSamples > 0.0f ? frame.visibleSamples * perSample
-                                                           : static_cast<float>(frame.pointCount);
-        // Where the frame starts on the screen and how wide it is there, in screen widths, worked
-        // out in double: a deep view's start, in float, would be off by several samples.
-        const double viewWidth = view.view.end - view.view.start;
-        uniforms.frameLeft = static_cast<float>((frame.viewStart - view.view.start) / viewWidth);
-        uniforms.frameScale = static_cast<float>((frame.viewEnd - frame.viewStart) / viewWidth);
+        // Where the points sit and how wide the line is: shared with what works out the pixels
+        // to draw again (PictureChange), so the two agree.
+        const TracePlacement placement = tracePlacement(frame, view.view);
+        uniforms.offset = placement.offset;
+        uniforms.positions = placement.positions;
+        uniforms.frameLeft = placement.frameLeft;
+        uniforms.frameScale = placement.frameScale;
         uniforms.scale = static_cast<float>(std::pow(10.0, view.verticalScaleDb / 20.0));
-        // Filled, each trace is an area with the difference lane's soft edge and no line.
-        const bool filledShape = view.traceShape == protocol::TraceShape::kFilled;
-        uniforms.fill = filledShape ? 1 : 0;
-        uniforms.lineHalf = filledShape ? static_cast<float>(protocol::kFilledAreaLineHalf)
-                                        : static_cast<float>(view.lineWidth / 2.0);
+        const TraceLine line = traceLine(frame, placement, view.traceShape, view.lineWidth, width);
+        uniforms.fill = view.traceShape == protocol::TraceShape::kFilled ? 1 : 0;
+        uniforms.lineHalf = line.lineHalf;
         uniforms.canvasX = static_cast<float>(width);
         uniforms.canvasY = static_cast<float>(height);
-        // Samples are marked where the wave between them is drawn, once they stand far enough
-        // apart not to merge (limits.ts).
-        const double sampleSpacing =
-            minMax || frame.pointsPerSample <= 1 || frame.visibleSamples <= 0.0f
-                ? 0.0
-                : static_cast<double>(uniforms.frameScale) * width / frame.visibleSamples;
-        uniforms.dotEvery = sampleSpacing >= protocol::kSampleDotSpacing * view.lineWidth
-                                ? static_cast<std::int32_t>(frame.pointsPerSample)
-                                : 0;
-        uniforms.dotRadius = static_cast<float>(protocol::kSampleDotRadius * view.lineWidth);
+        uniforms.dotEvery = line.dotEvery;
+        uniforms.dotRadius = line.dotRadius;
         return uniforms;
     }
 
@@ -744,13 +878,44 @@ private:
         context->VSSetShaderResources(kValuesSlot, 1, &values);
     }
 
-    // The draws that follow go into `into`, cleared: nothing covered.
-    static void startCoverage(ID3D11DeviceContext* context, const CoverageTarget& into)
+    // The draws that follow go into `into`: cleared, nothing covered, for a whole picture; as it
+    // is for a change in parts, each of which is cleared as it is drawn (forEachPart).
+    static void startCoverage(ID3D11DeviceContext* context, const CoverageTarget& into, bool whole)
     {
         ID3D11RenderTargetView* const views = into.target.Get();
         context->OMSetRenderTargets(1, &views, nullptr);
-        const std::array<float, 4> nothing{};
-        context->ClearRenderTargetView(into.target.Get(), nothing.data());
+        if (whole) {
+            const std::array<float, 4> nothing{};
+            context->ClearRenderTargetView(into.target.Get(), nothing.data());
+        }
+    }
+
+    // What a pass draws: the whole target, or each of a change's parts, clipped to it and cleared
+    // first (a part's pixels are drawn afresh; outside the parts nothing is touched). Direct3D
+    // clears a whole view whatever the scissor, so a part is cleared by drawing nothing over it.
+    template <typename Draw>
+    void forEachPart(ID3D11DeviceContext* context, const PictureChange& change,
+                     std::uint32_t points, std::uint32_t height, Draw draw) const
+    {
+        if (change.whole) {
+            draw(PictureChange::Part{.left = 0, .right = 0, .first = 0, .count = points});
+            return;
+        }
+        context->RSSetState(clippedRasterizer.Get());
+        for (std::size_t index = 0; index < change.partCount; ++index) {
+            const PictureChange::Part& part = change.parts[index];
+            const D3D11_RECT clip{.left = static_cast<LONG>(part.left),
+                                  .top = 0,
+                                  .right = static_cast<LONG>(part.right),
+                                  .bottom = static_cast<LONG>(height)};
+            context->RSSetScissorRects(1, &clip);
+            context->OMSetBlendState(clearBlend.Get(), nullptr, kEverySample);
+            context->VSSetShader(compositeVertexShader.Get(), nullptr, 0);
+            context->PSSetShader(clearPixelShader.Get(), nullptr, 0);
+            context->Draw(3, 0);
+            draw(part);
+        }
+        context->RSSetState(rasterizer.Get());
     }
 
     // The pieces of one block of values: five parts of six corners each, one instance per point,
@@ -765,13 +930,15 @@ private:
 
     // Each trace's coverage into its channel of its target, the larger kept where its pieces
     // overlap; returns the composite's colours and counts. With `filled`, the last lane (a
-    // difference's) is left out: its filled parts are drawn in its place.
+    // difference's) is left out: its filled parts are drawn in its place. The targets are scratch:
+    // for a change in parts, only the parts are cleared and drawn, from the points whose pieces
+    // reach them, and the rest of a target holds nothing that is read.
     CompositeUniforms drawCoverage(ID3D11DeviceContext* context, const FrameView& frame,
                                    const TraceView& view,
                                    const std::vector<std::span<const float>>& blocks,
                                    const std::vector<Rgba>& colours,
                                    const std::vector<std::uint32_t>& firsts, double width,
-                                   double height, bool filled)
+                                   double height, bool filled, const PictureChange& change)
     {
         TraceUniforms uniforms = traceUniforms(frame, view, width, height);
         const std::vector<Lane> laneList = traceLanes(blocks.size(), view.layout, frame.compared());
@@ -782,15 +949,8 @@ private:
         CompositeUniforms composite;
         composite.traces = static_cast<std::int32_t>(blocks.size());
         composite.attachments = static_cast<std::int32_t>(coverageTargets(blocks.size()));
-        startTracePass(context);
-        std::size_t bound = kCoverageTargets;
         for (std::size_t place = 0; place < blocks.size(); ++place) {
             const std::size_t index = highlighted.order[place];
-            const std::size_t attachment = place / 4;
-            if (attachment != bound) {
-                startCoverage(context, coverage[attachment]);
-                bound = attachment;
-            }
             const Rgba white{1.0f, 1.0f, 1.0f, 1.0f};
             Rgba& colour = composite.colours[place];
             colour = index < colours.size() ? colours[index] : white;
@@ -805,13 +965,31 @@ private:
             if (highlighted.translucent[index]) {
                 colour[3] *= kOverlaidTraceAlpha;
             }
-            if (filled && index + 1 == blocks.size()) {
-                continue; // Its target is cleared with the others; nothing of it is drawn.
-            }
-            uniforms.center = static_cast<float>(laneList[index].center);
-            uniforms.halfHeight = static_cast<float>(laneList[index].halfHeight);
-            uniforms.first = firsts[index];
-            drawPieces(context, place % 4, uniforms, frame.pointCount);
+        }
+        if (!change.whole && change.partCount == 0) {
+            return composite; // The same traces: nothing is drawn again.
+        }
+        for (std::size_t attachment = 0; attachment < coverageTargets(blocks.size());
+             ++attachment) {
+            startCoverage(context, coverage[attachment], change.whole);
+            forEachPart(context, change, frame.pointCount, static_cast<std::uint32_t>(height),
+                        [&](const PictureChange::Part& part) {
+                            startTracePass(context);
+                            const std::size_t end = std::min(blocks.size(), attachment * 4 + 4);
+                            for (std::size_t place = attachment * 4; place < end; ++place) {
+                                const std::size_t index = highlighted.order[place];
+                                if (filled && index + 1 == blocks.size()) {
+                                    continue; // Nothing of it is drawn.
+                                }
+                                uniforms.center = static_cast<float>(laneList[index].center);
+                                uniforms.halfHeight =
+                                    static_cast<float>(laneList[index].halfHeight);
+                                uniforms.first = firsts[index];
+                                uniforms.firstPoint = static_cast<std::int32_t>(part.first);
+                                drawPieces(context, place % 4, uniforms,
+                                           static_cast<std::uint32_t>(part.count));
+                            }
+                        });
         }
         return composite;
     }
@@ -823,7 +1001,7 @@ private:
     CompositeUniforms drawAreaCoverage(ID3D11DeviceContext* context, const FrameView& frame,
                                        const TraceView& view, std::uint32_t first, const Lane& lane,
                                        const std::array<Rgba, 3>& colours, double width,
-                                       double height)
+                                       double height, const PictureChange& change)
     {
         TraceUniforms uniforms = traceUniforms(frame, view, width, height);
         uniforms.stride = 2;
@@ -833,28 +1011,39 @@ private:
         uniforms.fill = 0;
         uniforms.center = static_cast<float>(lane.center);
         uniforms.halfHeight = static_cast<float>(lane.halfHeight);
-        startTracePass(context);
-        startCoverage(context, areaCoverage);
-        // Shared, lost above and below, gained above and below: the channel of each.
-        const std::array<std::size_t, kDifferenceParts> channels{0, 1, 1, 2, 2};
-        for (std::size_t part = 0; part < kDifferenceParts; ++part) {
-            uniforms.first = first + static_cast<std::uint32_t>(part * frame.pointCount * 2);
-            // What is shared keeps a line along zero where it has no height; what is gained or
-            // lost fades out where it is thinner than a pixel.
-            uniforms.thin = part == 0 ? 0 : 1;
-            drawPieces(context, channels[part], uniforms, frame.pointCount);
-        }
         CompositeUniforms composite;
         composite.traces = static_cast<std::int32_t>(colours.size());
         composite.attachments = 1;
+        // What is shared, then what is lost, then what is gained: the composite's first three
+        // traces.
         std::ranges::copy(colours, composite.colours.begin());
+        if (!change.whole && change.partCount == 0) {
+            return composite;
+        }
+        startCoverage(context, areaCoverage, change.whole);
+        // Shared, lost above and below, gained above and below: the channel of each.
+        const std::array<std::size_t, kDifferenceParts> channels{0, 1, 1, 2, 2};
+        forEachPart(context, change, frame.pointCount, static_cast<std::uint32_t>(height),
+                    [&](const PictureChange::Part& again) {
+                        startTracePass(context);
+                        for (std::size_t part = 0; part < kDifferenceParts; ++part) {
+                            uniforms.first =
+                                first + static_cast<std::uint32_t>(part * frame.pointCount * 2);
+                            uniforms.firstPoint = static_cast<std::int32_t>(again.first);
+                            // What is shared keeps a line along zero where it has no height; what
+                            // is gained or lost fades out where it is thinner than a pixel.
+                            uniforms.thin = part == 0 ? 0 : 1;
+                            drawPieces(context, channels[part], uniforms,
+                                       static_cast<std::uint32_t>(again.count));
+                        }
+                    });
         return composite;
     }
 
     // The traces of `from`'s channels layered over what the target holds, in the uniforms'
     // colours: one triangle over the whole target.
-    void layer(ID3D11DeviceContext* context, const CompositeUniforms& uniforms,
-               const std::array<ID3D11ShaderResourceView*, kCoverageTargets>& from) const
+    void layTraces(ID3D11DeviceContext* context, const CompositeUniforms& uniforms,
+                   const std::array<ID3D11ShaderResourceView*, kCoverageTargets>& from) const
     {
         context->UpdateSubresource(compositeConstants.Get(), 0, nullptr, &uniforms, 0, 0);
         context->VSSetShader(compositeVertexShader.Get(), nullptr, 0);
@@ -945,14 +1134,20 @@ private:
     ComPtr<ID3D11PixelShader> compositePixelShader;
     ComPtr<ID3D11VertexShader> bandVertexShader;
     ComPtr<ID3D11PixelShader> bandPixelShader;
+    ComPtr<ID3D11PixelShader> clearPixelShader;
+    ComPtr<ID3D11PixelShader> layerPixelShader;
     ComPtr<ID3D11BlendState> overBlend;
+    ComPtr<ID3D11BlendState> layerBlend;
+    ComPtr<ID3D11BlendState> clearBlend;
     // The larger kept in the red, the green, the blue and the alpha channel.
     std::array<ComPtr<ID3D11BlendState>, 4> traceBlends;
     ComPtr<ID3D11RasterizerState> rasterizer;
+    ComPtr<ID3D11RasterizerState> clippedRasterizer;
     ComPtr<ID3D11DepthStencilState> depthStencil;
     ComPtr<ID3D11Buffer> traceConstants;
     ComPtr<ID3D11Buffer> compositeConstants;
     ComPtr<ID3D11Buffer> bandConstants;
+    ComPtr<ID3D11Buffer> layerConstants;
     FrameBuffer valueBuffer;
     FrameBuffer bandBuffer;
     std::array<CoverageTarget, kCoverageTargets> coverage;
@@ -961,7 +1156,17 @@ private:
     CoverageTarget areaCoverage;
     UINT areaWidth = 0;
     UINT areaHeight = 0;
+    // The traces' layer, kept from frame to frame, and the frame it shows: none when it shows no
+    // whole frame (not drawn yet, or made anew). From the first roll, a second layer the kept
+    // traces are copied into, moved; the two then change places.
+    CoverageTarget kept;
+    CoverageTarget spare;
+    UINT keptWidth = 0;
+    UINT keptHeight = 0;
+    DrawnFrame drawn;
+    Work done;
     bool refuseTargets = false;
+    bool refuseLayer = false;
     bool refuseBuffers = false;
 };
 

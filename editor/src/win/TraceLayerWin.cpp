@@ -227,6 +227,8 @@ struct State final : TraceLayerCore::Surface
     ComPtr<IDXGISwapChain2> chain;
     ComPtr<ID3D11RenderTargetView> targetView;
     std::unique_ptr<D3D11TraceRenderer> renderer;
+    // How the renderers before this one (each lost with its device) drew the traces.
+    TraceLayerCore::TraceWork workBefore{};
     HANDLE latency = nullptr;
     bool haveSlot = false;
     int bufferWidth = 0;
@@ -331,6 +333,13 @@ bool State::makeDevice()
 void State::dropDevice()
 {
     targetView.Reset();
+    if (renderer) {
+        // The next renderer counts from nothing: what this one drew stays in the layer's counts.
+        const D3D11TraceRenderer::Work work = renderer->work();
+        workBefore.whole += work.whole;
+        workBefore.parts += work.parts;
+        workBefore.partColumns += work.partColumns;
+    }
     renderer.reset();
     if (latency != nullptr) {
         CloseHandle(latency);
@@ -432,9 +441,13 @@ TraceLayerCore::Surface::Drawn State::draw(const Drawing& drawing)
     }
     haveSlot = false;
     core.completed(TraceLayerCore::Outcome::kDone);
+    const D3D11TraceRenderer::Work work = renderer->work();
     return {.result = Result::kSubmitted,
             .width = static_cast<std::size_t>(width),
-            .height = static_cast<std::size_t>(height)};
+            .height = static_cast<std::size_t>(height),
+            .traces = {.whole = workBefore.whole + work.whole,
+                       .parts = workBefore.parts + work.parts,
+                       .partColumns = workBefore.partColumns + work.partColumns}};
 }
 
 // The output of the monitor a window is on, and its mode's refresh rate.
