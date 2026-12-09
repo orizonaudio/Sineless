@@ -469,6 +469,14 @@ struct Snapshot
     // how long the later state has to last before the next (DelayReturn).
     double returns = 0.0;
     double returnWait = 0.0;
+    // Natively: the frames whose traces were drawn afresh and those drawn only where they changed,
+    // the pixel columns of those parts, and the GPU's time over the pictures it finished.
+    double tracesWhole = 0.0;
+    double tracesInParts = 0.0;
+    double partColumns = 0.0;
+    double gpuSeconds = 0.0;
+    double gpuPictures = 0.0;
+    double drawnWidth = 0.0;
     double resident = 0.0;
 };
 
@@ -492,6 +500,12 @@ struct Interval
     double callbackToScreen = std::numeric_limits<double>::quiet_NaN();
     double returns = 0.0;
     double returnWait = 0.0;
+    // Natively: the share of frames whose traces were drawn afresh, the pixel columns drawn again
+    // in each of the others, the picture's width, and the GPU's time a picture, in seconds.
+    double tracesWholeShare = 0.0;
+    double partColumnsPerFrame = 0.0;
+    double drawnWidth = 0.0;
+    double gpuSecondsPerPicture = std::numeric_limits<double>::quiet_NaN();
     double pageFramesPerSecond = 0.0;
     bool native = false;
     double resident = 0.0; // MB at the end.
@@ -709,6 +723,12 @@ int run(const Options& options)
                 snapshot.callbackToScreen = stats.callbackToScreenSeconds;
                 snapshot.returns = static_cast<double>(stats.returns);
                 snapshot.returnWait = stats.returnWaitSeconds;
+                snapshot.tracesWhole = static_cast<double>(stats.traces.whole);
+                snapshot.tracesInParts = static_cast<double>(stats.traces.parts);
+                snapshot.partColumns = static_cast<double>(stats.traces.partColumns);
+                snapshot.gpuSeconds = stats.gpuSeconds;
+                snapshot.gpuPictures = static_cast<double>(stats.gpuPictures);
+                snapshot.drawnWidth = static_cast<double>(stats.drawnWidth);
             }
             snapshot.threads = threadTimes();
             snapshot.process = processTime();
@@ -754,6 +774,16 @@ int run(const Options& options)
             interval.callbackToScreen = to.callbackToScreen;
             interval.returns = to.returns - from.returns;
             interval.returnWait = to.returnWait;
+            const double whole = to.tracesWhole - from.tracesWhole;
+            const double inParts = to.tracesInParts - from.tracesInParts;
+            interval.tracesWholeShare = whole + inParts > 0.0 ? whole / (whole + inParts) : 0.0;
+            interval.partColumnsPerFrame =
+                inParts > 0.0 ? (to.partColumns - from.partColumns) / inParts : 0.0;
+            interval.drawnWidth = to.drawnWidth;
+            if (to.gpuPictures > from.gpuPictures) {
+                interval.gpuSecondsPerPicture =
+                    (to.gpuSeconds - from.gpuSeconds) / (to.gpuPictures - from.gpuPictures);
+            }
             return interval;
         };
 
@@ -1033,6 +1063,12 @@ int run(const Options& options)
                 }
                 std::printf("native: %.0f returns to the shorter delay; the next waits %.0f s\n",
                             interval.returns, interval.returnWait);
+                // What a frame costs the GPU, and how much of the picture's traces it drew again
+                // (AD-30): a sweep or a roll draws a strip, a triggered view everything.
+                std::printf("native: traces drawn afresh in %.1f%% of frames, in the others %.0f "
+                            "of %.0f pixel columns; GPU %.2f ms a picture\n",
+                            100.0 * interval.tracesWholeShare, interval.partColumnsPerFrame,
+                            interval.drawnWidth, interval.gpuSecondsPerPicture * 1000.0);
             }
             std::printf("page: %.1f frames/s received, %.1f drawn, %.0f KB/frame\n",
                         interval.pageFramesPerSecond, drawn / interval.seconds,

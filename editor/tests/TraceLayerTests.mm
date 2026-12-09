@@ -458,6 +458,53 @@ TEST_F(TraceLayerTest, DrawsTheLastFrameAgainWhenThePictureChanges)
     EXPECT_EQ(source.takes.load(), 1);
 }
 
+// The renderer keeps the traces it drew and draws again only those that changed. A picture whose
+// commands failed on the GPU leaves what it kept unknown, so the frame after it is drawn afresh
+// though nothing of it changed; after a clean picture, a redraw draws no trace again.
+TEST_F(TraceLayerTest, DrawsTheTracesAfreshAfterAPictureThatFailed)
+{
+    source.limit = 1;
+    show();
+    ASSERT_DISPLAY_WAIT(drawsWithin([&] { return source.takes.load() == 1; }, 3s, "the one frame"));
+    ASSERT_DISPLAY_WAIT(drawsWithin([&] { return submitted() >= 1; }, 2s, "the one frame drawn"));
+    pumpUntil([] { return false; }, 200ms); // Any redraw the start asked for lands.
+    // Off screen and back: the same frame drawn again.
+    const auto redraw = [&](const char* what) {
+        TraceLayer::setOcclusionForTesting(true);
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                          object:window];
+        pumpUntil([] { return false; }, 100ms);
+        const auto before = submitted();
+        TraceLayer::setOcclusionForTesting(false);
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                          object:window];
+        return presentsSince(before, what);
+    };
+    const auto first = layer->statsForTesting().traces;
+    ASSERT_GE(first.whole, 1U);
+    ASSERT_DISPLAY_WAIT(redraw("a redraw"));
+    pumpUntil([] { return false; }, 100ms);
+    const auto clean = layer->statsForTesting().traces;
+    EXPECT_EQ(clean.whole, first.whole) << "the same frame's traces drawn afresh";
+    EXPECT_GT(clean.parts, first.parts);
+    // The benchmark's reading of what a picture cost the GPU comes from the pictures drawn here.
+    EXPECT_GT(layer->statsForTesting().gpuPictures, 0U);
+    EXPECT_GT(layer->statsForTesting().gpuSeconds, 0.0);
+
+    layer->failCommandBuffersForTesting(MTLCommandBufferErrorTimeout);
+    ASSERT_DISPLAY_WAIT(redraw("a picture that fails"));
+    // Shorter than kFailureSecondsBeforeLost, so the failures alone cannot lose the layer.
+    pumpUntil([] { return false; }, 100ms);
+    layer->failCommandBuffersForTesting(std::nullopt);
+    // Drawn again at each callback until a picture succeeds: every one after a failed one afresh.
+    ASSERT_DISPLAY_WAIT(
+        drawsWithin([&] { return layer->statsForTesting().traces.whole > clean.whole; }, 2s,
+                    "the traces drawn afresh"));
+    EXPECT_FALSE(layer->lost());
+}
+
 // With the diagnostic switch, each picture the layer draws carries the frame barcode: its number,
 // stepping by one on every draw, a redraw with no new frame included, and the link's target time
 // it was drawn for. Without it, none.

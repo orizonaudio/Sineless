@@ -1,10 +1,12 @@
 #include "MetalTraceRenderer.h"
 
 #include "MetalHandoff.h"
+#include "editor/PictureChange.h"
 #include "editor/TraceGeometry.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -61,6 +63,9 @@ struct TraceUniforms
     std::int32_t thin = 0;
     // 1 for a trace drawn filled: the area between its wave and zero (trace-renderer.ts, `fill`).
     std::int32_t fill = 0;
+    // How far past its half line a piece's box reaches (TraceGeometry, kPiecePadPixels): from
+    // here, so that what is drawn again around a changed point holds what the shader draws.
+    float piecePad = static_cast<float>(kPiecePadPixels);
 };
 
 // What is drawn from the audio (the traces and the shading), dimmed, laid out as the shaders' Fade:
@@ -153,6 +158,7 @@ struct TraceUniforms {
   float dotRadius;
   int thin;
   int fill;
+  float piecePad;
 };
 
 float pixelX(constant TraceUniforms& u, float index) {
@@ -217,7 +223,7 @@ vertex TracePiece traceVertex(uint vertexId [[vertex_id]], uint instance [[insta
   bool far = corner == 2 || corner == 3 || corner == 5;
   bool upper = corner == 1 || corner == 4 || corner == 5;
   int i = int(instance);
-  float pad = u.lineHalf + 0.75;
+  float pad = u.lineHalf + u.piecePad;
   float lo;
   float hi;
   bool present = point(u, values, i, lo, hi);
@@ -380,6 +386,25 @@ fragment float4 compositeFragment(Corner in [[stage_in]],
   return float4(dimmed(rgb / alpha, floor(in.position.x), u.fade), alpha);
 }
 
+// Nothing, written over a part of a target before the part is drawn again.
+fragment float4 clearFragment(Corner in [[stage_in]]) {
+  return float4(0.0);
+}
+
+// The traces' layer over the screen: its colour, kept premultiplied, moved toward the screen's by
+// the fade, as `dimmed` moves a colour that is not premultiplied; its coverage kept.
+fragment float4 layerFragment(Corner in [[stage_in]], constant Fade& fade [[buffer(0)]],
+                              texture2d<float, access::read> layer [[texture(0)]]) {
+  float4 kept = layer.read(uint2(in.position.xy));
+  if (kept.a <= 0.0) {
+    discard_fragment();
+  }
+  float pixel = floor(in.position.x);
+  float covered = clamp(min(pixel + 1.0, fade.to) - max(pixel, fade.from), 0.0, 1.0);
+  float keep = fade.all * (1.0 - (1.0 - fade.keep) * covered);
+  return float4(keep * kept.rgb + (1.0 - keep) * fade.screen.rgb * kept.a, kept.a);
+}
+
 struct Band {
   float left;
   float right;
@@ -476,10 +501,22 @@ void blendOver(MTLRenderPipelineColorAttachmentDescriptor* attachment)
 class Renderer final : public MetalTraceRenderer
 {
 public:
-    Renderer(id<MTLDevice> device, id<MTLRenderPipelineState> composite,
-             id<MTLRenderPipelineState> band, std::array<id<MTLRenderPipelineState>, 4> trace)
-        : device(device), compositePipeline(composite), bandPipeline(band),
-          tracePipelines(std::move(trace)), slotsFree(dispatch_semaphore_create(kSlots))
+    // The pipelines the renderer draws with, all of them built.
+    struct Pipelines
+    {
+        id<MTLRenderPipelineState> composite;
+        id<MTLRenderPipelineState> layer;
+        id<MTLRenderPipelineState> band;
+        std::array<id<MTLRenderPipelineState>, 4> trace;
+        id<MTLRenderPipelineState> clearCoverage;
+        id<MTLRenderPipelineState> clearLayer;
+    };
+
+    Renderer(id<MTLDevice> device, const Pipelines& pipelines)
+        : device(device), compositePipeline(pipelines.composite), layerPipeline(pipelines.layer),
+          bandPipeline(pipelines.band), tracePipelines(pipelines.trace),
+          clearCoveragePipeline(pipelines.clearCoverage), clearLayerPipeline(pipelines.clearLayer),
+          slotsFree(dispatch_semaphore_create(kSlots))
     {}
 
     ~Renderer() override
@@ -495,6 +532,9 @@ public:
     }
 
     void refuseCoverageTargetsForTesting(bool refuse) override { refuseTargets = refuse; }
+    void refuseLayerForTesting(bool refuse) override { refuseLayer = refuse; }
+    void pictureFailed() override { failed.store(true); }
+    [[nodiscard]] Work work() const override { return done; }
     void refuseFrameBuffersForTesting(bool refuse) override { refuseBuffers = refuse; }
     std::size_t freeSlotsForTesting() override
     {
@@ -550,6 +590,17 @@ public:
         if (!areas.empty() && !fitAreaCoverage(target.width, target.height)) {
             return Result::kOutOfMemory;
         }
+        if (traces && !fitLayer(target.width, target.height)) {
+            return Result::kOutOfMemory;
+        }
+        // What of the traces differs from those the layer holds: all of them, or parts.
+        if (failed.exchange(false) || !traces) {
+            drawn.drop();
+        }
+        const PictureChange change = traces
+                                         ? PictureChange::between(drawn, *frame, view, target.width,
+                                                                  target.height, pixelRatio)
+                                         : PictureChange{};
 
         // A tempo-synced sweep's playhead, as a fraction of the screen from the left, and the
         // previous cycle to its right, which starts under the line: its traces and shading dim, the
@@ -650,7 +701,7 @@ public:
         const bool filled = traces && !areas.empty();
         if (traces) {
             composite = encodeCoverage(buffer, slot, *frame, view, blocks, colours, firsts, width,
-                                       height, filled);
+                                       height, filled, change);
         }
         if (filled) {
             // What both cover in this track's colour moved toward the screen's, opaque, so that
@@ -664,10 +715,55 @@ public:
             areaComposite =
                 encodeAreaCoverage(buffer, slot, *frame, view, areasFirst,
                                    traceLanes(blocks.size(), view.layout, frame->compared()).back(),
-                                   {shared, view.lost, view.gained}, width, height);
+                                   {shared, view.lost, view.gained}, width, height, change);
         }
-        composite.fade = fade;
-        areaComposite.fade = fade;
+        // The traces' layer: the difference's parts, then the traces, undimmed, over nothing. For
+        // a change in parts, only the parts, cleared first; for no change, the layer as it is.
+        composite.fade = undimmed;
+        areaComposite.fade = undimmed;
+        if (traces && (change.whole || change.partCount > 0)) {
+            MTLRenderPassDescriptor* kept = [MTLRenderPassDescriptor renderPassDescriptor];
+            kept.colorAttachments[0].texture = layer;
+            kept.colorAttachments[0].loadAction =
+                change.whole ? MTLLoadActionClear : MTLLoadActionLoad;
+            kept.colorAttachments[0].storeAction = MTLStoreActionStore;
+            kept.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+            id<MTLRenderCommandEncoder> onto = [buffer renderCommandEncoderWithDescriptor:kept];
+            forEachPart(onto, change, clearLayerPipeline, frame->pointCount, target.height,
+                        [&](const PictureChange::Part& part) {
+                            done.partColumns += part.right - part.left;
+                            [onto setRenderPipelineState:compositePipeline];
+                            if (filled) {
+                                // A difference's filled parts, from their own target (the
+                                // composite reads only as many targets as its uniforms name).
+                                [onto setFragmentBytes:&areaComposite
+                                                length:sizeof(areaComposite)
+                                               atIndex:0];
+                                for (std::size_t index = 0; index < kCoverageTargets; ++index) {
+                                    [onto setFragmentTexture:areaCoverage atIndex:index];
+                                }
+                                [onto drawPrimitives:MTLPrimitiveTypeTriangle
+                                         vertexStart:0
+                                         vertexCount:3];
+                            }
+                            // Then the traces layered over them, once.
+                            [onto setFragmentBytes:&composite length:sizeof(composite) atIndex:0];
+                            // A slot the composite does not read holds the first target.
+                            for (std::size_t index = 0; index < kCoverageTargets; ++index) {
+                                [onto setFragmentTexture:coverage[index] != nil ? coverage[index]
+                                                                                : coverage[0]
+                                                 atIndex:index];
+                            }
+                            [onto drawPrimitives:MTLPrimitiveTypeTriangle
+                                     vertexStart:0
+                                     vertexCount:3];
+                        });
+            [onto endEncoding];
+        }
+        if (traces) {
+            drawn.keep(*frame, view, target.width, target.height, pixelRatio);
+            ++(change.whole ? done.whole : done.parts);
+        }
 
         MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = target;
@@ -695,25 +791,11 @@ public:
         };
         drawBands(0, gridBands, undimmed);
         drawBands(gridBands, under.size() - gridBands, fade);
-        if (filled) {
-            // A difference's filled parts, from their own target (the composite reads only as
-            // many targets as its uniforms name).
-            [encoder setRenderPipelineState:compositePipeline];
-            [encoder setFragmentBytes:&areaComposite length:sizeof(areaComposite) atIndex:0];
-            for (std::size_t index = 0; index < kCoverageTargets; ++index) {
-                [encoder setFragmentTexture:areaCoverage atIndex:index];
-            }
-            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        }
         if (traces) {
-            // Then the traces layered over the screen, once.
-            [encoder setRenderPipelineState:compositePipeline];
-            [encoder setFragmentBytes:&composite length:sizeof(composite) atIndex:0];
-            // A slot the composite does not read holds the first target, as above.
-            for (std::size_t index = 0; index < kCoverageTargets; ++index) {
-                [encoder setFragmentTexture:coverage[index] != nil ? coverage[index] : coverage[0]
-                                    atIndex:index];
-            }
+            // The layer over the grid and the shading, dimmed here.
+            [encoder setRenderPipelineState:layerPipeline];
+            [encoder setFragmentBytes:&fade length:sizeof(fade) atIndex:0];
+            [encoder setFragmentTexture:layer atIndex:0];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         }
         drawBands(under.size(), over.size(), undimmed);
@@ -806,6 +888,25 @@ private:
         return areaCoverage != nil;
     }
 
+    // The traces' layer, at the target's size: kept while the size holds, released and made anew
+    // when it changes. A layer made anew shows nothing, so the frame drawn is forgotten with it.
+    bool fitLayer(NSUInteger width, NSUInteger height)
+    {
+        if (layer != nil && layer.width == width && layer.height == height) {
+            return true;
+        }
+        drawn.drop();
+        MTLTextureDescriptor* descriptor =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                               width:width
+                                                              height:height
+                                                           mipmapped:NO];
+        descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        descriptor.storageMode = MTLStorageModePrivate;
+        layer = refuseTargets || refuseLayer ? nil : [device newTextureWithDescriptor:descriptor];
+        return layer != nil;
+    }
+
     // What every trace of a frame shares: where its points sit across the screen, the scale and
     // the line.
     static TraceUniforms traceUniforms(const FrameView& frame, const TraceView& view, double width,
@@ -815,46 +916,58 @@ private:
         TraceUniforms uniforms;
         uniforms.count = static_cast<std::int32_t>(frame.pointCount);
         uniforms.stride = minMax ? 2 : 1;
-        const auto perSample = static_cast<float>(frame.pointsPerSample);
-        uniforms.offset = minMax ? 0.5f : -frame.startFraction * perSample;
-        uniforms.positions = minMax                        ? static_cast<float>(frame.pointCount)
-                             : frame.visibleSamples > 0.0f ? frame.visibleSamples * perSample
-                                                           : static_cast<float>(frame.pointCount);
-        // Where the frame starts on the screen and how wide it is there, in screen widths, worked
-        // out in double: a deep view's start, in float, would be off by several samples.
-        const double viewWidth = view.view.end - view.view.start;
-        uniforms.frameLeft = static_cast<float>((frame.viewStart - view.view.start) / viewWidth);
-        uniforms.frameScale = static_cast<float>((frame.viewEnd - frame.viewStart) / viewWidth);
+        // Where the points sit and how wide the line is: shared with what works out the pixels
+        // to draw again (PictureChange), so the two agree.
+        const TracePlacement placement = tracePlacement(frame, view.view);
+        uniforms.offset = placement.offset;
+        uniforms.positions = placement.positions;
+        uniforms.frameLeft = placement.frameLeft;
+        uniforms.frameScale = placement.frameScale;
         uniforms.scale = static_cast<float>(std::pow(10.0, view.verticalScaleDb / 20.0));
-        // Filled, each trace is an area with the difference lane's soft edge and no line.
-        const bool filledShape = view.traceShape == protocol::TraceShape::kFilled;
-        uniforms.fill = filledShape ? 1 : 0;
-        uniforms.lineHalf = filledShape ? static_cast<float>(protocol::kFilledAreaLineHalf)
-                                        : static_cast<float>(view.lineWidth / 2.0);
+        const TraceLine line = traceLine(frame, placement, view.traceShape, view.lineWidth, width);
+        uniforms.fill = view.traceShape == protocol::TraceShape::kFilled ? 1 : 0;
+        uniforms.lineHalf = line.lineHalf;
         uniforms.canvasX = static_cast<float>(width);
         uniforms.canvasY = static_cast<float>(height);
-        // Samples are marked where the wave between them is drawn, once they stand far enough
-        // apart not to merge (limits.ts).
-        const double sampleSpacing =
-            minMax || frame.pointsPerSample <= 1 || frame.visibleSamples <= 0.0f
-                ? 0.0
-                : static_cast<double>(uniforms.frameScale) * width / frame.visibleSamples;
-        uniforms.dotEvery = sampleSpacing >= protocol::kSampleDotSpacing * view.lineWidth
-                                ? static_cast<std::int32_t>(frame.pointsPerSample)
-                                : 0;
-        uniforms.dotRadius = static_cast<float>(protocol::kSampleDotRadius * view.lineWidth);
+        uniforms.dotEvery = line.dotEvery;
+        uniforms.dotRadius = line.dotRadius;
         return uniforms;
+    }
+
+    // What a pass draws: the whole target, or each of a change's parts, clipped to it and cleared
+    // first by `clear` (a part's pixels are drawn afresh; outside the parts nothing is touched).
+    template <typename Draw>
+    void forEachPart(id<MTLRenderCommandEncoder> encoder, const PictureChange& change,
+                     id<MTLRenderPipelineState> clear, std::uint32_t points, NSUInteger height,
+                     Draw draw) const
+    {
+        if (change.whole) {
+            draw(PictureChange::Part{.left = 0, .right = 0, .first = 0, .count = points});
+            return;
+        }
+        for (std::size_t index = 0; index < change.partCount; ++index) {
+            const PictureChange::Part& part = change.parts[index];
+            [encoder setScissorRect:MTLScissorRect{.x = part.left,
+                                                   .y = 0,
+                                                   .width = part.right - part.left,
+                                                   .height = height}];
+            [encoder setRenderPipelineState:clear];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            draw(part);
+        }
     }
 
     // Each trace's coverage into its channel of its target, the larger kept where its pieces
     // overlap; returns the composite's colours and counts. With `filled`, the last lane (a
-    // difference's) is left out: its filled parts are drawn in its place.
+    // difference's) is left out: its filled parts are drawn in its place. The targets are scratch:
+    // for a change in parts, only the parts are cleared and drawn, from the points whose pieces
+    // reach them, and the rest of a target holds nothing that is read.
     CompositeUniforms encodeCoverage(id<MTLCommandBuffer> buffer, const Slot& slot,
                                      const FrameView& frame, const TraceView& view,
                                      const std::vector<std::span<const float>>& blocks,
                                      const std::vector<Rgba>& colours,
                                      const std::vector<std::uint32_t>& firsts, double width,
-                                     double height, bool filled)
+                                     double height, bool filled, const PictureChange& change)
     {
         TraceUniforms uniforms = traceUniforms(frame, view, width, height);
         const std::vector<Lane> laneList = traceLanes(blocks.size(), view.layout, frame.compared());
@@ -865,22 +978,8 @@ private:
         CompositeUniforms composite;
         composite.traces = static_cast<std::int32_t>(blocks.size());
         composite.attachments = static_cast<std::int32_t>(coverageTargets(blocks.size()));
-        id<MTLRenderCommandEncoder> encoder = nil;
-        std::size_t bound = kCoverageTargets;
         for (std::size_t place = 0; place < blocks.size(); ++place) {
             const std::size_t index = highlighted.order[place];
-            const std::size_t attachment = place / 4;
-            if (attachment != bound) {
-                [encoder endEncoding];
-                MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
-                pass.colorAttachments[0].texture = coverage[attachment];
-                pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-                pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-                pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-                encoder = [buffer renderCommandEncoderWithDescriptor:pass];
-                [encoder setVertexBuffer:slot.values offset:0 atIndex:1];
-                bound = attachment;
-            }
             const Rgba white{1.0f, 1.0f, 1.0f, 1.0f};
             Rgba& colour = composite.colours[place];
             colour = index < colours.size() ? colours[index] : white;
@@ -895,22 +994,45 @@ private:
             if (highlighted.translucent[index]) {
                 colour[3] *= kOverlaidTraceAlpha;
             }
-            if (filled && index + 1 == blocks.size()) {
-                continue; // Its target is cleared with the others; nothing of it is drawn.
-            }
-            [encoder setRenderPipelineState:tracePipelines[place % 4]];
-            uniforms.center = static_cast<float>(laneList[index].center);
-            uniforms.halfHeight = static_cast<float>(laneList[index].halfHeight);
-            uniforms.first = firsts[index];
-            [encoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-            [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-            // Five parts of six vertices each, one instance per point.
-            [encoder drawPrimitives:MTLPrimitiveTypeTriangle
-                        vertexStart:0
-                        vertexCount:30
-                      instanceCount:frame.pointCount];
         }
-        [encoder endEncoding];
+        if (!change.whole && change.partCount == 0) {
+            return composite; // The same traces: nothing is drawn again.
+        }
+        for (std::size_t attachment = 0; attachment < coverageTargets(blocks.size());
+             ++attachment) {
+            MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = coverage[attachment];
+            pass.colorAttachments[0].loadAction =
+                change.whole ? MTLLoadActionClear : MTLLoadActionDontCare;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+            id<MTLRenderCommandEncoder> encoder = [buffer renderCommandEncoderWithDescriptor:pass];
+            [encoder setVertexBuffer:slot.values offset:0 atIndex:1];
+            forEachPart(
+                encoder, change, clearCoveragePipeline, frame.pointCount,
+                static_cast<NSUInteger>(height), [&](const PictureChange::Part& part) {
+                    const std::size_t end = std::min(blocks.size(), attachment * 4 + 4);
+                    for (std::size_t place = attachment * 4; place < end; ++place) {
+                        const std::size_t index = highlighted.order[place];
+                        if (filled && index + 1 == blocks.size()) {
+                            continue; // Nothing of it is drawn.
+                        }
+                        [encoder setRenderPipelineState:tracePipelines[place % 4]];
+                        uniforms.center = static_cast<float>(laneList[index].center);
+                        uniforms.halfHeight = static_cast<float>(laneList[index].halfHeight);
+                        uniforms.first = firsts[index];
+                        [encoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+                        [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+                        // Five parts of six vertices each, one instance per point.
+                        [encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                                    vertexStart:0
+                                    vertexCount:30
+                                  instanceCount:part.count
+                                   baseInstance:part.first];
+                    }
+                });
+            [encoder endEncoding];
+        }
         return composite;
     }
 
@@ -922,7 +1044,7 @@ private:
                                          const FrameView& frame, const TraceView& view,
                                          std::uint32_t first, const Lane& lane,
                                          const std::array<Rgba, 3>& colours, double width,
-                                         double height)
+                                         double height, const PictureChange& change)
     {
         TraceUniforms uniforms = traceUniforms(frame, view, width, height);
         uniforms.stride = 2;
@@ -932,33 +1054,44 @@ private:
         uniforms.fill = 0;
         uniforms.center = static_cast<float>(lane.center);
         uniforms.halfHeight = static_cast<float>(lane.halfHeight);
+        CompositeUniforms composite;
+        composite.traces = static_cast<std::int32_t>(colours.size());
+        composite.attachments = 1;
+        // What is shared, then what is lost, then what is gained: the composite's first three
+        // traces.
+        std::ranges::copy(colours, composite.colours.begin());
+        if (!change.whole && change.partCount == 0) {
+            return composite;
+        }
         MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = areaCoverage;
-        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].loadAction =
+            change.whole ? MTLLoadActionClear : MTLLoadActionDontCare;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
         id<MTLRenderCommandEncoder> encoder = [buffer renderCommandEncoderWithDescriptor:pass];
         [encoder setVertexBuffer:slot.values offset:0 atIndex:1];
         // Shared, lost above and below, gained above and below: the channel of each.
         const std::array<std::size_t, kDifferenceParts> channels{0, 1, 1, 2, 2};
-        for (std::size_t part = 0; part < kDifferenceParts; ++part) {
-            [encoder setRenderPipelineState:tracePipelines[channels[part]]];
-            uniforms.first = first + static_cast<std::uint32_t>(part * frame.pointCount * 2);
-            // What is shared keeps a line along zero where it has no height; what is gained or
-            // lost fades out where it is thinner than a pixel.
-            uniforms.thin = part == 0 ? 0 : 1;
-            [encoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-            [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-            [encoder drawPrimitives:MTLPrimitiveTypeTriangle
-                        vertexStart:0
-                        vertexCount:30
-                      instanceCount:frame.pointCount];
-        }
+        forEachPart(encoder, change, clearCoveragePipeline, frame.pointCount,
+                    static_cast<NSUInteger>(height), [&](const PictureChange::Part& drawn) {
+                        for (std::size_t part = 0; part < kDifferenceParts; ++part) {
+                            [encoder setRenderPipelineState:tracePipelines[channels[part]]];
+                            uniforms.first =
+                                first + static_cast<std::uint32_t>(part * frame.pointCount * 2);
+                            // What is shared keeps a line along zero where it has no height; what
+                            // is gained or lost fades out where it is thinner than a pixel.
+                            uniforms.thin = part == 0 ? 0 : 1;
+                            [encoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+                            [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+                            [encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                                        vertexStart:0
+                                        vertexCount:30
+                                      instanceCount:drawn.count
+                                       baseInstance:drawn.first];
+                        }
+                    });
         [encoder endEncoding];
-        CompositeUniforms composite;
-        composite.traces = static_cast<std::int32_t>(colours.size());
-        composite.attachments = 1;
-        std::ranges::copy(colours, composite.colours.begin());
         return composite;
     }
 
@@ -1037,14 +1170,25 @@ private:
 
     id<MTLDevice> device;
     id<MTLRenderPipelineState> compositePipeline;
+    id<MTLRenderPipelineState> layerPipeline;
     id<MTLRenderPipelineState> bandPipeline;
     std::array<id<MTLRenderPipelineState>, 4> tracePipelines;
+    id<MTLRenderPipelineState> clearCoveragePipeline;
+    id<MTLRenderPipelineState> clearLayerPipeline;
     std::array<id<MTLTexture>, kCoverageTargets> coverage;
     id<MTLTexture> areaCoverage = nil;
+    // The traces' layer, kept from frame to frame, and the frame it shows: none when it shows no
+    // whole frame (not drawn yet, made anew, or a picture drawn into it failed).
+    id<MTLTexture> layer = nil;
+    DrawnFrame drawn;
+    // Set from Metal's thread when a picture's commands failed: what the layer holds is unknown.
+    std::atomic<bool> failed{false};
+    Work done;
     std::array<Slot, kSlots> slots;
     std::size_t nextSlot = 0;
     dispatch_semaphore_t slotsFree;
     bool refuseTargets = false;
+    bool refuseLayer = false;
     bool refuseBuffers = false;
 };
 
@@ -1095,6 +1239,18 @@ std::unique_ptr<MetalTraceRenderer> MetalTraceRenderer::create(id<MTLDevice> dev
                  ^(MTLRenderPipelineColorAttachmentDescriptor* attachment) {
                    blendOver(attachment);
                  });
+    // Premultiplied colour over the screen.
+    id<MTLRenderPipelineState> layer =
+        pipeline(@"compositeVertex", @"layerFragment", MTLPixelFormatBGRA8Unorm,
+                 ^(MTLRenderPipelineColorAttachmentDescriptor* attachment) {
+                   attachment.blendingEnabled = YES;
+                   attachment.rgbBlendOperation = MTLBlendOperationAdd;
+                   attachment.alphaBlendOperation = MTLBlendOperationAdd;
+                   attachment.sourceRGBBlendFactor = MTLBlendFactorOne;
+                   attachment.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                   attachment.sourceAlphaBlendFactor = MTLBlendFactorOne;
+                   attachment.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                 });
     id<MTLRenderPipelineState> band =
         pipeline(@"bandVertex", @"bandFragment", MTLPixelFormatBGRA8Unorm,
                  ^(MTLRenderPipelineColorAttachmentDescriptor* attachment) {
@@ -1121,10 +1277,23 @@ std::unique_ptr<MetalTraceRenderer> MetalTraceRenderer::create(id<MTLDevice> dev
             return nullptr;
         }
     }
-    if (composite == nil || band == nil) {
+    // Over a part, nothing: written as it is, not blended.
+    const auto unblended = ^(MTLRenderPipelineColorAttachmentDescriptor*) {
+    };
+    id<MTLRenderPipelineState> clearCoverage =
+        pipeline(@"compositeVertex", @"clearFragment", MTLPixelFormatRGBA8Unorm, unblended);
+    id<MTLRenderPipelineState> clearLayer =
+        pipeline(@"compositeVertex", @"clearFragment", MTLPixelFormatBGRA8Unorm, unblended);
+    if (composite == nil || layer == nil || band == nil || clearCoverage == nil ||
+        clearLayer == nil) {
         return nullptr;
     }
-    return std::make_unique<Renderer>(device, composite, band, trace);
+    return std::make_unique<Renderer>(device, Renderer::Pipelines{.composite = composite,
+                                                                  .layer = layer,
+                                                                  .band = band,
+                                                                  .trace = trace,
+                                                                  .clearCoverage = clearCoverage,
+                                                                  .clearLayer = clearLayer});
 }
 
 } // namespace orizon::editor

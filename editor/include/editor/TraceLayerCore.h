@@ -49,6 +49,14 @@ public:
         bool frameBarcode = false;
     };
 
+    // How a renderer has drawn its frames' traces so far, as it counts them.
+    struct TraceWork
+    {
+        std::uint64_t whole = 0;
+        std::uint64_t parts = 0;
+        std::uint64_t partColumns = 0;
+    };
+
     // For tests and the benchmark.
     struct Stats
     {
@@ -72,6 +80,13 @@ public:
         // The size of the picture last drawn, in device pixels.
         std::size_t drawnWidth = 0;
         std::size_t drawnHeight = 0;
+        // How the frames' traces were drawn so far (PictureChange): afresh, whole, or only the
+        // parts that differed from the frame before, and the pixel columns those parts spanned.
+        TraceWork traces{};
+        // The GPU's time for the pictures it has finished, where the platform reports it (Metal),
+        // and how many they were.
+        double gpuSeconds = 0.0;
+        std::uint64_t gpuPictures = 0;
         // The frame barcode's values on the picture last drawn, while the switch is on.
         std::optional<BarcodeValues> barcode;
         // Whether the layer means to be called at each refresh (shown, on screen, not lost): a
@@ -122,6 +137,8 @@ public:
             // The picture's size in device pixels, when submitted.
             std::size_t width = 0;
             std::size_t height = 0;
+            // The renderer's count of how it has drawn the traces, this picture's included.
+            TraceWork traces{};
         };
 
         // Render thread, inside refresh().
@@ -215,6 +232,8 @@ public:
         kGone,
     };
     void completed(Outcome outcome);
+    // How long the GPU took over a picture it finished, where the platform says (any thread).
+    void gpuTime(double seconds);
     // Native drawing stopped for good.
     [[nodiscard]] bool lost() const { return isLost.load(); }
     [[nodiscard]] Stats stats() const;
@@ -253,6 +272,11 @@ private:
     std::atomic<int> ticksPerFrame{1};
     std::atomic<std::size_t> drawnWidth{0};
     std::atomic<std::size_t> drawnHeight{0};
+    std::atomic<std::uint64_t> wholeFrames{0};
+    std::atomic<std::uint64_t> partFrames{0};
+    std::atomic<std::uint64_t> partColumns{0};
+    std::atomic<std::uint64_t> gpuNanos{0};
+    std::atomic<std::uint64_t> gpuPictures{0};
     // The frame barcode on the picture last drawn.
     std::atomic<bool> barcodeDrawn{false};
     std::atomic<std::uint64_t> barcodePicture{0};

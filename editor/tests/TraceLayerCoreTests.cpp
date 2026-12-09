@@ -98,7 +98,14 @@ public:
             flying.push_back({.picture = drawing.picture,
                               .at = drawing.picture.target + static_cast<double>(depth) * kPeriod});
         }
-        return {.result = result, .width = 640, .height = 360};
+        // As a renderer counts them: the first frame's traces drawn afresh, the others' in parts.
+        if (work.whole == 0) {
+            ++work.whole;
+        } else {
+            ++work.parts;
+            work.partColumns += 12;
+        }
+        return {.result = result, .width = 640, .height = 360, .traces = work};
     }
     void lost() override { ++lostCalls; }
 
@@ -175,6 +182,7 @@ public:
     // The surface's next results (submitted when empty), and what it drew.
     std::deque<Result> results;
     std::vector<Seen> drawn;
+    TraceLayerCore::TraceWork work;
     int lostCalls = 0;
     // Whether pictures are reported landed, and how many refreshes after their target.
     bool lands = true;
@@ -294,6 +302,26 @@ TEST(TraceLayerCore, AsksForFramesAndDrawsEachOneMade)
     EXPECT_EQ(layer.core.stats().submitted, layer.drawn.size());
     EXPECT_EQ(layer.core.stats().drawnWidth, 640U);
     EXPECT_EQ(layer.core.stats().drawnHeight, 360U);
+}
+
+// The benchmark reads from the layer how the frames' traces were drawn and what a picture cost the
+// GPU: the renderer's own counts as of the newest picture, and the GPU's times added up.
+TEST(TraceLayerCore, ReportsHowTheTracesWereDrawnAndTheGpusTime)
+{
+    Layer layer;
+    layer.show();
+    layer.refreshes(30);
+    ASSERT_GE(layer.drawn.size(), 2U);
+    TraceLayerCore::Stats stats = layer.core.stats();
+    EXPECT_EQ(stats.traces.whole, 1U);
+    EXPECT_EQ(stats.traces.parts, layer.drawn.size() - 1);
+    EXPECT_EQ(stats.traces.partColumns, 12 * (layer.drawn.size() - 1));
+    EXPECT_EQ(stats.gpuPictures, 0U);
+    layer.core.gpuTime(0.002);
+    layer.core.gpuTime(0.004);
+    stats = layer.core.stats();
+    EXPECT_EQ(stats.gpuPictures, 2U);
+    EXPECT_NEAR(stats.gpuSeconds, 0.006, 1e-6);
 }
 
 // How late the request's timer fired is the editor's to know: it counts as part of the frame's

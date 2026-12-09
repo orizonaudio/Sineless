@@ -104,9 +104,12 @@ void completed(const std::shared_ptr<Shared>& shared, id<MTLCommandBuffer> buffe
                       : buffer.status == MTLCommandBufferStatusError ? buffer.error.code
                                                                      : -1;
     if (code < 0) {
+        shared->core.gpuTime(buffer.GPUEndTime - buffer.GPUStartTime);
         shared->core.completed(TraceLayerCore::Outcome::kDone);
         return;
     }
+    // What the picture left in the renderer's kept layer is unknown: the next is drawn afresh.
+    shared->renderer->pictureFailed();
     const bool persistent = code == kDeviceRemoved || code == MTLCommandBufferErrorAccessRevoked ||
                             code == MTLCommandBufferErrorNotPermitted;
     shared->core.completed(persistent ? TraceLayerCore::Outcome::kGone
@@ -166,9 +169,11 @@ TraceLayerCore::Surface::Drawn Shared::draw(const Drawing& drawing)
     } else {
         [buffer commit];
     }
+    const MetalTraceRenderer::Work work = renderer->work();
     return {.result = Result::kSubmitted,
             .width = drawable.texture.width,
-            .height = drawable.texture.height};
+            .height = drawable.texture.height,
+            .traces = {.whole = work.whole, .parts = work.parts, .partColumns = work.partColumns}};
 }
 
 // One display link callback (render thread): the core steps the clock, draws the newest frame
