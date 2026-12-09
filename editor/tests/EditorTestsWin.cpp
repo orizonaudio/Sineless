@@ -20,6 +20,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <gtest/gtest.h>
 #include <iostream>
@@ -28,6 +29,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <wrl.h>
 
@@ -59,7 +61,8 @@ protected:
     // Sizes the window's client area to the editor, as a host does, then opens the editor in it.
     static void attach(HWND window, BareView& editor)
     {
-        RECT frame{0, 0, editor.core.width(), editor.core.height()};
+        RECT frame{
+            .left = 0, .top = 0, .right = editor.core.width(), .bottom = editor.core.height()};
         AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(window));
         SetWindowPos(window, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -523,7 +526,7 @@ TEST_F(EditorTest, ReloadsAfterTheRendererCrashes)
 }
 
 // What keeps the editor's page from loading in a setup the editor supports.
-enum class LoadFailure
+enum class LoadFailure : std::uint8_t
 {
     kPageMissing,   // A broken build: the start address is answered "not found".
     kSchemeUnknown, // A WebView2 Runtime before 110, which cannot register the editor's scheme.
@@ -643,7 +646,8 @@ TEST_F(EditorTest, DropsTheDeadPagesFrame)
     ASSERT_TRUE(terminateProcessForTests(view, false));
     ASSERT_TRUE(pumpUntil([&] { return heldAsTheReloadStarts.has_value(); }, kPageTimeout))
         << "the page was not reloaded";
-    EXPECT_FALSE(*heldAsTheReloadStarts) << "the reloaded page would receive the dead page's frame";
+    EXPECT_EQ(heldAsTheReloadStarts, std::optional<bool>(false))
+        << "the reloaded page would receive the dead page's frame";
     core->remove_NavigationStarting(token);
     editor->close();
     DestroyWindow(window);
@@ -936,8 +940,15 @@ constexpr const char* kNeedsAScaledDisplay =
     "the display is at 100 %, where every DPI awareness reads the same pixels: this needs a "
     "display scaled above 100 % (scripts\\windows\\Test-Scale.ps1)";
 
-const std::vector<std::string> kHeld{"hide", "freeze"};
-const std::vector<std::string> kHeldAndLetGo{"hide", "freeze", "unfreeze", "show"};
+std::vector<std::string> heldCalls()
+{
+    return {"hide", "freeze"};
+}
+
+std::vector<std::string> heldAndLetGoCalls()
+{
+    return {"hide", "freeze", "unfreeze", "show"};
+}
 
 // The pointer hold under both kinds of host window: a per-monitor-aware one, where WebView2 sits
 // in a child window, and a DPI-unaware one, where it draws into a visual. The view measures the
@@ -995,15 +1006,15 @@ protected:
     void endsWhenAProcessEnds(bool browser)
     {
         startHold();
-        ASSERT_TRUE(waitFor([&] { return pointer.calls == kHeld; }));
+        ASSERT_TRUE(waitFor([&] { return pointer.calls == heldCalls(); }));
         const auto deadline = std::chrono::steady_clock::now() + kPageTimeout;
         bool letGo = false;
         while (!letGo && std::chrono::steady_clock::now() < deadline) {
             ASSERT_TRUE(terminateProcessForTests(*view, browser));
-            letGo = waitFor([&] { return pointer.calls == kHeldAndLetGo; });
+            letGo = waitFor([&] { return pointer.calls == heldAndLetGoCalls(); });
         }
         EXPECT_TRUE(letGo);
-        EXPECT_EQ(pointer.calls, kHeldAndLetGo);
+        EXPECT_EQ(pointer.calls, heldAndLetGoCalls());
     }
 
     FakePointer pointer; // Outlives the editor, whose view holds it.
@@ -1020,10 +1031,10 @@ TEST_P(PointerHoldTest, HidesAndHoldsThePointerWhenThePageAsks)
 {
     startHold();
     ASSERT_TRUE(waitFor([&] { return travels() == "0 false"; })) << travels();
-    EXPECT_EQ(pointer.calls, kHeld);
+    EXPECT_EQ(pointer.calls, heldCalls());
     endHold();
     ASSERT_TRUE(waitFor([&] { return pointer.calls.size() == 4; }));
-    EXPECT_EQ(pointer.calls, kHeldAndLetGo) << "shown where it is: it never moved";
+    EXPECT_EQ(pointer.calls, heldAndLetGoCalls()) << "shown where it is: it never moved";
 }
 
 TEST_P(PointerHoldTest, FollowsThePointerAndPutsItBack)
@@ -1079,16 +1090,16 @@ TEST_P(PointerHoldTest, CountsMotionOnceWhereThePointerCannotBeMovedBack)
 TEST_P(PointerHoldTest, EndsWhenTheButtonIsFoundUpWithNoRelease)
 {
     startHold();
-    ASSERT_TRUE(waitFor([&] { return pointer.calls == kHeld; }));
+    ASSERT_TRUE(waitFor([&] { return pointer.calls == heldCalls(); }));
     pointer.buttonDown = false;
-    ASSERT_TRUE(waitFor([&] { return pointer.calls == kHeldAndLetGo; }));
+    ASSERT_TRUE(waitFor([&] { return pointer.calls == heldAndLetGoCalls(); }));
 
     // The view let go of it: it is not moved back, and the page's late end changes nothing.
     pointer.at.y -= 30;
     letTheViewRun();
     endHold();
     letTheViewRun();
-    EXPECT_EQ(pointer.calls, kHeldAndLetGo);
+    EXPECT_EQ(pointer.calls, heldAndLetGoCalls());
 
     pointer.buttonDown = true;
     startHold();
@@ -1110,16 +1121,16 @@ TEST_P(PointerHoldTest, HoldsNothingWhileTheButtonIsUp)
     pointer.buttonDown = true;
     startHold();
     ASSERT_TRUE(waitFor([&] { return travels() == "0 false"; })) << travels();
-    EXPECT_EQ(pointer.calls, kHeld);
+    EXPECT_EQ(pointer.calls, heldCalls());
 }
 
 TEST_P(PointerHoldTest, ShowsThePointerWhenClosedDuringAHold)
 {
     startHold();
-    ASSERT_TRUE(waitFor([&] { return pointer.calls == kHeld; }));
+    ASSERT_TRUE(waitFor([&] { return pointer.calls == heldCalls(); }));
     editor->close();
     closed = true;
-    EXPECT_EQ(pointer.calls, kHeldAndLetGo);
+    EXPECT_EQ(pointer.calls, heldAndLetGoCalls());
 }
 
 // A page process that dies mid-drag cannot end its hold: the view does, with the button still down.
@@ -1379,7 +1390,7 @@ protected:
         HDC screen = GetDC(nullptr);
         // A device pixel of the editor as a letter, or a space where it is not on the display.
         const auto at = [&](int x, int y) {
-            POINT point{x, y};
+            POINT point{.x = x, .y = y};
             if (x < 0 || y < 0 || x >= shown.right || y >= shown.bottom) {
                 return ' ';
             }
@@ -1448,8 +1459,8 @@ protected:
             [&] {
                 const auto stats = layer->statsForTesting();
                 const LayerBox box = layer->boxForTesting();
-                return stats.drawnWidth == static_cast<std::size_t>(box.pixelsWide) &&
-                       stats.drawnHeight == static_cast<std::size_t>(box.pixelsHigh);
+                return std::cmp_equal(stats.drawnWidth, box.pixelsWide) &&
+                       std::cmp_equal(stats.drawnHeight, box.pixelsHigh);
             },
             std::chrono::seconds(3));
     }
@@ -1466,7 +1477,7 @@ protected:
         const auto sized = [&](int width, int height) {
             const int wide = static_cast<int>(std::lround(width * scale));
             const int high = static_cast<int>(std::lround(height * scale));
-            RECT frame{0, 0, wide, high};
+            RECT frame{.left = 0, .top = 0, .right = wide, .bottom = high};
             AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0,
                                      GetDpiForWindow(window));
             SetWindowPos(window, HWND_TOPMOST, 0, 0, frame.right - frame.left,
@@ -1614,8 +1625,8 @@ TEST_F(NativeTracesTest, ShowsTheNativePictureOnTheScreenUnderEitherKindOfHostWi
         RECT placed{};
         GetWindowRect(layer->window(), &placed);
         const BarcodeStrip strip = barcodeStrip(box.pixelsWide, box.pixelsHigh, box.pixelRatio);
-        const double left = placed.left + box.offsetX + strip.left;
-        const double top = placed.top + box.offsetY + strip.top;
+        const double left = static_cast<double>(placed.left) + box.offsetX + strip.left;
+        const double top = static_cast<double>(placed.top) + box.offsetY + strip.top;
         // The number on the strip now is one of the pictures the layer drew around now.
         bool found = false;
         std::string seen;

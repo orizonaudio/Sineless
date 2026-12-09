@@ -69,8 +69,8 @@ build() {
 lint() {
     # With the AddressSanitizer build's commands, every shared and Linux source with the SDK, and
     # the generated header they include (the protocol's); the other generated headers are written
-    # when CMake configures. The platform glue is linted on its own platform (macOS) or built there
-    # (Windows). The fuzzers are linted here too: with tests, they build to replay their inputs.
+    # when CMake configures. The platform glue is linted on its own platform (scripts/check.sh,
+    # scripts\check.ps1). The fuzzers are linted here too: with tests, they build to replay their inputs.
     # One clang-tidy per core, a few files each; xargs fails if any of them does.
     cmake --preset linux
     cmake --build --preset linux --target protocol_header

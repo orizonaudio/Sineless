@@ -9,6 +9,7 @@
 
 // A window's handle, as <windows.h> declares it: the header takes none of that file's settings from
 // whoever includes it.
+// NOLINTNEXTLINE(bugprone-reserved-identifier,readability-identifier-naming): the SDK's name.
 struct HWND__;
 using HWND = HWND__*;
 

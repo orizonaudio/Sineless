@@ -118,6 +118,25 @@
       }
     },
     {
+      "name": "windows-x64-lint",
+      "displayName": "Windows x64, configured for clang-tidy's compile database only (scripts\\check.ps1)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows-x64-lint",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "ORIZON_LINT_ONLY": "ON",
+        "SMTG_RUN_VST_VALIDATOR": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
       "name": "windows-arm64",
       "displayName": "Windows ARM64, with tests",
       "architecture": {

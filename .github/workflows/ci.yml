@@ -416,7 +416,8 @@ jobs:
         run: ctest --preset unbranded
 
   # scripts\check.ps1's main part except the performance limit and the format, on x64: build,
-  # all C++ tests including the editor's in a real WebView2, the VST3 validator, and pluginval.
+  # all C++ tests including the editor's in a real WebView2, clang-tidy over the Windows sources,
+  # the VST3 validator, and pluginval.
   # The TypeScript is the typescript and app jobs'. ARM64 is not built for now (the
   # windows-arm64 presets stay, to bring it back).
   windows:
@@ -457,9 +458,37 @@ jobs:
             throw "The WebView2 bootstrapper is not signed by Microsoft: $($signature.Status) $($signature.SignerCertificate.Subject)"
           }
           Start-Process -Wait installwebview.exe -ArgumentList '/silent', '/install'
+      # The Windows lint's clang-tidy (scripts\check.ps1): LLVM 23, as the Linux lint; the image's
+      # LLVM is older. Only clang-tidy and clang's own headers (which the Windows SDK's intrinsics
+      # include) are kept, cached by version.
+      - if: env.CODE == 'true'
+        id: clang-tidy
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\llvm-23.1.7
+          key: clang-tidy-23.1.7-windows-x64
+      - if: env.CODE == 'true' && steps.clang-tidy.outputs.cache-hit != 'true'
+        name: Download clang-tidy
+        shell: powershell
+        run: |
+          $release = 'clang+llvm-23.1.7-x86_64-pc-windows-msvc'
+          $archive = "$env:RUNNER_TEMP\$release.tar.zst"
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -UseBasicParsing -OutFile $archive `
+            -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/$release.tar.zst"
+          if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne '525654AF41500B4EAD89A02F1657D23FC1351FFB3950A936155FD19BF77C5322') {
+            throw 'The LLVM download has the wrong checksum.'
+          }
+          zstd -d -q $archive -o "$env:RUNNER_TEMP\$release.tar"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not decompress the LLVM download.' }
+          tar -x -f "$env:RUNNER_TEMP\$release.tar" -C $env:RUNNER_TEMP "$release/bin/clang-tidy.exe" "$release/lib/clang/23/include"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not unpack clang-tidy.' }
+          Move-Item "$env:RUNNER_TEMP\$release" "$env:RUNNER_TEMP\llvm-23.1.7"
       - if: env.CODE == 'true'
         name: Run the checks
         shell: powershell
+        env:
+          LLVM_BIN: ${{ runner.temp }}\llvm-23.1.7\bin
         run: scripts/check.ps1
 
   # scripts\check.ps1's glue part: the Windows editor's web view tests (WebView2, Win32) under

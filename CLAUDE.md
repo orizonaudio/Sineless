@@ -121,13 +121,14 @@ message with a short `Prior art:` note naming the sources.
 | The engine's instructions per frame in each benchmark scenario (Linux, or Docker on macOS) | `scripts/engine-work.sh`; compare two runs' output folders with `node scripts/engine-work.ts compare BASE HEAD` |
 | Everything on macOS | `scripts/check.sh` (format, build, tests, pluginval, the Audio Unit's auval and pluginval on a copy installed in `~/Library/Audio/Plug-Ins/Components`, performance; the macOS glue's sanitizers and lint; the Linux checks in Docker). Every stage runs whatever another finds, the checks that need no build first and performance last, and a summary lists the failures, with the command that reruns each alone where there is one (`scripts/performance.sh` for performance). `CHECKS="main glue"` skips the Linux part |
 | The shared code's sanitizers and clang-tidy (Linux, or Docker on macOS) | `scripts/check-linux.sh [lint\|asan\|tsan\|rtsan]`, every check whatever another finds, the failures listed at the end |
-| Windows | `scripts\check.ps1` (every stage, the failures listed at the end; main: build, tests, pluginval; glue: the WebView2 editor tests under AddressSanitizer, preset `windows-x64-glue`), preset `windows-x64` (ARM64 is not built for now) |
+| Windows | `scripts\check.ps1` (every stage, the failures listed at the end; main: build, tests, clang-tidy over the Windows sources (LLVM 23), pluginval; glue: the WebView2 editor tests under AddressSanitizer, preset `windows-x64-glue`), preset `windows-x64` (ARM64 is not built for now) |
 
 While iterating, build and run the tests a change touches; run `scripts/check.sh` (about half
 an hour) once, before opening a pull request.
 
-CI lints the shared code on Linux with LLVM 23 (apt.llvm.org) and the macOS sources on macOS with
-Homebrew's current LLVM. Both are newer than pip's clang-tidy 22.1.8 and check more: designated
+CI lints the shared code on Linux with LLVM 23 (apt.llvm.org), the macOS sources on macOS with
+Homebrew's current LLVM, and the Windows sources on Windows with LLVM 23 (the official release).
+All are newer than pip's clang-tidy 22.1.8 and check more: designated
 initializers, `prefer-single-char-overloads`, identifier naming, no static `const double`
 initialised with `log10`, a derived test fixture's method shadowing its base's.
 

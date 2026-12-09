@@ -109,6 +109,13 @@ endif()
 
 option(ORIZON_BENCH "Build the performance benchmarks (analysis_bench, perf_bench, process_bench)" OFF)
 
+# A configure for clang-tidy's compile database alone (the windows-x64-lint preset, which
+# scripts\check.ps1 lints the Windows sources from), never built: it may use a generator that does
+# not compile the Windows editor's shaders, whose headers it takes from a Visual Studio build.
+option(ORIZON_LINT_ONLY "Configure for clang-tidy's compile database only; never built" OFF)
+set(ORIZON_SHADER_HEADERS_DIR "${PROJECT_SOURCE_DIR}/build/windows-x64/editor" CACHE PATH
+    "With ORIZON_LINT_ONLY: the folder whose shaders/ holds the Windows editor's compiled shader headers")
+
 # The test property that turns Metal's API validation on for the tests that draw at a display's
 # pace (editor/CMakeLists.txt says why), set off CI only: GitHub Actions sets CI in the environment
 # CMake configures in.

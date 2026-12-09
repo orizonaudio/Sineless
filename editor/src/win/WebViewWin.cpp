@@ -16,6 +16,7 @@
 
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cwchar>
@@ -69,7 +70,7 @@ constexpr const wchar_t* kPointerHoldScript = LR"JS(
 // The page's background, shown until the page draws.
 constexpr COREWEBVIEW2_COLOR kBackground{
     .A = 255, .R = kPanelColour.red, .G = kPanelColour.green, .B = kPanelColour.blue};
-constexpr wchar_t kContainerClass[] = L"OrizonSinelessWebViewHost";
+constexpr const wchar_t* kContainerClass = L"OrizonSinelessWebViewHost";
 constexpr UINT_PTR kVisibilityTimer = 1;
 constexpr UINT kVisibilityInterval = 250; // ms
 // While a value is dragged: reads the pointer and moves it back, as often as Windows allows.
@@ -85,8 +86,8 @@ void paintFailure(HWND window);
 // variable while it creates the environment; the variable is set for that call only, since
 // the host may run other WebView2s. Unaware windows have a profile, and so a browser process,
 // of their own, so the two modes never share one.
-constexpr wchar_t kHostingModeVariable[] = L"COREWEBVIEW2_FORCED_HOSTING_MODE";
-constexpr wchar_t kWindowToVisual[] = L"COREWEBVIEW2_HOSTING_MODE_WINDOW_TO_VISUAL";
+constexpr const wchar_t* kHostingModeVariable = L"COREWEBVIEW2_FORCED_HOSTING_MODE";
+constexpr const wchar_t* kWindowToVisual = L"COREWEBVIEW2_HOSTING_MODE_WINDOW_TO_VISUAL";
 
 bool isDpiUnaware(HWND window)
 {
@@ -175,7 +176,7 @@ std::string narrow(std::wstring_view text)
 // ("orizonKey:" + d(own) or u(p), r if repeated, ":" + virtual key) instead of handling them.
 const std::wstring& keyScript()
 {
-    static const std::wstring script = widen("(() => {" + std::string(kIsEditableScript) + R"JS(
+    static const std::wstring kScript = widen("(() => {" + std::string(kIsEditableScript) + R"JS(
   const report = () => window.chrome.webview.postMessage(
       "orizonFocus:" + (isEditable(document.activeElement) ? "1" : "0"));
   document.addEventListener("focusin", report, true);
@@ -191,7 +192,7 @@ const std::wstring& keyScript()
   window.addEventListener("keyup", forward, true);
 })();
 )JS");
-    return script;
+    return kScript;
 }
 
 // Runs the enclosed calls as a per-monitor-aware thread, where sizes and the pointer's position
@@ -413,7 +414,7 @@ private:
     void startPointerHold();
     void holdTick();
     void endPointerHold();
-    void reportTravel(double travel, bool fine, std::function<void()> done);
+    void reportTravel(double travel, bool fine, const std::function<void()>& done);
     // Shows why WebView2 could not start, painted by the container instead of the page.
     void showFailure(HRESULT result);
     void showMessage(const wchar_t* text);
@@ -438,7 +439,7 @@ private:
     // The page's colour behind it, or nothing where the traces are drawn natively under it.
     [[nodiscard]] COREWEBVIEW2_COLOR background() const
     {
-        return traceLayer ? COREWEBVIEW2_COLOR{0, 0, 0, 0} : kBackground;
+        return traceLayer ? COREWEBVIEW2_COLOR{.A = 0, .R = 0, .G = 0, .B = 0} : kBackground;
     }
     void setPageUp(bool up);
     void paintUnderThePage(bool under);
@@ -502,18 +503,18 @@ WebViewWin::WebViewWin(HWND parentWindow, int initialWidth, int initialHeight,
         }
         scaleForTests = forTests.scale;
         pointerHold = std::make_unique<PointerHold>(
-            pointer, [this](double travel, bool fine, std::function<void()> done) {
-                reportTravel(travel, fine, std::move(done));
+            pointer, [this](double travel, bool fine, const std::function<void()>& done) {
+                reportTravel(travel, fine, done);
             });
     }
     {
-        static const HBRUSH background =
+        static const HBRUSH kBackgroundBrush =
             CreateSolidBrush(RGB(kBackground.R, kBackground.G, kBackground.B));
         WNDCLASSEXW windowClass{};
         windowClass.cbSize = sizeof(windowClass);
         windowClass.lpfnWndProc = &WebViewWin::containerProcedure;
         windowClass.hInstance = thisModule();
-        windowClass.hbrBackground = background;
+        windowClass.hbrBackground = kBackgroundBrush;
         windowClass.lpszClassName = kContainerClass;
         RegisterClassExW(&windowClass); // Fails harmlessly once the class exists.
         const DpiContext dpi(parent);
@@ -527,13 +528,13 @@ WebViewWin::WebViewWin(HWND parentWindow, int initialWidth, int initialHeight,
     ComPtr<ICoreWebView2EnvironmentOptions4> schemeOptions;
     if (schemeRegistrationForTests() && SUCCEEDED(options.As(&schemeOptions))) {
         // orizon:// behaves like a secure origin of its own, as WKWebView's scheme handler does.
-        const wchar_t* allowedOrigins[] = {L"orizon://ui"};
+        std::array<const wchar_t*, 1> allowedOrigins{L"orizon://ui"};
         auto scheme = Microsoft::WRL::Make<CoreWebView2CustomSchemeRegistration>(L"orizon");
         scheme->put_TreatAsSecure(TRUE);
         scheme->put_HasAuthorityComponent(TRUE);
-        scheme->SetAllowedOrigins(1, allowedOrigins);
-        ICoreWebView2CustomSchemeRegistration* registrations[] = {scheme.Get()};
-        schemeOptions->SetCustomSchemeRegistrations(1, registrations);
+        scheme->SetAllowedOrigins(1, allowedOrigins.data());
+        std::array<ICoreWebView2CustomSchemeRegistration*, 1> registrations{scheme.Get()};
+        schemeOptions->SetCustomSchemeRegistrations(1, registrations.data());
     }
     std::wstring folder = userDataFolder(parent);
     if (!schemeRegistrationForTests() && !folder.empty()) {
@@ -613,20 +614,20 @@ LRESULT CALLBACK WebViewWin::containerProcedure(HWND handle, UINT message, WPARA
 
 void WebViewWin::showFailure(HRESULT result)
 {
-    wchar_t text[256];
+    std::array<wchar_t, 256> text{};
     if (result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ||
         result == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)) {
-        std::swprintf(text, std::size(text),
+        std::swprintf(text.data(), text.size(),
                       L"This plugin needs the Microsoft Edge WebView2 Runtime.\n"
                       L"Install it from developer.microsoft.com/microsoft-edge/webview2/consumer,\n"
                       L"then reopen the editor.");
     } else {
-        std::swprintf(text, std::size(text),
+        std::swprintf(text.data(), text.size(),
                       L"The editor could not start (WebView2 error 0x%08lX).\n"
                       L"Close and reopen it; if that does not help, restart the host.",
                       static_cast<unsigned long>(result));
     }
-    showMessage(text);
+    showMessage(text.data());
 }
 
 // The traces drawn natively, in a window of their own below the page, which is transparent over
@@ -969,7 +970,7 @@ void WebViewWin::setSize(int newWidth, int newHeight)
     const DpiContext dpi(parent);
     SetWindowPos(container, nullptr, 0, 0, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     if (controller) {
-        controller->put_Bounds(RECT{0, 0, width, height});
+        controller->put_Bounds(RECT{.left = 0, .top = 0, .right = width, .bottom = height});
     }
     if (traceLayer) {
         traceLayer->layout(width, height, scale);
@@ -1235,7 +1236,7 @@ void WebViewWin::endPointerHold()
 }
 
 // In thousandths, as a whole number: the host may have set a locale whose decimal mark is a comma.
-void WebViewWin::reportTravel(double travel, bool fine, std::function<void()> done)
+void WebViewWin::reportTravel(double travel, bool fine, const std::function<void()>& done)
 {
     const std::wstring script = L"window.orizonPointerHold?.onTravel?.(" +
                                 std::to_wstring(std::llround(travel * 1000)) + L" / 1000, " +
