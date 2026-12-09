@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <vector>
@@ -44,6 +45,10 @@ struct FramePlacement
 struct FrameView : FramePlacement
 {
     double cursor = -1.0;
+    // A free-running frame whose columns sit on the grid fixed to absolute sample positions: the
+    // grid's index of its first column, from which a renderer takes how far the traces it kept
+    // have moved (PictureChange). NaN in every other frame.
+    double gridColumn = std::numeric_limits<double>::quiet_NaN();
     // Views present, in ChannelView order, each with its ChannelView index; empty in lane frames.
     struct View
     {

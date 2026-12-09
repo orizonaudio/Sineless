@@ -1179,11 +1179,12 @@ protected:
     // slow to make for every picture: its shaders are compiled each time).
     std::optional<Picture> drawFromScratch(std::size_t width, std::size_t height,
                                            const FrameView& frame, const TraceView& view,
-                                           double ratio, const BarcodeValues* barcode = nullptr)
+                                           double ratio, const BarcodeValues* barcode = nullptr,
+                                           bool grid = false)
     {
         scratch->pictureFailed();
         std::swap(renderer, scratch);
-        auto drawn = draw(width, height, &frame, view, ratio, false, barcode);
+        auto drawn = draw(width, height, &frame, view, ratio, grid, barcode);
         std::swap(renderer, scratch);
         return drawn;
     }
@@ -1199,7 +1200,7 @@ protected:
     // expects one picture, and the traces drawn as `how` says.
     void step(const Scene& scene, const std::vector<std::byte>& bytes, const TraceView& view,
               Drawn how, const std::string& what, std::size_t width = 0, std::size_t height = 0,
-              const BarcodeValues* barcode = nullptr)
+              const BarcodeValues* barcode = nullptr, bool grid = false)
     {
         SCOPED_TRACE(scene.name + ": " + what);
         width = width == 0 ? scene.width : width;
@@ -1207,12 +1208,12 @@ protected:
         const auto frame = FrameView::read(bytes);
         ASSERT_TRUE(frame);
         const MetalTraceRenderer::Work before = renderer->work();
-        const auto kept = draw(width, height, &*frame, view, scene.ratio, false, barcode);
+        const auto kept = draw(width, height, &*frame, view, scene.ratio, grid, barcode);
         const MetalTraceRenderer::Work after = renderer->work();
-        const auto fresh = drawFromScratch(width, height, *frame, view, scene.ratio, barcode);
+        const auto fresh = drawFromScratch(width, height, *frame, view, scene.ratio, barcode, grid);
         ASSERT_TRUE(kept);
         ASSERT_TRUE(fresh);
-        expectEqual(*kept, *fresh);
+        expectEqual(*kept, *fresh, levels);
         if (how == Drawn::kWhole) {
             EXPECT_EQ(after.whole, before.whole + 1) << "drawn in parts";
         } else if (how == Drawn::kInParts) {
@@ -1220,24 +1221,31 @@ protected:
         }
     }
 
-    static void expectEqual(const Picture& kept, const Picture& fresh)
+    // The two pictures are one, to within `allowed` levels a channel.
+    static void expectEqual(const Picture& kept, const Picture& fresh, int allowed = 0)
     {
         ASSERT_EQ(kept.pixels.size(), fresh.pixels.size());
         std::size_t different = 0;
+        int furthest = 0;
         std::string first;
         for (std::size_t y = 0; y < kept.height; ++y) {
             for (std::size_t x = 0; x < kept.width; ++x) {
-                if (!std::equal(kept.at(x, y), kept.at(x, y) + 4, fresh.at(x, y))) {
+                int apart = 0;
+                for (std::size_t channel = 0; channel < 4; ++channel) {
+                    apart = std::max(apart, std::abs(static_cast<int>(kept.at(x, y)[channel]) -
+                                                     static_cast<int>(fresh.at(x, y)[channel])));
+                }
+                if (apart > allowed) {
                     if (different == 0) {
                         first = "(" + std::to_string(x) + ", " + std::to_string(y) + ")";
                     }
                     ++different;
+                    furthest = std::max(furthest, apart);
                 }
             }
         }
-        EXPECT_EQ(different, 0U) << "pixels differ from the picture drawn from scratch, the first "
-                                    "at "
-                                 << first;
+        EXPECT_EQ(different, 0U) << "pixels differ from the picture drawn from scratch, by up to "
+                                 << furthest << " levels, the first at " << first;
     }
 
     // Whether the frame's traces have points enough for a few of them to be a part of the picture.
@@ -1247,6 +1255,9 @@ protected:
     }
 
     std::unique_ptr<MetalTraceRenderer> scratch;
+    // How far a channel of a step's picture may be from the one drawn from scratch: none, but for
+    // traces that were moved (see the roll's test).
+    int levels = 0;
 };
 
 // A sweep: the newest audio alters a few columns behind a playhead that moves on, frame after
@@ -1404,6 +1415,97 @@ TEST_F(MetalTraceRendererSequence, DrawsTheSamePictureWhicheverHeaderFieldChange
             step(scene, *bytes, scene.view, Drawn::kEither, std::string(field.name) + " altered");
         }
     }
+}
+
+// The scenes a roll can be drawn in: columns, one a pixel, the frame's range the trace view's; each
+// as a free-running frame on its grid of columns.
+std::vector<Scene> scenesThatRoll()
+{
+    std::vector<Scene> out;
+    for (Scene& scene : scenes()) {
+        const FrameView frame = scene.frame();
+        if (frame.mode == protocol::FrameMode::kMinMax && frame.pointCount == scene.width &&
+            frame.pointCount >= 64 && (!frame.views.empty() || !frame.lanes.empty()) &&
+            frame.viewStart == scene.view.view.start && frame.viewEnd == scene.view.view.end) {
+            scene.bytes = onGrid(scene.bytes, 5000.0);
+            out.push_back(std::move(scene));
+        }
+    }
+    return out;
+}
+
+// In Free the traces move left as audio arrives. A user sees the traces the renderer kept move by
+// the columns that came in and the new columns join them at the right, with the grid standing
+// still under them, Compare's shading following the audio, and no seam at either edge.
+TEST_F(MetalTraceRendererSequence, RollsTheTracesItKeptAndDrawsTheNewColumns)
+{
+    const std::vector<Scene> rolling = scenesThatRoll();
+    ASSERT_FALSE(rolling.empty());
+    // Traces that were moved are within a level of the same traces drawn where they now are: the
+    // shaders place a point in 32-bit floats, so the same audio drawn as point 12 and then as
+    // point 0 lands a few ten-thousandths of a pixel apart, which can take an edge pixel's
+    // coverage across a rounding step (AD-30).
+    levels = 1;
+    for (const Scene& scene : rolling) {
+        const std::size_t count = scene.frame().pointCount;
+        for (const bool grid : {false, true}) {
+            const std::string with = grid ? ", the grid drawn" : "";
+            std::vector<std::byte> bytes = scene.bytes;
+            renderer->pictureFailed(); // Nothing kept from the scene before.
+            step(scene, bytes, scene.view, Drawn::kWhole, "the first frame" + with, 0, 0, nullptr,
+                 grid);
+            for (const std::size_t shift :
+                 {std::size_t{1}, std::size_t{12}, std::size_t{3}, std::size_t{12}, count / 6}) {
+                bytes = rolledOn(bytes, shift);
+                const std::uint64_t rolls = renderer->work().rolls;
+                step(scene, bytes, scene.view, Drawn::kInParts,
+                     "a roll by " + std::to_string(shift) + with, 0, 0, nullptr, grid);
+                EXPECT_EQ(renderer->work().rolls, rolls + 1) << scene.name;
+            }
+            // A lane changing in the middle while the picture rolls.
+            bytes = pointsAltered(rolledOn(bytes, 7), count / 2, count / 2 + 2);
+            step(scene, bytes, scene.view, Drawn::kInParts, "a roll and a change" + with, 0, 0,
+                 nullptr, grid);
+            // No new column yet: nothing moves.
+            const std::uint64_t rolls = renderer->work().rolls;
+            step(scene, bytes, scene.view, Drawn::kInParts, "the same column" + with, 0, 0, nullptr,
+                 grid);
+            EXPECT_EQ(renderer->work().rolls, rolls) << scene.name;
+            // Off the grid (a view frozen, or another time base) and back on it: drawn afresh.
+            step(scene, onGrid(bytes, std::numeric_limits<double>::quiet_NaN()), scene.view,
+                 Drawn::kWhole, "off the grid" + with, 0, 0, nullptr, grid);
+            step(scene, bytes, scene.view, Drawn::kWhole, "back on the grid" + with, 0, 0, nullptr,
+                 grid);
+            // Twice as wide, each column two pixels: the traces move by the columns' width.
+            step(scene, bytes, scene.view, Drawn::kWhole, "twice as wide" + with, scene.width * 2,
+                 scene.height, nullptr, grid);
+            bytes = rolledOn(bytes, 5);
+            const std::uint64_t wideRolls = renderer->work().rolls;
+            step(scene, bytes, scene.view, Drawn::kInParts, "a roll at twice the width" + with,
+                 scene.width * 2, scene.height, nullptr, grid);
+            EXPECT_EQ(renderer->work().rolls, wideRolls + 1) << scene.name;
+        }
+    }
+}
+
+// A roll's first frame needs a second layer. Metal refusing its memory then is reported like any
+// refused target, and nothing kept is lost: once granted, the next frame rolls.
+TEST_F(MetalTraceRendererSequence, ReportsARefusedSecondLayerAtTheFirstRoll)
+{
+    const std::vector<Scene> rolling = scenesThatRoll();
+    ASSERT_FALSE(rolling.empty());
+    const Scene& scene = rolling.front();
+    levels = 1; // Moved traces: see RollsTheTracesItKeptAndDrawsTheNewColumns.
+    step(scene, scene.bytes, scene.view, Drawn::kWhole, "the first frame");
+    const std::vector<std::byte> next = rolledOn(scene.bytes, 9);
+    const auto frame = FrameView::read(next);
+    ASSERT_TRUE(frame);
+    renderer->refuseLayerForTesting(true);
+    EXPECT_FALSE(draw(scene.width, scene.height, &*frame, scene.view, scene.ratio));
+    renderer->refuseLayerForTesting(false);
+    const std::uint64_t rolls = renderer->work().rolls;
+    step(scene, next, scene.view, Drawn::kInParts, "the roll, the layer granted");
+    EXPECT_EQ(renderer->work().rolls, rolls + 1);
 }
 
 // What the change is for: over a sweep's frames the traces are drawn whole once, and after that

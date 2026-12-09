@@ -468,12 +468,24 @@ TEST_P(PictureChangeOfAHeaderField, DrawsEverythingOrNothingAgainByTheFieldsKind
     const FrameHeader::Field& field = GetParam();
     const bool drawnFrom = named(kFieldsTheTracesAreDrawnFrom, field.name);
     const bool ignored = named(kFieldsTheTracesIgnore, field.name);
-    ASSERT_NE(drawnFrom, ignored)
+    const bool rolledBy = field.name == kFieldTheTracesRollBy;
+    ASSERT_EQ(static_cast<int>(drawnFrom) + static_cast<int>(ignored) + static_cast<int>(rolledBy),
+              1)
         << field.name
-        << " is in neither list of this test, or in both: say whether the traces "
+        << " is in none of this test's lists, or in two: say whether the traces "
            "are drawn from it";
     std::size_t tried = 0;
     for (const Scene& scene : scenesWithTraces()) {
+        if (rolledBy) {
+            // On the grid, then three columns on with the same values in the same places: a roll
+            // that finds every point changed, or (a flat trace) a roll that is right.
+            Scene rolling = scene;
+            rolling.bytes = onGrid(scene.bytes, 1000.0);
+            ++tried;
+            const PictureChange change = changeFrom(rolling, onGrid(scene.bytes, 1003.0));
+            EXPECT_TRUE(change.whole || change.rolled > 0) << scene.name;
+            continue;
+        }
         const auto bytes = withFieldAltered(scene, field);
         if (!bytes) {
             continue;
@@ -496,6 +508,142 @@ TEST_P(PictureChangeOfAHeaderField, DrawsEverythingOrNothingAgainByTheFieldsKind
 
 INSTANTIATE_TEST_SUITE_P(Fields, PictureChangeOfAHeaderField,
                          ::testing::ValuesIn(FrameHeader::kFields), fieldName);
+
+// The scenes a roll can be drawn in: columns, one a pixel, the frame's range the trace view's.
+std::vector<Scene> scenesThatRoll()
+{
+    std::vector<Scene> out;
+    for (Scene& scene : scenesWithTraces()) {
+        const FrameView frame = scene.frame();
+        if (frame.mode == protocol::FrameMode::kMinMax && frame.pointCount == scene.width &&
+            frame.pointCount >= 64 && frame.viewStart == scene.view.view.start &&
+            frame.viewEnd == scene.view.view.end) {
+            scene.bytes = onGrid(scene.bytes, 5000.0);
+            out.push_back(std::move(scene));
+        }
+    }
+    return out;
+}
+
+class PictureChangeOfARoll : public ::testing::TestWithParam<Scene>
+{
+};
+
+// In Free the traces move left as audio arrives: a user sees the kept traces move by exactly the
+// columns that came in, the new columns drawn at the right, and no seam at the left edge, whose
+// first column has lost the neighbour it was joined to.
+TEST_P(PictureChangeOfARoll, MovesTheKeptTracesAndDrawsBothEdgesAgain)
+{
+    const Scene& scene = GetParam();
+    const std::size_t count = scene.frame().pointCount;
+    for (const std::size_t shift : {std::size_t{1}, std::size_t{12}, count / 8}) {
+        SCOPED_TRACE("a roll by " + std::to_string(shift));
+        const PictureChange change = changeFrom(scene, rolledOn(scene.bytes, shift));
+        ASSERT_FALSE(change.whole);
+        EXPECT_EQ(change.rolled, shift);
+        ASSERT_EQ(change.partCount, 2U);
+        const PictureChange::Part& left = change.parts[0];
+        const PictureChange::Part& right = change.parts[1];
+        EXPECT_EQ(left.left, 0U);
+        EXPECT_GE(left.right, 1U);
+        EXPECT_LT(left.right, scene.width / 4);
+        EXPECT_EQ(left.first, 0U);
+        // The new columns, and the last kept one, which is now joined to the first of them.
+        EXPECT_EQ(right.right, scene.width);
+        EXPECT_LT(right.left, scene.width - shift);
+        EXPECT_GT(right.left, scene.width / 2);
+        EXPECT_LE(right.first, count - shift - 1);
+        EXPECT_EQ(right.first + right.count, count);
+    }
+}
+
+// A window wider than the most columns a frame has draws each column over more than one pixel: the
+// kept traces move by the columns' width in pixels, not by their number.
+TEST_P(PictureChangeOfARoll, MovesTheKeptTracesByTheColumnsWidthInPixels)
+{
+    Scene wide = GetParam();
+    wide.width *= 2;
+    for (const std::size_t shift : {std::size_t{1}, std::size_t{12}}) {
+        SCOPED_TRACE("a roll by " + std::to_string(shift));
+        const PictureChange change = changeFrom(wide, rolledOn(wide.bytes, shift));
+        ASSERT_FALSE(change.whole);
+        EXPECT_EQ(change.rolled, 2 * shift);
+        ASSERT_EQ(change.partCount, 2U);
+        EXPECT_EQ(change.parts[0].left, 0U);
+        EXPECT_EQ(change.parts[1].right, wide.width);
+        EXPECT_LT(change.parts[1].left, wide.width - 2 * shift);
+    }
+}
+
+// A lane that changed elsewhere while the picture rolled (Compare's sum joining a track over a
+// few frames): the part drawn again reaches back to it.
+TEST_P(PictureChangeOfARoll, DrawsAgainWhatElseChangedWhileItRolled)
+{
+    const Scene& scene = GetParam();
+    const std::size_t count = scene.frame().pointCount;
+    const std::size_t shift = 5;
+    const std::size_t altered = count / 2;
+    const PictureChange change =
+        changeFrom(scene, pointsAltered(rolledOn(scene.bytes, shift), altered, altered + 1));
+    ASSERT_FALSE(change.whole);
+    EXPECT_EQ(change.rolled, shift);
+    ASSERT_EQ(change.partCount, 2U);
+    EXPECT_LE(change.parts[1].left, altered);
+    EXPECT_LE(change.parts[1].first, altered - 1);
+    EXPECT_EQ(change.parts[1].right, scene.width);
+}
+
+// What is no roll is drawn afresh: the kept traces cannot be moved to where these are.
+TEST_P(PictureChangeOfARoll, DrawsEverythingWhereTheKeptTracesCannotBeMoved)
+{
+    const Scene& scene = GetParam();
+    const std::size_t count = scene.frame().pointCount;
+    const double column = gridColumnOf(scene.bytes);
+    const double none = std::numeric_limits<double>::quiet_NaN();
+    // So far that the two edges' parts meet, and as far as the picture is wide or further.
+    EXPECT_TRUE(changeFrom(scene, rolledOn(scene.bytes, count - 1)).whole);
+    EXPECT_TRUE(changeFrom(scene, onGrid(scene.bytes, column + static_cast<double>(count))).whole);
+    EXPECT_TRUE(
+        changeFrom(scene, onGrid(scene.bytes, column + static_cast<double>(count) * 3.0)).whole);
+    // Backwards, and by a part of a column.
+    EXPECT_TRUE(changeFrom(scene, onGrid(scene.bytes, column - 4.0)).whole);
+    EXPECT_TRUE(changeFrom(scene, onGrid(rolledOn(scene.bytes, 4), column + 4.5)).whole);
+    // By columns that are not a whole number of pixels together: a picture a pixel wider than the
+    // frame has columns (a frame made for the size the window had a moment ago).
+    Scene wider = scene;
+    wider.width += 1;
+    EXPECT_TRUE(changeFrom(wider, rolledOn(scene.bytes, 7)).whole);
+    // Onto the grid, and off it.
+    EXPECT_TRUE(changeFrom(scene, onGrid(scene.bytes, none)).whole);
+    Scene off = scene;
+    off.bytes = onGrid(scene.bytes, none);
+    EXPECT_TRUE(changeFrom(off, scene.bytes).whole);
+    // With the frame's range not the trace view's window, as for a refresh while a zoom settles:
+    // a column is then not a pixel.
+    Scene zoomed = scene;
+    zoomed.view.view.end = scene.view.view.end - (scene.view.view.end - scene.view.view.start) / 4;
+    EXPECT_TRUE(changeFrom(zoomed, rolledOn(scene.bytes, 4)).whole);
+}
+
+// A free-running frame made before a column's worth of audio has come in is on the same column of
+// its grid: nothing rolls, and what changed is found where it is.
+TEST_P(PictureChangeOfARoll, ComparesInPlaceAFrameOnTheSameColumn)
+{
+    const Scene& scene = GetParam();
+    const std::size_t count = scene.frame().pointCount;
+    const PictureChange same = changeFrom(scene, scene.bytes);
+    EXPECT_FALSE(same.whole);
+    EXPECT_EQ(same.rolled, 0U);
+    EXPECT_EQ(same.partCount, 0U);
+    const PictureChange change =
+        changeFrom(scene, pointsAltered(scene.bytes, count / 2, count / 2 + 1));
+    EXPECT_FALSE(change.whole);
+    EXPECT_EQ(change.rolled, 0U);
+    EXPECT_EQ(change.partCount, 1U);
+}
+
+INSTANTIATE_TEST_SUITE_P(Scenes, PictureChangeOfARoll, ::testing::ValuesIn(scenesThatRoll()),
+                         sceneName);
 
 // A stereo track whose channels are equal, one view shown, and the view switched for another: the
 // values are the same and the colour is not.

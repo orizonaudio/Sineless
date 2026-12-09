@@ -30,6 +30,7 @@ private:
     friend struct PictureChange;
     bool isHeld = false;
     FramePlacement placement;
+    double gridColumn = 0.0;
     TraceView view;
     std::size_t width = 0;
     std::size_t height = 0;
@@ -54,19 +55,26 @@ struct PictureChange
         std::size_t count = 0;
     };
 
-    // Every trace is drawn afresh; else only `parts`, the first `partCount` of them (none, when no
-    // trace changed).
+    // Every trace is drawn afresh; else the kept traces first move left by `rolled` pixel columns
+    // (a free-running frame further along its grid of columns, FR-4; 0 otherwise) and only
+    // `parts` are drawn, the first `partCount` of them from the left (none, when no trace
+    // changed): after a roll, the left edge, whose first point has lost its neighbour, and the new
+    // columns with whatever else changed.
     bool whole = true;
+    std::size_t rolled = 0;
     std::array<Part, 2> parts{};
     std::size_t partCount = 0;
 
     // `frame` against the frame `drawn` holds, for a picture `width` by `height` device pixels.
     // Whole when nothing is held; when the size, the pixel ratio or the trace view differs; when
     // the frames differ in what places their traces (FramePlacement), in their views' channels or
-    // in how many values they hold; or when the pixels to draw again span the whole width.
+    // in how many values they hold; when one frame is on the grid of columns and the other is
+    // not, or this one is not a whole number of columns and of pixels on from the frame drawn,
+    // less than the frame's width; or when the pixels to draw again span the whole width.
     // Otherwise the values are compared as bit patterns (a value that stays "no value" is no
-    // change), and the part holds every pixel a piece of a changed point reaches: its own pieces
-    // and its two neighbours', out to the line's margin.
+    // change), each point against the one the roll moved it from, and a part holds every pixel a
+    // piece of a changed point reaches: its own pieces and its two neighbours', out to the line's
+    // margin.
     [[nodiscard]] static PictureChange between(const DrawnFrame& drawn, const FrameView& frame,
                                                const TraceView& view, std::size_t width,
                                                std::size_t height, double pixelRatio);
