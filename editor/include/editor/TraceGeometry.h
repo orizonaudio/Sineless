@@ -4,6 +4,7 @@
 #include "protocol/Protocol.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
@@ -20,6 +21,8 @@ struct ViewWindow
 {
     double start = 0.0;
     double end = 1.0;
+
+    bool operator==(const ViewWindow&) const = default;
 };
 
 // The coverage targets `traces` traces use, from the first: a channel each, four channels a target
@@ -178,5 +181,58 @@ struct PixelBand
 [[nodiscard]] PixelBand playheadBand(double position, double width, double pixelRatio);
 // How much of the pixel column [pixel, pixel + 1) a band covers, 0 to 1.
 [[nodiscard]] double bandCoverage(double pixel, PixelBand band);
+
+// How far past its half line a trace's piece is drawn, in device pixels, the trace shaders' `pad`:
+// a piece's coverage ramps to nothing half a pixel past the half line, and its box reaches a
+// quarter pixel further, so that the box holds every pixel centre the ramp reaches whatever the
+// rasterizer's rounding. Nothing a piece draws lies further from its points than this (and a dot's
+// radius): what PictureChange draws again around a changed point.
+inline constexpr double kPiecePadPixels = 0.75;
+
+// Where a frame's points sit across a picture `width` device pixels wide, as the trace shaders
+// place them: point i at (frameLeft + (i + offset) / positions * frameScale) * width. In floats, as
+// the shaders' uniforms hold them.
+struct TracePlacement
+{
+    float offset = 0.0f;
+    float positions = 1.0f;
+    float frameLeft = 0.0f;
+    float frameScale = 1.0f;
+
+    [[nodiscard]] double pixel(double index, double width) const
+    {
+        return (static_cast<double>(frameLeft) + (index + static_cast<double>(offset)) /
+                                                     static_cast<double>(positions) *
+                                                     static_cast<double>(frameScale)) *
+               width;
+    }
+    // The index whose point sits at `pixel`.
+    [[nodiscard]] double index(double pixel, double width) const
+    {
+        return (pixel / width - static_cast<double>(frameLeft)) / static_cast<double>(frameScale) *
+                   static_cast<double>(positions) -
+               static_cast<double>(offset);
+    }
+};
+[[nodiscard]] TracePlacement tracePlacement(const FrameView& frame, ViewWindow view);
+
+// A trace's line as the shaders draw it, in device pixels: its half width (a filled trace's edge
+// has the difference lane's), and the dots that mark the samples of a raw frame whose samples
+// stand far enough apart (`dotEvery` points apart; 0, none).
+struct TraceLine
+{
+    float lineHalf = 0.0f;
+    std::int32_t dotEvery = 0;
+    float dotRadius = 0.0f;
+
+    // The furthest from its points that a piece of the trace draws.
+    [[nodiscard]] double margin() const
+    {
+        return static_cast<double>(lineHalf) + kPiecePadPixels +
+               (dotEvery > 0 ? static_cast<double>(dotRadius) : 0.0);
+    }
+};
+[[nodiscard]] TraceLine traceLine(const FrameView& frame, const TracePlacement& placement,
+                                  protocol::TraceShape shape, double lineWidth, double width);
 
 } // namespace orizon::editor
