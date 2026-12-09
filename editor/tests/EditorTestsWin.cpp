@@ -65,6 +65,26 @@ protected:
         editor.open(window);
     }
 
+    // The text of the editor's container: a notice, painted in the page's place.
+    static std::wstring noticeText(HWND container)
+    {
+        std::array<wchar_t, 512> buffer{};
+        return {buffer.data(), static_cast<std::size_t>(GetWindowTextW(
+                                   container, buffer.data(), static_cast<int>(buffer.size())))};
+    }
+
+    // Hides the host's window (SW_HIDE: a host closing the editor) or minimises it, then shows it
+    // again, each time until the view has seen it.
+    static bool hideAndShow(HWND window, WebView& view, int hide)
+    {
+        ShowWindow(window, hide);
+        if (!pumpUntil([&] { return !onScreenForTests(view); }, std::chrono::seconds(3))) {
+            return false;
+        }
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        return pumpUntil([&] { return onScreenForTests(view); }, std::chrono::seconds(3));
+    }
+
     std::unique_ptr<BareView>
     makeBareView(std::vector<std::string>& received,
                  std::shared_ptr<engine::Engine> engine = std::make_shared<engine::Engine>())
@@ -573,6 +593,15 @@ TEST_F(EditorTest, ExplainsWhenThePageKeepsFailing)
         std::chrono::seconds(10)));
     pumpUntil([] { return false; }, std::chrono::seconds(2));
     EXPECT_EQ(hellos(), 4) << "reloaded past the limit";
+    // The notice stays what shows when the host hides and shows the editor's window: WebView2,
+    // which holds the failed page, is not made visible over it again.
+    EXPECT_FALSE(pageVisibleForTests(view)) << "WebView2 over the notice";
+    for (const int hide : {SW_HIDE, SW_SHOWMINNOACTIVE}) {
+        SCOPED_TRACE(hide == SW_HIDE ? "hidden" : "minimised");
+        ASSERT_TRUE(hideAndShow(window, view, hide));
+        EXPECT_FALSE(pageVisibleForTests(view)) << "WebView2 shown again over the notice";
+        EXPECT_NE(noticeText(container).find(L"keeps failing"), std::wstring::npos);
+    }
     editor->close();
     DestroyWindow(window);
 }
@@ -598,6 +627,15 @@ TEST_F(EditorTest, ExplainsWhenTheBrowserExits)
             return text.find(L"stopped") != std::wstring::npos;
         },
         std::chrono::seconds(20)));
+    // As after the reload limit (ExplainsWhenThePageKeepsFailing, which fails without the notice's
+    // own hiding): the notice stays through a hide and show. Here the browser is gone, so WebView2
+    // could not come back anyway; this guards the notice.
+    for (const int hide : {SW_HIDE, SW_SHOWMINNOACTIVE}) {
+        SCOPED_TRACE(hide == SW_HIDE ? "hidden" : "minimised");
+        ASSERT_TRUE(hideAndShow(window, view, hide));
+        EXPECT_FALSE(pageVisibleForTests(view)) << "WebView2 shown again over the notice";
+        EXPECT_NE(noticeText(container).find(L"stopped"), std::wstring::npos);
+    }
     editor->close();
     DestroyWindow(window);
 }
@@ -1640,6 +1678,13 @@ TEST_F(NativeTracesTest, HidesTheTracesBehindTheNoticeThatThePageKeepsFailing)
         std::chrono::seconds(10)))
         << "the notice is shown";
     EXPECT_TRUE(IsWindowVisible(layer->window()) == FALSE);
+    // Nor do they come back when the host hides and shows the editor's window.
+    for (const int hide : {SW_HIDE, SW_SHOWMINNOACTIVE}) {
+        SCOPED_TRACE(hide == SW_HIDE ? "hidden" : "minimised");
+        ASSERT_TRUE(hideAndShow(window, view, hide));
+        EXPECT_TRUE(IsWindowVisible(layer->window()) == FALSE);
+        EXPECT_FALSE(pageVisibleForTests(view));
+    }
 }
 
 // Once native drawing stops for good (its graphics device gone and not made again), the page says
