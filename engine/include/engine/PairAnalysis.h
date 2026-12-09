@@ -67,6 +67,10 @@ public:
     // `align`: as alignPair, else as analysePair.
     void start(std::span<const float> a, std::span<const float> b, std::size_t maxOffset,
                std::size_t block, bool align = false);
+    // The same, taking `a` and `b` (equal length) themselves rather than copies: they are left
+    // holding whatever the search held before, for the caller to refill.
+    void startTaking(std::vector<float>& a, std::vector<float>& b, std::size_t maxOffset,
+                     std::size_t block, bool align = false);
     // Searches on for about `budget` multiply-adds. True once the result is ready.
     bool step(std::size_t budget);
     // The result, once a step has returned true.
@@ -76,6 +80,7 @@ public:
     [[nodiscard]] std::uint64_t work() const { return done; }
 
 private:
+    void begin(std::size_t maxOffset, std::size_t block, bool align);
     enum class Stage : std::uint8_t
     {
         kIdle,

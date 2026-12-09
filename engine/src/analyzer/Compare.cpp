@@ -492,7 +492,7 @@ void Compare::beginSearch(std::size_t lane, std::size_t reach, std::size_t block
                           std::uint64_t now)
 {
     ++counted.work.matchSearches;
-    matchSearch.start(matchOwn, matchTrack, reach, block, aligning);
+    matchSearch.startTaking(matchOwn, matchTrack, reach, block, aligning);
     searchAligning = aligning;
     searchingSerial = lanes.order()[lane];
     searchStartedAt = now;

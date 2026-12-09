@@ -97,6 +97,53 @@ TEST(PairSearch, FindsWhatOneSearchAtOnceFinds)
     }
 }
 
+// A search handed its tracks to keep (Compare's own buffers, which it refills before each
+// search) finds what one given copies finds, and so does the next search on the buffers the first
+// gave back, refilled with other tracks of another length: the match a lane shows does not depend
+// on how its audio reached the search.
+TEST(PairSearch, FindsTheSameMatchOnTracksHandedToIt)
+{
+    const auto finish = [](PairSearch& search) {
+        int steps = 0;
+        while (!search.step(5000) && steps < 10000) {
+            ++steps;
+        }
+        return search.result();
+    };
+    const auto expectSame = [](const PairAnalysis& found, const PairAnalysis& expected) {
+        EXPECT_EQ(found.measured, expected.measured);
+        EXPECT_EQ(found.related, expected.related);
+        EXPECT_EQ(found.offset, expected.offset);
+        EXPECT_EQ(found.inverted, expected.inverted);
+        EXPECT_EQ(found.correlation, expected.correlation);
+    };
+    // Each pair a late copy (a nonzero offset, which tracks taken the wrong way round turn round).
+    const std::vector<float> firstA = noise(50);
+    const std::vector<float> firstB = delayed(noise(50), 120);
+    const std::vector<float> secondA = noise(51, kLength / 2);
+    const std::vector<float> secondB = delayed(noise(51, kLength / 2), 70);
+
+    PairSearch copied;
+    copied.start(firstA, firstB, kMaxOffset, kBlock);
+    const PairAnalysis expectedFirst = finish(copied);
+    ASSERT_EQ(expectedFirst.offset, 120);
+    copied.start(secondA, secondB, kMaxOffset, kBlock);
+    const PairAnalysis expectedSecond = finish(copied);
+    ASSERT_EQ(expectedSecond.offset, 70);
+
+    PairSearch handed;
+    std::vector<float> own = firstA;
+    std::vector<float> other = firstB;
+    handed.startTaking(own, other, kMaxOffset, kBlock);
+    expectSame(finish(handed), expectedFirst);
+    own.resize(secondA.size());
+    other.resize(secondB.size());
+    std::ranges::copy(secondA, own.begin());
+    std::ranges::copy(secondB, other.begin());
+    handed.startTaking(own, other, kMaxOffset, kBlock);
+    expectSame(finish(handed), expectedSecond);
+}
+
 // Each step stops once its budget is spent, but always makes progress: with the smallest budget
 // each step does one block of a pass over the stretch or one transform, never the search at once,
 // and the steps end with the match.
