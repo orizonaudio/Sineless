@@ -64,6 +64,13 @@
 // viewStart + (k - startFraction) / visibleSamples * (viewEnd - viewStart); min/max columns
 // divide the covered part evenly.
 //
+// `gridColumn`: a free-running frame's columns sit on a grid fixed to absolute sample positions
+// (FR-4), and `gridColumn` is that grid's index of the frame's first column: two frames of one
+// grid differ by the columns the traces moved, which an editor that draws the traces itself uses to
+// move the traces it kept instead of drawing them again (AD-30). NaN in every other frame: a
+// triggered or tempo-synced one, a frozen one, and a free-running one that shows raw samples or
+// has not yet a span's worth of audio.
+//
 // `pointsPerSample`: a raw frame (at most as many samples shown as columns) carries the
 // band-limited wave between its samples, `pointsPerSample` points per sample, at least
 // minPointsPerSample (1 only in a frame of no samples, or a min/max frame). Raw
@@ -95,6 +102,7 @@ export const frameHeaderFields = [
   { name: "cycleStart", type: "f64" },
   { name: "cycleSeconds", type: "f64" },
   { name: "cursor", type: "f64", everyFrame: true },
+  { name: "gridColumn", type: "f64", everyFrame: true },
   { name: "startFraction", type: "f32", everyFrame: true },
   { name: "peak", type: "f32" },
   { name: "rms", type: "f32" },

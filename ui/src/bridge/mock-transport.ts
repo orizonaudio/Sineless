@@ -818,6 +818,8 @@ export class MockTransport implements Transport {
     let cursor: number | undefined;
     let cycleStart = 0;
     let spanQuarterNotes = 0;
+    // Where a live window starts, in seconds, for a free-running frame's grid column.
+    let windowStart: number | undefined;
     const freeRunning = !synced && this.freeRunning();
     const limited = !synced && span > this.keptSeconds;
     if (limited) {
@@ -844,6 +846,7 @@ export class MockTransport implements Transport {
         this.frozenAt !== undefined
           ? this.frozenWindow(span).start
           : this.liveStart(time, span);
+      windowStart = this.frozenAt === undefined ? start : undefined;
       timeOf = (fraction) => start + fraction * span;
     }
 
@@ -1053,6 +1056,17 @@ export class MockTransport implements Transport {
         freeRunning,
         synced,
         limited,
+        // As the engine says it: live, free-running and in columns, the index of the frame's first
+        // column on a grid of columns this wide from time zero.
+        gridColumn:
+          freeRunning && minMax && windowStart !== undefined
+            ? Math.max(
+                0,
+                Math.floor(
+                  (windowStart * this.columns) / (span * visibleWidth),
+                ),
+              )
+            : undefined,
         spanSeconds: synced ? 0 : span,
         triggerPosition: this.triggerPositionOf(span, synced),
         cursor,

@@ -5,6 +5,7 @@
 #include "engine/Reconstruction.h"
 
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -779,6 +780,109 @@ TEST_F(AnalyzerTest, FreeRunningFramesShowTheSameColumnsShifted)
         EXPECT_NEAR(later->visibleSamples, std::round(span * kSampleRate), 0.5)
             << "exactly the span";
     }
+}
+
+// An editor that draws the traces itself keeps a free-running view's traces and moves them by the
+// difference of two frames' grid columns, drawing only the new columns (AD-30): every column the
+// frame kept has to be the frame before's, bit for bit, that many columns on, or the editor draws
+// them all again and saves nothing. With noise, where no two columns are alike, a span that does
+// not divide into the columns, both views, and audio arriving in uneven amounts.
+TEST_F(AnalyzerTest, SaysByItsGridColumnHowFarAFreeRunningFramesColumnsMoved)
+{
+    runFree(engine, 1.3);
+    engine.settings().set(SettingId::kChannelViews, 0b0011);
+    analyzer.setColumns(1234);
+    std::uint64_t state = 12345;
+    const auto writeNoise = [&](std::size_t count) {
+        std::vector<float> left(count);
+        std::vector<float> right(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+            left[index] = static_cast<float>(static_cast<double>(state >> 40U) / 16777216.0 - 0.5);
+            state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+            right[index] = static_cast<float>(static_cast<double>(state >> 40U) / 16777216.0 - 0.5);
+        }
+        std::array<const float*, 2> channels{left.data(), right.data()};
+        engine.captureRing().write(channels.data(), 2, static_cast<int>(count));
+    };
+    writeNoise(static_cast<std::size_t>(2.0 * 1.3 * kSampleRate));
+    auto before = produce();
+    ASSERT_TRUE(before);
+    ASSERT_EQ(before->mode, FrameMode::kMinMax);
+    ASSERT_TRUE(std::isfinite(before->gridColumn));
+    std::size_t rolled = 0;
+    for (const std::size_t more : {512U, 300U, 1700U, 64U, 2048U}) {
+        SCOPED_TRACE(more);
+        writeNoise(more);
+        const auto after = produce();
+        ASSERT_TRUE(after);
+        const double moved = after->gridColumn - before->gridColumn;
+        ASSERT_TRUE(std::isfinite(moved));
+        ASSERT_EQ(moved, std::floor(moved));
+        ASSERT_GE(moved, 0.0);
+        const auto shift = static_cast<std::size_t>(moved);
+        rolled += shift;
+        const std::size_t columns = after->pointCount;
+        ASSERT_EQ(columns, before->pointCount);
+        ASSERT_LT(shift, columns);
+        // Each view's kept columns against the frame before's, at the shift the frame gives and,
+        // to show the noise tells shifts apart, at one column more.
+        const auto differing = [&](std::size_t by) {
+            std::size_t count = 0;
+            for (std::size_t view = 0; view < 2; ++view) {
+                const std::size_t base = view * columns * 2;
+                for (std::size_t column = 0; column + by < columns; ++column) {
+                    for (std::size_t within = 0; within < 2; ++within) {
+                        count +=
+                            std::bit_cast<std::uint32_t>(after->data[base + column * 2 + within]) !=
+                                    std::bit_cast<std::uint32_t>(
+                                        before->data[base + (column + by) * 2 + within])
+                                ? 1
+                                : 0;
+                    }
+                }
+            }
+            return count;
+        };
+        EXPECT_EQ(differing(shift), 0U) << "kept columns sent again with other values";
+        EXPECT_GT(differing(shift + 1), columns) << "every column alike: the check shows nothing";
+        before = after;
+    }
+    EXPECT_GT(rolled, 0U);
+}
+
+// The grid's column is in a frame only where the columns are kept on the grid and rolled: not in a
+// triggered frame, not where a free-running view shows raw samples, and not while frozen, where
+// what is shown is placed and grouped afresh.
+TEST_F(AnalyzerTest, CarriesAGridColumnOnlyWhereItsColumnsRoll)
+{
+    engine.settings().set(SettingId::kChannelViews, 0b0001);
+    analyzer.setColumns(1234);
+    writeTone(441.0, 3.0, 0.5);
+    const auto triggered = produce();
+    ASSERT_TRUE(triggered);
+    EXPECT_TRUE(std::isnan(triggered->gridColumn));
+
+    runFree(engine, 1.0);
+    analyzer.setView(0.5, 0.5 + 1.0 / 256.0); // 187 samples across 1234 columns: raw.
+    writeTone(441.0, 0.1, 0.5);
+    const auto raw = produce();
+    ASSERT_TRUE(raw);
+    ASSERT_EQ(raw->mode, FrameMode::kRaw);
+    EXPECT_TRUE(std::isnan(raw->gridColumn));
+
+    analyzer.setView(0.0, 1.0);
+    writeTone(441.0, 0.1, 0.5);
+    const auto rolling = produce();
+    ASSERT_TRUE(rolling);
+    ASSERT_EQ(rolling->mode, FrameMode::kMinMax);
+    EXPECT_TRUE(std::isfinite(rolling->gridColumn));
+
+    analyzer.setFrozen(true);
+    const auto frozen = produce();
+    ASSERT_TRUE(frozen);
+    ASSERT_TRUE(frozen->has(FrameFlag::kFrozen));
+    EXPECT_TRUE(std::isnan(frozen->gridColumn));
 }
 
 // Frozen in Free at 4 s and switched to Trigger at 1 s, the view is the second that ends where the
@@ -1938,6 +2042,90 @@ TEST_F(MultiTrackTest, KeepsReducedLanesInStepWithAFreshReduction)
     std::vector<std::byte> bytes;
     ASSERT_TRUE(fresh.produce(bytes));
     EXPECT_EQ(decodeSamples(bytes).data, frame->data) << "frame by frame equals all at once";
+}
+
+// The same for the lanes of Multi, and for Compare's with the tracks' sum: every lane's kept
+// columns are the frame before's, the grid's column on, once the lanes have filled, but that
+// frame's newest column, which the editor finds changed and draws again. A track that joined later
+// (its capture starts elsewhere) keeps the same grid. Not in Beats, whose columns stay put.
+TEST_F(MultiTrackTest, SaysByItsGridColumnHowFarFreeRunningLanesMoved)
+{
+    const auto noise = [](std::uint64_t seed) {
+        return [seed](std::uint64_t sample) {
+            std::uint64_t state = (sample + seed * 0x9E3779B97F4A7C15ULL) * 6364136223846793005ULL +
+                                  1442695040888963407ULL;
+            state ^= state >> 29U;
+            state *= 0xBF58476D1CE4E5B9ULL;
+            return static_cast<float>(static_cast<double>(state >> 40U) / 16777216.0 - 0.5);
+        };
+    };
+    for (const Display display : {Display::kMulti, Display::kCompare}) {
+        SCOPED_TRACE(displayName(display));
+        show(own->settings(), display);
+        tracks.front().second = noise(1);
+        play(1440);
+        const auto later = joinWith(noise(2));
+        analyzer = std::make_unique<Analyzer>(*own, registry);
+        analyzer->setColumns(1234);
+        play(4096);
+        const auto swept = produce();
+        ASSERT_TRUE(swept);
+        EXPECT_TRUE(std::isnan(swept->gridColumn)) << "a frame that is not free-running";
+
+        runFree(*own, 2.0);
+        play(std::uint64_t{96000} * 2);
+        std::optional<DecodedFrame> before;
+        for (int step = 0; step < 40; ++step) {
+            play(480);
+            if (auto produced = produce()) {
+                before = std::move(produced);
+            }
+        }
+        ASSERT_TRUE(before);
+        ASSERT_TRUE(before->has(FrameFlag::kFreeRunning));
+        ASSERT_EQ(before->mode, FrameMode::kMinMax);
+        ASSERT_TRUE(std::isfinite(before->gridColumn));
+        std::size_t rolled = 0;
+        for (const std::uint64_t more : {480U, 300U, 1700U, 96U, 2048U}) {
+            SCOPED_TRACE(more);
+            play(more);
+            const auto after = produce();
+            ASSERT_TRUE(after);
+            const double moved = after->gridColumn - before->gridColumn;
+            ASSERT_TRUE(std::isfinite(moved));
+            ASSERT_EQ(moved, std::floor(moved));
+            ASSERT_GE(moved, 0.0);
+            const auto shift = static_cast<std::size_t>(moved);
+            rolled += shift;
+            const std::size_t columns = after->pointCount;
+            ASSERT_EQ(after->laneCount, before->laneCount);
+            ASSERT_LT(shift, columns);
+            // The frame before's newest column is left out: a column that read a neighbouring
+            // sample not held yet is reduced again once it is.
+            ASSERT_GT(columns, shift + 1);
+            const std::size_t kept = columns - shift - 1;
+            for (std::size_t lane = 0; lane < after->laneCount; ++lane) {
+                const std::size_t base = lane * columns * 2;
+                std::size_t differing = 0;
+                for (std::size_t value = 0; value < kept * 2; ++value) {
+                    differing +=
+                        std::bit_cast<std::uint32_t>(after->data[base + value]) !=
+                                std::bit_cast<std::uint32_t>(before->data[base + value + shift * 2])
+                            ? 1
+                            : 0;
+                }
+                EXPECT_EQ(differing, 0U) << "lane " << lane
+                                         << ": kept columns sent again with "
+                                            "other values";
+            }
+            before = after;
+        }
+        EXPECT_GT(rolled, 0U);
+        registry.remove(*later);
+        tracks.pop_back();
+        // Back in Beats for the next display's first frame, which carries no grid column.
+        own->settings().set(SettingId::kTimeBase, static_cast<double>(protocol::TimeBase::kBeats));
+    }
 }
 
 // Free-running in Seconds, each lane keeps its columns on the same grid from where its part of the

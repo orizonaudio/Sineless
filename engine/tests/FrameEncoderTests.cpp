@@ -39,6 +39,13 @@ float floatOf(const nlohmann::json& value)
                : value.get<float>();
 }
 
+double doubleOf(const nlohmann::json& value)
+{
+    return value.is_string() && value.get<std::string>() == "NaN"
+               ? std::numeric_limits<double>::quiet_NaN()
+               : value.get<double>();
+}
+
 FrameHeaderValues headerValues(const nlohmann::json& header)
 {
     return {
@@ -62,6 +69,7 @@ FrameHeaderValues headerValues(const nlohmann::json& header)
         .viewStart = header["viewStart"].get<double>(),
         .viewEnd = header["viewEnd"].get<double>(),
         .visibleSamples = header["visibleSamples"].get<float>(),
+        .gridColumn = doubleOf(header["gridColumn"]),
         .laneSet = header["laneSet"].get<std::uint32_t>(),
         .sumGain = header["sumGain"].get<float>(),
         .fixedGain = header["fixedGain"].get<float>(),

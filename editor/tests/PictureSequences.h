@@ -116,12 +116,12 @@ inline constexpr std::array<std::string_view, 16> kFieldsTheTracesAreDrawnFrom{
     "pointsPerSample",
     "compareLane",
 };
-inline constexpr std::array<std::string_view, 18> kFieldsTheTracesIgnore{
+inline constexpr std::array<std::string_view, 19> kFieldsTheTracesIgnore{
     "cursor",          "cycleSeconds", "peak",        "rms",
     "sumGain",         "fixedGain",    "panReach",    "invalidSamples",
     "invalidLanes",    "spanSeconds",  "readoutView", "triggerView",
     "triggerPosition", "nullDepth",    "truePeak",    "dcOffset",
-    "loudness",        "correlation",
+    "loudness",        "correlation",  "gridColumn",
 };
 inline bool named(std::span<const std::string_view> list, std::string_view field)
 {

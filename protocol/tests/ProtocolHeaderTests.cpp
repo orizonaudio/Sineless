@@ -59,6 +59,7 @@ TEST(ProtocolHeader, LaysOutTheFrameHeaderWithNaturalAlignment)
     EXPECT_EQ(FrameHeader::kCycleStartOffset % 8, 0u);
     EXPECT_EQ(FrameHeader::kCycleSecondsOffset % 8, 0u);
     EXPECT_EQ(FrameHeader::kCursorOffset % 8, 0u);
+    EXPECT_EQ(FrameHeader::kGridColumnOffset % 8, 0u);
     EXPECT_EQ(FrameHeader::kLaneSetOffset % 4, 0u);
     EXPECT_EQ(FrameHeader::kFixedGainOffset % 4, 0u);
     EXPECT_EQ(FrameHeader::kPanReachOffset % 4, 0u);
@@ -76,7 +77,7 @@ TEST(ProtocolHeader, LaysOutTheFrameHeaderWithNaturalAlignment)
     EXPECT_EQ(FrameHeader::kDcOffsetOffset % 4, 0u);
     EXPECT_EQ(FrameHeader::kLoudnessOffset % 4, 0u);
     EXPECT_EQ(FrameHeader::kCorrelationOffset % 4, 0u);
-    EXPECT_EQ(FrameHeader::kSize, 144u);
+    EXPECT_EQ(FrameHeader::kSize, 152u);
     EXPECT_EQ(kMatchValues, 3u);
 }
 

@@ -158,6 +158,7 @@ bool SingleView::render(const SampleSource& source, const Settings& settings, do
     header.triggerView = triggerView;
     const bool rolling = window.freeRunning && window.onGrid && !window.synced &&
                          window.cropStart == 0.0 && window.cropEnd == 1.0;
+    header.gridColumn = gridColumnOf(window, rolling, freeze.frozen());
     // A sweep's playhead joins the newest pass to the previous one: no curve across it. Columns
     // draw no wave across any join in the image: the playhead's, and a transport jump's.
     viewSeams.clear();
