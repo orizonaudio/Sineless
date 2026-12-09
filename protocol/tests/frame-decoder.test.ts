@@ -36,6 +36,7 @@ describe("frame decoder", () => {
     expect(frame.peak).toBe(golden.header.peak);
     expect(frame.rms).toBe(golden.header.rms);
     expect(frame.cursor).toBeUndefined();
+    expect(frame.gridColumn).toBe(golden.header.gridColumn);
     expect(frame.synced).toBe(false);
     expect(frame.limited).toBe(false);
     expect(frame.partial).toBe(false);
@@ -57,6 +58,7 @@ describe("frame decoder", () => {
     expect(frame.laneSet).toBe(goldenLanes.header.laneSet);
     expect(frame.synced).toBe(true);
     expect(frame.cursor).toBe(goldenLanes.header.cursor);
+    expect(frame.gridColumn).toBeUndefined(); // NaN: a sweep's columns are on no such grid.
     expect(frame.cycleSeconds).toBe(goldenLanes.header.cycleSeconds);
     expect(frame.invalidLanes).toBe(goldenLanes.header.invalidLanes);
     expect(frame.sampleRate).toBe(goldenLanes.header.sampleRate);

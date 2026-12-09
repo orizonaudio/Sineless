@@ -36,6 +36,9 @@ struct FrameHeaderValues
     double viewStart = 0.0;
     double viewEnd = 1.0;
     float visibleSamples = 0.0f;
+    // A free-running frame whose columns sit on the grid fixed to absolute sample positions: the
+    // grid's index of its first column. NaN in every other frame.
+    double gridColumn = std::numeric_limits<double>::quiet_NaN();
     // The lanes message that describes this frame's lanes.
     std::uint32_t laneSet = 0;
     // Compare frames (flag kCompared): the summing gain of the compared tracks, and with the fix.

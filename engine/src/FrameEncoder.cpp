@@ -35,6 +35,7 @@ void encodeFrame(const FrameHeaderValues& header, std::span<const float> viewDat
     put(output, Layout::kLoudnessOffset, header.loudness);
     put(output, Layout::kCorrelationOffset, header.correlation);
     put(output, Layout::kCursorOffset, header.cursor);
+    put(output, Layout::kGridColumnOffset, header.gridColumn);
     put(output, Layout::kCycleStartOffset, header.cycleStart);
     put(output, Layout::kSpanQuarterNotesOffset, header.spanQuarterNotes);
     put(output, Layout::kBarQuarterNotesOffset, header.barQuarterNotes);

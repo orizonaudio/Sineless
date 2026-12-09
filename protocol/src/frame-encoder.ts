@@ -22,6 +22,9 @@ export interface FrameContent {
   readonly partial?: boolean;
   readonly noTempo?: boolean;
   readonly cursor?: number | undefined;
+  // A free-running frame on the column grid: the grid's index of its first column; none unless
+  // given.
+  readonly gridColumn?: number | undefined;
   readonly cycleStart?: number;
   readonly cycleSeconds?: number;
   readonly panReach?: number;
@@ -109,6 +112,7 @@ export function encodeFrame(content: FrameContent): ArrayBuffer {
     true,
   );
   header.setFloat64(offsets.cursor, content.cursor ?? -1, true);
+  header.setFloat64(offsets.gridColumn, content.gridColumn ?? Number.NaN, true);
   header.setFloat64(offsets.cycleStart, content.cycleStart ?? 0, true);
   header.setFloat64(offsets.cycleSeconds, content.cycleSeconds ?? 0, true);
   header.setFloat32(offsets.panReach, content.panReach ?? 0, true);

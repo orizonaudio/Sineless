@@ -62,4 +62,14 @@ inline float triggerPositionOf(const Window& window)
                : std::numeric_limits<float>::quiet_NaN();
 }
 
+// For the frame: the grid's index of the first column of a window whose columns are kept on the
+// grid fixed to absolute sample positions and rolled (`rolling`), so that an editor that draws the
+// traces itself can move the traces it kept by as much. NaN for every other frame, a frozen one
+// included: what a freeze shows is placed and grouped afresh.
+inline double gridColumnOf(const Window& window, bool rolling, bool frozen)
+{
+    return rolling && !frozen ? static_cast<double>(window.firstColumn)
+                              : std::numeric_limits<double>::quiet_NaN();
+}
+
 } // namespace orizon::engine::analysis

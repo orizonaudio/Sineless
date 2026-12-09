@@ -8,7 +8,7 @@
       "after": null,
       "answers": [],
       "frames": [
-        "AYgAAAAAAAAAAAAAAAAAAAAAAAAAAPA/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAPC/AAAAAAAAwH8AAMB/AAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA7RwAAAAACAAAAAgAAAAAAwH8BAAAAAAAAAAAAwH8AAMB/AADAfwAAwH8AAMB/"
+        "AYgAAAAAAAAAAAAAAAAAAAAAAAAAAPA/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAPC/AAAAAAAA+H8AAAAAAADAfwAAwH8AAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgDtHAAAAAAIAAAACAAAAAADAfwEAAAAAAAAAAADAfwAAwH8AAMB/AADAfwAAwH8="
       ],
       "replies": [
         {
@@ -55,11 +55,11 @@
       ]
     }
   ],
-  "protocolVersion": 22,
+  "protocolVersion": 23,
   "scenario": "NoTempo_Multi_48k",
   "snapshot": {
     "inputChannels": 2,
-    "protocolVersion": 22,
+    "protocolVersion": 23,
     "sampleRate": 48000.0,
     "settings": {
       "align": "on",

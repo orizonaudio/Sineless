@@ -336,6 +336,7 @@ bool LaneFrames::renderWindow(const SampleSource& ownSource, const Window& windo
     // the new ones.
     const bool rolling =
         window.freeRunning && window.onGrid && window.cropStart == 0.0 && window.cropEnd == 1.0;
+    header.gridColumn = gridColumnOf(window, rolling, freeze.frozen());
     // Where a lane's grid starts, from where its part of the window starts (wrapping arithmetic:
     // the lane's columns are read from this plus the grid's boundaries).
     const auto gridOrigin = [&](std::uint64_t laneStart) {

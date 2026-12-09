@@ -527,11 +527,11 @@ constexpr std::array kIntegerWords{
     FrameHeader::kInvalidSamplesOffset,  FrameHeader::kInvalidLanesOffset,
     FrameHeader::kReadoutViewOffset,     FrameHeader::kTriggerViewOffset,
     FrameHeader::kPointsPerSampleOffset, FrameHeader::kCompareLaneOffset};
-constexpr std::array kDoubleWords{FrameHeader::kViewStartOffset, FrameHeader::kViewEndOffset,
+constexpr std::array kDoubleWords{FrameHeader::kViewStartOffset,  FrameHeader::kViewEndOffset,
                                   FrameHeader::kCycleStartOffset, FrameHeader::kCycleSecondsOffset,
-                                  FrameHeader::kCursorOffset};
+                                  FrameHeader::kCursorOffset,     FrameHeader::kGridColumnOffset};
 constexpr std::size_t kByteFields = 4; // mode, flags, views, laneCount.
-static_assert(FrameHeader::kSize == 144,
+static_assert(FrameHeader::kSize == 152,
               "the frame header changed: say here which of its fields are integers, which the "
               "comparison must not take for float32");
 

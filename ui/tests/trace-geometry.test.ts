@@ -59,6 +59,7 @@ function frame(
     partial: false,
     noTempo: false,
     cursor: undefined,
+    gridColumn: undefined,
     cycleStart: 0,
     cycleSeconds: 0,
     panReach: 0,

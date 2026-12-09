@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,8 @@ struct DecodedFrame
     float loudness = 0.0f;
     float correlation = 0.0f;
     double cursor = -1.0;
+    // The grid's index of a free-running frame's first column; NaN in every other frame.
+    double gridColumn = std::numeric_limits<double>::quiet_NaN();
     double viewStart = 0.0;
     double viewEnd = 1.0;
     float visibleSamples = 0.0f;
@@ -77,6 +80,7 @@ inline DecodedFrame decode(const std::vector<std::byte>& bytes)
     frame.loudness = get<float>(bytes, protocol::FrameHeader::kLoudnessOffset);
     frame.correlation = get<float>(bytes, protocol::FrameHeader::kCorrelationOffset);
     frame.cursor = get<double>(bytes, protocol::FrameHeader::kCursorOffset);
+    frame.gridColumn = get<double>(bytes, protocol::FrameHeader::kGridColumnOffset);
     frame.viewStart = get<double>(bytes, protocol::FrameHeader::kViewStartOffset);
     frame.viewEnd = get<double>(bytes, protocol::FrameHeader::kViewEndOffset);
     frame.visibleSamples = get<float>(bytes, protocol::FrameHeader::kVisibleSamplesOffset);

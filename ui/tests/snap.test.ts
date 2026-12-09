@@ -29,6 +29,7 @@ function frameOf(mode: FrameMode, pointCount: number): Frame {
     partial: false,
     noTempo: false,
     cursor: undefined,
+    gridColumn: undefined,
     cycleStart: 0,
     cycleSeconds: 0,
     panReach: 0,

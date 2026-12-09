@@ -27,6 +27,8 @@ export interface Frame {
   readonly noTempo: boolean;
   // Playhead position across the screen in a tempo-synced sweep.
   readonly cursor: number | undefined;
+  // A free-running frame on the column grid: the grid's index of its first column.
+  readonly gridColumn: number | undefined;
   // Musical context of a synced sweep, in quarter notes.
   readonly cycleStart: number;
   readonly cycleSeconds: number; // The left edge's project time.
@@ -148,6 +150,7 @@ export function decodeFrame(buffer: ArrayBuffer): Frame {
   }
 
   const cursor = f64("cursor");
+  const gridColumn = f64("gridColumn");
   const triggerPosition = f32("triggerPosition");
   return {
     mode,
@@ -167,6 +170,7 @@ export function decodeFrame(buffer: ArrayBuffer): Frame {
     partial: (flags & FrameFlag.partial) !== 0,
     noTempo: (flags & FrameFlag.noTempo) !== 0,
     cursor: cursor >= 0 ? cursor : undefined,
+    gridColumn: Number.isNaN(gridColumn) ? undefined : gridColumn,
     cycleStart: f64("cycleStart"),
     cycleSeconds: f64("cycleSeconds"),
     panReach: f32("panReach"),

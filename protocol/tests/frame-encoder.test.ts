@@ -29,6 +29,7 @@ test("encodes the golden frame byte for byte", () => {
     viewStart: golden.header.viewStart,
     viewEnd: golden.header.viewEnd,
     visibleSamples: golden.header.visibleSamples,
+    gridColumn: golden.header.gridColumn,
     panReach: golden.header.panReach,
     invalidSamples: golden.header.invalidSamples,
     invalidLanes: golden.header.invalidLanes,
