@@ -417,8 +417,8 @@ private:
     // Shows why WebView2 could not start, painted by the container instead of the page.
     void showFailure(HRESULT result);
     void showMessage(const wchar_t* text);
-    // A crashed or hung renderer is reloaded; when the browser process exits, every view of it
-    // is closed, and the editor has to be reopened.
+    // A crashed renderer is reloaded; when the browser process exits, every view of it is closed,
+    // and the editor has to be reopened.
     void processFailed(ICoreWebView2ProcessFailedEventArgs* args);
     // Loads the page afresh; a load that fails before any has succeeded shows a notice instead.
     void loadPage();
@@ -697,9 +697,12 @@ void WebViewWin::processFailed(ICoreWebView2ProcessFailedEventArgs* args)
                     L"Close and reopen the editor.");
         return;
     }
-    if (kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED &&
-        kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
-        return; // GPU and utility processes, and subframes, recover by themselves.
+    // GPU and utility processes, and subframes, recover by themselves. A renderer reported
+    // unresponsive is no failure either: WebView2 reports one every few seconds while a page leaves
+    // input unanswered, also when the machine or the host's own thread is busy, and macOS has no
+    // such signal. A page that stays hung stays so until the editor is reopened.
+    if (kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
+        return;
     }
     // The page is gone, and what it left with it: its hold, its frame request, the frame held for
     // it, its focus. The next page sends its own trace view.

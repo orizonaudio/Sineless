@@ -697,6 +697,89 @@ TEST_F(EditorTest, ExplainsWhenThePageKeepsFailing)
     DestroyWindow(window);
 }
 
+// WebView2's window that takes the page's input, under the host's window.
+HWND pageInputWindow(HWND window)
+{
+    HWND found = nullptr;
+    EnumChildWindows(
+        window,
+        [](HWND child, LPARAM param) -> BOOL {
+            std::array<wchar_t, 64> name{};
+            GetClassNameW(child, name.data(), static_cast<int>(name.size()));
+            if (std::wstring_view(name.data()) == L"Chrome_RenderWidgetHostHWND") {
+                *reinterpret_cast<HWND*>(param) = child;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&found));
+    return found;
+}
+
+// A page that stops answering for a while (a busy machine, or the host's own thread held up) is
+// left to recover, as on macOS, which has no such signal: it is not reloaded, so it keeps its state
+// (zoom, cursors, freeze), and no notice replaces it. WebView2 reports a renderer unresponsive
+// once input has gone unanswered for 15 s, and again every few seconds while it stays so.
+TEST_F(EditorTest, LeavesAHungPageToRecover)
+{
+    // WebView2's own input window exists only where it hosts the page in a window of its own: under
+    // a DPI-aware host window, not an unaware one (WebViewWin.cpp, Window-to-Visual hosting).
+    const ScopedDpiAwareness aware(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HWND window = makeWindow();
+    std::vector<std::string> received;
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
+    ASSERT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
+    ICoreWebView2* core = coreForTests(view);
+    ASSERT_NE(core, nullptr);
+    int unresponsive = 0;
+    EventRegistrationToken token{};
+    core->add_ProcessFailed(
+        Microsoft::WRL::Callback<ICoreWebView2ProcessFailedEventHandler>(
+            [&](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
+                args->get_ProcessFailedKind(&kind);
+                if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
+                    ++unresponsive;
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
+    // The page marks itself, then is busy for longer than WebView2 waits for an answer.
+    evaluate(view, "window.marked = 'yes'; setTimeout(() => { const end = Date.now() + 30000; "
+                   "while (Date.now() < end) {} }, 100); ''");
+    HWND input = pageInputWindow(window);
+    ASSERT_NE(input, nullptr);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (unresponsive == 0 && std::chrono::steady_clock::now() < deadline) {
+        PostMessageW(input, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(200, 200));
+        PostMessageW(input, WM_LBUTTONUP, 0, MAKELPARAM(200, 200));
+        PostMessageW(input, WM_KEYDOWN, 'A', 1);
+        PostMessageW(input, WM_KEYUP, 'A', 0xC0000001);
+        pumpUntil([&] { return unresponsive > 0; }, std::chrono::seconds(2));
+    }
+    ASSERT_GT(unresponsive, 0) << "WebView2 did not report the page unresponsive";
+    EXPECT_TRUE(
+        pumpUntil([&] { return evaluate(view, "String(window.marked)") == "yes"; }, kPageTimeout))
+        << "the page did not recover, or was replaced";
+    EXPECT_TRUE(saw(received, "hello"));
+    EXPECT_EQ(std::ranges::count_if(received,
+                                    [](const std::string& message) {
+                                        return message.find(R"("type":"hello")") !=
+                                               std::string::npos;
+                                    }),
+              1)
+        << "the page was reloaded";
+    EXPECT_TRUE(pageVisibleForTests(view));
+    EXPECT_EQ(noticeText(FindWindowExW(window, nullptr, L"OrizonSinelessWebViewHost", nullptr)),
+              L"");
+    core->remove_ProcessFailed(token);
+    editor->close();
+    DestroyWindow(window);
+}
+
 // When WebView2's browser exits, every view of it is gone: the editor says so.
 TEST_F(EditorTest, ExplainsWhenTheBrowserExits)
 {
