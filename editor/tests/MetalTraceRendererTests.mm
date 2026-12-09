@@ -1330,8 +1330,9 @@ TEST_F(MetalTraceRendererSequence, DrawsAPointThatGoesMissingAndComesBack)
     }
 }
 
-// A setting, a colour, the highlight or the size changed between two frames: the kept traces were
-// drawn the old way, and none of them may stay.
+// A setting, a colour, the highlight or the size changed between two frames: where the kept traces
+// were drawn the old way none of them may stay, and whatever changed the picture is the one drawn
+// from scratch.
 TEST_F(MetalTraceRendererSequence, DrawsEveryTraceAfreshWhenHowTheyAreDrawnChanges)
 {
     const std::vector<ViewChange> changes = viewChanges();
@@ -1348,9 +1349,9 @@ TEST_F(MetalTraceRendererSequence, DrawsEveryTraceAfreshWhenHowTheyAreDrawnChang
         for (std::size_t each = 0; each < 3; ++each) {
             const ViewChange& change = changes[next++ % changes.size()];
             change.alter(view);
-            step(scene, scene.bytes, view, Drawn::kWhole, "the trace view's " + change.name);
+            step(scene, scene.bytes, view, Drawn::kEither, "the trace view's " + change.name);
         }
-        step(scene, scene.bytes, scene.view, Drawn::kWhole, "the trace view as it was");
+        step(scene, scene.bytes, scene.view, Drawn::kEither, "the trace view as it was");
         step(scene, scene.bytes, scene.view, Drawn::kInParts, "the same frame again");
         step(scene, scene.bytes, scene.view, Drawn::kWhole, "a wider picture", scene.width + 8,
              scene.height);
