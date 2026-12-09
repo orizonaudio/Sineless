@@ -602,6 +602,10 @@ public:
                                          ? PictureChange::between(drawn, *frame, view, target.width,
                                                                   target.height, pixelRatio)
                                          : PictureChange{};
+        // A roll needs the second layer: refused, nothing kept has been touched yet.
+        if (!change.whole && change.rolled > 0 && !fitSpare()) {
+            return Result::kOutOfMemory;
+        }
 
         // A tempo-synced sweep's playhead, as a fraction of the screen from the left, and the
         // previous cycle to its right, which starts under the line: its traces and shading dim, the
@@ -722,6 +726,24 @@ public:
         // a change in parts, only the parts, cleared first; for no change, the layer as it is.
         composite.fade = undimmed;
         areaComposite.fade = undimmed;
+        if (!change.whole && change.rolled > 0) {
+            // A roll: the kept traces from `rolled` pixel columns on, copied to the left of the
+            // other layer, which takes the first one's place. What its right edge then holds is
+            // older, and inside the part drawn again.
+            id<MTLBlitCommandEncoder> roll = [buffer blitCommandEncoder];
+            [roll copyFromTexture:layer
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(change.rolled, 0, 0)
+                       sourceSize:MTLSizeMake(target.width - change.rolled, target.height, 1)
+                        toTexture:spare
+                 destinationSlice:0
+                 destinationLevel:0
+                destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [roll endEncoding];
+            std::swap(layer, spare);
+            ++done.rolls;
+        }
         if (traces && (change.whole || change.partCount > 0)) {
             MTLRenderPassDescriptor* kept = [MTLRenderPassDescriptor renderPassDescriptor];
             kept.colorAttachments[0].texture = layer;
@@ -889,14 +911,9 @@ private:
         return areaCoverage != nil;
     }
 
-    // The traces' layer, at the target's size: kept while the size holds, released and made anew
-    // when it changes. A layer made anew shows nothing, so the frame drawn is forgotten with it.
-    bool fitLayer(NSUInteger width, NSUInteger height)
+    // A texture for the traces' layer, of the target's size; nil when Metal refuses the memory.
+    id<MTLTexture> makeLayer(NSUInteger width, NSUInteger height)
     {
-        if (layer != nil && layer.width == width && layer.height == height) {
-            return true;
-        }
-        drawn.drop();
         MTLTextureDescriptor* descriptor =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                width:width
@@ -904,8 +921,30 @@ private:
                                                            mipmapped:NO];
         descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         descriptor.storageMode = MTLStorageModePrivate;
-        layer = refuseTargets || refuseLayer ? nil : [device newTextureWithDescriptor:descriptor];
+        return refuseTargets || refuseLayer ? nil : [device newTextureWithDescriptor:descriptor];
+    }
+
+    // The traces' layer, at the target's size: kept while the size holds, released and made anew
+    // when it changes, its spare with it. A layer made anew shows nothing, so the frame drawn is
+    // forgotten with it.
+    bool fitLayer(NSUInteger width, NSUInteger height)
+    {
+        if (layer != nil && layer.width == width && layer.height == height) {
+            return true;
+        }
+        drawn.drop();
+        spare = nil;
+        layer = makeLayer(width, height);
         return layer != nil;
+    }
+
+    // The layer a roll copies the kept traces into, made when the first roll needs it.
+    bool fitSpare()
+    {
+        if (spare == nil) {
+            spare = makeLayer(layer.width, layer.height);
+        }
+        return spare != nil;
     }
 
     // What every trace of a frame shares: where its points sit across the screen, the scale and
@@ -1181,6 +1220,9 @@ private:
     // The traces' layer, kept from frame to frame, and the frame it shows: none when it shows no
     // whole frame (not drawn yet, made anew, or a picture drawn into it failed).
     id<MTLTexture> layer = nil;
+    // A second layer, made at the first roll: the kept traces are copied into it moved left (a
+    // texture cannot be copied onto itself), and the two change places.
+    id<MTLTexture> spare = nil;
     DrawnFrame drawn;
     // A picture's commands failed since the last frame: what the layer holds is unknown.
     bool failed = false;

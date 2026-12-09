@@ -29,6 +29,7 @@ std::optional<FrameView> FrameView::read(std::span<const std::byte> bytes)
     frame.laneSet = field<std::uint32_t>(bytes, FrameHeader::kLaneSetOffset);
     frame.startFraction = field<float>(bytes, FrameHeader::kStartFractionOffset);
     frame.cursor = field<double>(bytes, FrameHeader::kCursorOffset);
+    frame.gridColumn = field<double>(bytes, FrameHeader::kGridColumnOffset);
     frame.cycleStart = field<double>(bytes, FrameHeader::kCycleStartOffset);
     frame.spanQuarterNotes = field<float>(bytes, FrameHeader::kSpanQuarterNotesOffset);
     frame.barQuarterNotes = field<float>(bytes, FrameHeader::kBarQuarterNotesOffset);

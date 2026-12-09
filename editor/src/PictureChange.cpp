@@ -3,7 +3,9 @@
 #include "editor/TraceGeometry.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -80,6 +82,7 @@ void DrawnFrame::keep(const FrameView& frame, const TraceView& traceView, std::s
                       std::size_t pictureHeight, double ratio)
 {
     placement = frame;
+    gridColumn = frame.gridColumn;
     view = traceView;
     width = pictureWidth;
     height = pictureHeight;
@@ -140,67 +143,113 @@ PictureChange PictureChange::between(const DrawnFrame& drawn, const FrameView& f
         }
     }
 
-    // The points that differ, over every block: one range bounding them.
-    std::size_t first = points;
-    std::size_t end = 0;
+    const TracePlacement placement = tracePlacement(frame, view.view);
+    const auto pictureWidth = static_cast<double>(width);
+
+    // A roll: both frames on the same grid of columns (FR-4), this one a whole number of columns
+    // on. The kept traces then move left by as many columns, which has to be a whole number of
+    // pixels where the frame is the picture: its range the trace view's window (while a zoom
+    // settles the two can differ for a refresh, and a column is then not a pixel).
+    std::size_t shift = 0;
+    std::size_t rolled = 0;
+    if (std::isfinite(frame.gridColumn) != std::isfinite(drawn.gridColumn)) {
+        return everything;
+    }
+    if (std::isfinite(frame.gridColumn) && frame.gridColumn != drawn.gridColumn) {
+        const double moved = frame.gridColumn - drawn.gridColumn;
+        if (!(moved > 0.0) || !(moved < static_cast<double>(points)) ||
+            moved != std::floor(moved) || placement.frameLeft != 0.0f ||
+            placement.frameScale != 1.0f || placement.positions != static_cast<float>(points)) {
+            return everything;
+        }
+        shift = static_cast<std::size_t>(moved);
+        if (shift * width % points != 0) {
+            return everything;
+        }
+        rolled = shift * width / points;
+    }
+
+    // The points that differ, over every block, each against the point `shift` on in the frame
+    // drawn: one range bounding them. After a roll the last `shift` points are new.
+    const std::size_t compared = points - shift;
+    std::size_t first = compared;
+    std::size_t end = shift > 0 ? points : 0;
     {
         std::size_t at = 0;
         forEachBlock(frame, [&](std::span<const float> values) {
-            const float* before = drawn.values.data() + at;
+            const float* before = drawn.values.data() + at + shift * stride;
             at += values.size();
-            const std::size_t from = firstDifference(values.data(), before, points, stride);
-            if (from == points) {
+            const std::size_t from = firstDifference(values.data(), before, compared, stride);
+            if (from == compared) {
                 return;
             }
             first = std::min(first, from);
-            end = std::max(end, endOfDifferences(values.data(), before, points, stride, from));
+            end = std::max(end, endOfDifferences(values.data(), before, compared, stride, from));
         });
     }
     PictureChange change;
     change.whole = false;
-    if (first >= end) {
-        return change; // The same traces: none is drawn again.
-    }
+    change.rolled = rolled;
 
     // A changed point changes the pieces that join it to its two neighbours and theirs beside it
     // (a point beside a missing one draws its own line); a difference's filled parts taper a
-    // point further (differenceAreas).
+    // point further (differenceAreas). To pixels, by the shaders' own placement, out to the
+    // furthest a piece draws from its points: the traces' line, and the soft edge of a
+    // difference's parts.
     const bool difference =
         frame.compared() && frame.compareLane == protocol::CompareLane::kDifference;
-    const std::size_t reach = difference ? 2 : 1;
-    const std::size_t firstPoint = first >= reach ? first - reach : 0;
-    const std::size_t lastPoint = std::min(points - 1, end - 1 + reach);
-
-    // To pixels, by the shaders' own placement, out to the furthest a piece draws from its points:
-    // the traces' line, and the soft edge of a difference's parts.
-    const TracePlacement placement = tracePlacement(frame, view.view);
-    const auto pictureWidth = static_cast<double>(width);
+    const auto reach = static_cast<std::ptrdiff_t>(difference ? 2 : 1);
     const TraceLine line =
         traceLine(frame, placement, view.traceShape, view.lineWidth, pictureWidth);
     const double margin =
         std::max(line.margin(), difference ? protocol::kFilledAreaLineHalf + kPiecePadPixels : 0.0);
-    const double from = placement.pixel(static_cast<double>(firstPoint), pictureWidth) - margin;
-    const double to = placement.pixel(static_cast<double>(lastPoint), pictureWidth) + margin;
-    if (!(from < pictureWidth) || !(to > 0.0)) {
-        return change; // What changed lies off the picture.
+    const auto lastOfAll = static_cast<std::ptrdiff_t>(points) - 1;
+    // The pixels the pieces of the changed points [from, to) reach, and the points whose pieces
+    // reach those pixels; none when they lie off the picture.
+    const auto partOf = [&](std::ptrdiff_t from, std::ptrdiff_t to) -> std::optional<Part> {
+        const std::ptrdiff_t firstPoint = std::max<std::ptrdiff_t>(from - reach, 0);
+        const std::ptrdiff_t lastPoint = std::min(to - 1 + reach, lastOfAll);
+        const double left = placement.pixel(static_cast<double>(firstPoint), pictureWidth) - margin;
+        const double right = placement.pixel(static_cast<double>(lastPoint), pictureWidth) + margin;
+        if (!(left < pictureWidth) || !(right > 0.0)) {
+            return std::nullopt;
+        }
+        Part part;
+        part.left = static_cast<std::size_t>(std::clamp(std::floor(left), 0.0, pictureWidth));
+        part.right = static_cast<std::size_t>(std::clamp(std::ceil(right), 0.0, pictureWidth));
+        return part;
+    };
+    // The left edge of a roll: its first point had a neighbour before it, which has gone. It now
+    // draws as an end, and the piece that joined it to that neighbour is no longer there.
+    std::optional<Part> edge = shift > 0 ? partOf(-1, 0) : std::nullopt;
+    std::optional<Part> changed =
+        first < end ? partOf(static_cast<std::ptrdiff_t>(first), static_cast<std::ptrdiff_t>(end))
+                    : std::nullopt;
+    if (edge && changed && edge->right >= changed->left) {
+        changed->left = std::min(edge->left, changed->left);
+        edge.reset();
     }
-    Part part;
-    part.left = static_cast<std::size_t>(std::clamp(std::floor(from), 0.0, pictureWidth));
-    part.right = static_cast<std::size_t>(std::clamp(std::ceil(to), 0.0, pictureWidth));
-    if (part.left == 0 && part.right == width) {
-        return everything;
+    std::array<std::optional<Part>, 2> found{edge, changed};
+    for (std::optional<Part>& each : found) {
+        if (!each) {
+            continue;
+        }
+        if (each->left == 0 && each->right == width) {
+            return everything;
+        }
+        // Every point with a piece that reaches the part, so that the part's pixels come out as
+        // a whole picture's do: those a margin further either side, and a neighbour beyond.
+        const double low =
+            std::floor(placement.index(static_cast<double>(each->left) - margin, pictureWidth)) -
+            1.0;
+        const double high =
+            std::ceil(placement.index(static_cast<double>(each->right) + margin, pictureWidth)) +
+            1.0;
+        const auto last = static_cast<double>(lastOfAll);
+        each->first = static_cast<std::size_t>(std::clamp(low, 0.0, last));
+        each->count = static_cast<std::size_t>(std::clamp(high, 0.0, last)) - each->first + 1;
+        change.parts[change.partCount++] = *each;
     }
-    // Every point with a piece that reaches the part, so that the part's pixels come out as a
-    // whole picture's do: those a margin further either side, and a neighbour beyond.
-    const double low =
-        std::floor(placement.index(static_cast<double>(part.left) - margin, pictureWidth)) - 1.0;
-    const double high =
-        std::ceil(placement.index(static_cast<double>(part.right) + margin, pictureWidth)) + 1.0;
-    const auto lastOfAll = static_cast<double>(points - 1);
-    part.first = static_cast<std::size_t>(std::clamp(low, 0.0, lastOfAll));
-    part.count = static_cast<std::size_t>(std::clamp(high, 0.0, lastOfAll)) - part.first + 1;
-    change.parts[0] = part;
-    change.partCount = 1;
     return change;
 }
 

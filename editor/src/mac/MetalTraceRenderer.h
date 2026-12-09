@@ -70,6 +70,8 @@ public:
         std::uint64_t whole = 0;
         std::uint64_t parts = 0;
         std::uint64_t partColumns = 0;
+        // Of the frames drawn in parts, those whose kept traces were first moved left (a roll).
+        std::uint64_t rolls = 0;
     };
     [[nodiscard]] virtual Work work() const = 0;
 

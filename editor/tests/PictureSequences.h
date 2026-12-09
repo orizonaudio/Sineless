@@ -85,6 +85,45 @@ inline std::vector<std::byte> pointsAltered(const std::vector<std::byte>& from, 
     return bytes;
 }
 
+// The frame's bytes as a free-running frame's whose first column is `column` of its grid.
+inline std::vector<std::byte> onGrid(const std::vector<std::byte>& from, double column)
+{
+    std::vector<std::byte> bytes = from;
+    std::memcpy(bytes.data() + protocol::FrameHeader::kGridColumnOffset, &column, sizeof(double));
+    return bytes;
+}
+
+inline double gridColumnOf(const std::vector<std::byte>& bytes)
+{
+    double column = 0.0;
+    std::memcpy(&column, bytes.data() + protocol::FrameHeader::kGridColumnOffset, sizeof(double));
+    return column;
+}
+
+// The frame a roll makes of one on the grid, `shift` columns on: every view's or lane's points
+// moved left by as many, other values in the points that come in at the right, and the grid's
+// column on by as many.
+inline std::vector<std::byte> rolledOn(const std::vector<std::byte>& from, std::size_t shift)
+{
+    std::vector<std::byte> bytes = from;
+    const FrameView frame = FrameView::read(from).value_or(FrameView{});
+    const std::size_t count = frame.pointCount;
+    const std::size_t stride = valuesPerPoint(frame);
+    for (std::size_t block = 0; block < blockCount(frame); ++block) {
+        for (std::size_t point = 0; point < count; ++point) {
+            for (std::size_t within = 0; within < stride; ++within) {
+                const float value =
+                    point + shift < count
+                        ? valueAt(from, frame, block, point + shift, within)
+                        : valueAt(from, frame, block, (point * 7 + block) % count, within) * 0.5f +
+                              0.0625f * static_cast<float>(1 + (point + block) % 5);
+                setValue(bytes, frame, block, point, within, value);
+            }
+        }
+    }
+    return onGrid(bytes, gridColumnOf(from) + static_cast<double>(shift));
+}
+
 // The frame's bytes with the playhead elsewhere.
 inline std::vector<std::byte> playheadAt(const std::vector<std::byte>& from, double cursor)
 {
@@ -116,13 +155,17 @@ inline constexpr std::array<std::string_view, 16> kFieldsTheTracesAreDrawnFrom{
     "pointsPerSample",
     "compareLane",
 };
-inline constexpr std::array<std::string_view, 19> kFieldsTheTracesIgnore{
+inline constexpr std::array<std::string_view, 18> kFieldsTheTracesIgnore{
     "cursor",          "cycleSeconds", "peak",        "rms",
     "sumGain",         "fixedGain",    "panReach",    "invalidSamples",
     "invalidLanes",    "spanSeconds",  "readoutView", "triggerView",
     "triggerPosition", "nullDepth",    "truePeak",    "dcOffset",
-    "loudness",        "correlation",  "gridColumn",
+    "loudness",        "correlation",
 };
+// And the grid's column, alone of its kind: a frame further along its grid is a roll, the traces
+// kept moved and compared with where they came from, so one whose values did not move with it is
+// drawn afresh, and never left as it was.
+inline constexpr std::string_view kFieldTheTracesRollBy = "gridColumn";
 inline bool named(std::span<const std::string_view> list, std::string_view field)
 {
     return std::ranges::find(list, field) != list.end();
