@@ -479,7 +479,8 @@ jobs:
           if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne '525654AF41500B4EAD89A02F1657D23FC1351FFB3950A936155FD19BF77C5322') {
             throw 'The LLVM download has the wrong checksum.'
           }
-          zstd -d -q $archive -o "$env:RUNNER_TEMP\$release.tar"
+          # LLVM compresses its releases with a 1 GB window, more than zstd decodes by default.
+          zstd -d -q --long=30 $archive -o "$env:RUNNER_TEMP\$release.tar"
           if ($LASTEXITCODE -ne 0) { throw 'Could not decompress the LLVM download.' }
           tar -x -f "$env:RUNNER_TEMP\$release.tar" -C $env:RUNNER_TEMP "$release/bin/clang-tidy.exe" "$release/lib/clang/23/include"
           if ($LASTEXITCODE -ne 0) { throw 'Could not unpack clang-tidy.' }
