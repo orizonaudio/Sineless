@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace orizon::engine {
@@ -400,6 +402,142 @@ TEST(ColumnWave, FindsTheFirstHighestAndLowestSample)
     EXPECT_EQ(found.highest, 0U);
     EXPECT_EQ(found.lowest, 0U);
 }
+
+// The first index of the highest and lowest sample that is a number, one sample at a time:
+// kNone for a column of nothing else.
+std::pair<std::size_t, std::size_t> firstExtremes(std::span<const float> samples)
+{
+    std::size_t highest = Extremes::kNone;
+    std::size_t lowest = Extremes::kNone;
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        if (std::isnan(samples[i])) {
+            continue;
+        }
+        if (highest == Extremes::kNone || samples[i] > samples[highest]) {
+            highest = i;
+        }
+        if (lowest == Extremes::kNone || samples[i] < samples[lowest]) {
+            lowest = i;
+        }
+    }
+    return {highest, lowest};
+}
+
+// Where a column's extremes lie, for columns longer than a few vector widths: a long column is
+// searched from the stretch of samples that first reaches its extreme, so each case puts the
+// extremes where a search started from the wrong place would find a later sample.
+enum class ExtremesAt : std::uint8_t
+{
+    kNoise,             // Levels -3 to 3, -0 and NaN, at random.
+    kFirstAndTail,      // The highest early, the lowest among the last samples.
+    kLastWholeAndFirst, // The highest late, the lowest early.
+    kRepeated,          // Each extreme reached in several places: the first must win.
+    kSignedZeros,       // Nothing but NaN, -0 and +0: the first zero is both extremes.
+    kAfterNaN,          // A first run of NaN longer than a stretch, then the extremes.
+    kInfinityAmongNaN,  // Nothing but NaN and one -infinity, late: both extremes.
+    kNaNAlone,          // No extremes at all.
+};
+
+std::vector<float> columnWith(ExtremesAt where, std::size_t length, std::mt19937& random)
+{
+    std::uniform_real_distribution<float> small(-1.0f, 1.0f);
+    std::uniform_int_distribution<int> level(-3, 3);
+    std::vector<float> samples(length);
+    for (float& sample : samples) {
+        sample = small(random);
+    }
+    const auto put = [&](std::size_t at, float value) {
+        samples[std::min(at, length - 1)] = value;
+    };
+    switch (where) {
+    case ExtremesAt::kNoise:
+        for (float& sample : samples) {
+            const int drawn = level(random);
+            sample = drawn == 3 ? kNaN : drawn == -3 ? -0.0f : static_cast<float>(drawn);
+        }
+        break;
+    case ExtremesAt::kFirstAndTail:
+        put(3, 5.0f);
+        put(length - 1, -5.0f);
+        break;
+    case ExtremesAt::kLastWholeAndFirst:
+        put(length - (length % 64) - 5, 5.0f);
+        put(1, -5.0f);
+        break;
+    case ExtremesAt::kRepeated:
+        for (const std::size_t at : std::array<std::size_t, 4>{10, 70, 150, 250}) {
+            put(at, 5.0f);
+            put(at + 20, -5.0f);
+        }
+        break;
+    case ExtremesAt::kSignedZeros:
+        std::ranges::fill(samples, kNaN);
+        put(length / 2, +0.0f);
+        put(length / 3, -0.0f);
+        put(length - 1, +0.0f);
+        break;
+    case ExtremesAt::kAfterNaN:
+        std::fill_n(samples.begin(), std::min<std::size_t>(length, 100), kNaN);
+        put(140, 5.0f);
+        put(120, -5.0f);
+        break;
+    case ExtremesAt::kInfinityAmongNaN:
+        std::ranges::fill(samples, kNaN);
+        put(length - 2, -std::numeric_limits<float>::infinity());
+        break;
+    case ExtremesAt::kNaNAlone:
+        std::ranges::fill(samples, kNaN);
+        break;
+    }
+    return samples;
+}
+
+class LongColumnExtremes : public ::testing::TestWithParam<ExtremesAt>
+{
+};
+
+// A long column's extremes found in stretches are the first highest and lowest samples, as one
+// sample at a time finds them, at every length either side of the stretches' sizes and in columns
+// of thousands of samples (Seconds at high rates): a column marks its crest at the right sample.
+TEST_P(LongColumnExtremes, AreTheFirstHighestAndLowestSamples)
+{
+    std::mt19937 random(11); // NOLINT(bugprone-random-generator-seed): reproducible
+    std::vector<std::size_t> lengths;
+    for (std::size_t length = 1; length <= 300; ++length) {
+        lengths.push_back(length);
+    }
+    lengths.insert(lengths.end(), {1024, 4099});
+    for (const std::size_t length : lengths) {
+        const std::vector<float> samples = columnWith(GetParam(), length, random);
+        const auto [highest, lowest] = firstExtremes(samples);
+        const Extremes found = extremesOf(samples);
+        ASSERT_EQ(found.highest, highest) << length;
+        ASSERT_EQ(found.lowest, lowest) << length;
+        if (highest != Extremes::kNone) {
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(found.maximum),
+                      std::bit_cast<std::uint32_t>(samples[highest]))
+                << length;
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(found.minimum),
+                      std::bit_cast<std::uint32_t>(samples[lowest]))
+                << length;
+        }
+    }
+}
+
+std::string extremesAtName(const ::testing::TestParamInfo<ExtremesAt>& info)
+{
+    constexpr std::array<const char*, 8> kNames{
+        "Noise",       "FirstAndTail", "LastWholeAndFirst", "Repeated",
+        "SignedZeros", "AfterNaN",     "InfinityAmongNaN",  "NaNAlone"};
+    return kNames.at(static_cast<std::size_t>(info.param));
+}
+
+INSTANTIATE_TEST_SUITE_P(ColumnWave, LongColumnExtremes,
+                         ::testing::Values(ExtremesAt::kNoise, ExtremesAt::kFirstAndTail,
+                                           ExtremesAt::kLastWholeAndFirst, ExtremesAt::kRepeated,
+                                           ExtremesAt::kSignedZeros, ExtremesAt::kAfterNaN,
+                                           ExtremesAt::kInfinityAmongNaN, ExtremesAt::kNaNAlone),
+                         extremesAtName);
 
 // --- Straight gaps, edges, steps and noise ---------------------------------------------------
 

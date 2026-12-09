@@ -17,6 +17,42 @@ namespace {
 // The most samples read at once when reducing again: bounds the working space.
 constexpr std::size_t kChunkSamples = 16384;
 
+// A short column's extremes: the values in lanes, then the first index of each by a scan, which
+// for a column of a stretch or two costs less than finding the stretch that holds it.
+Extremes extremesOfShort(std::span<const float> samples)
+{
+    constexpr std::size_t kLanes = 8;
+    std::array<float, kLanes> low{};
+    std::array<float, kLanes> high{};
+    low.fill(std::numeric_limits<float>::infinity());
+    high.fill(-std::numeric_limits<float>::infinity());
+    std::size_t index = 0;
+    for (; index + kLanes <= samples.size(); index += kLanes) {
+        for (std::size_t lane = 0; lane < kLanes; ++lane) {
+            low[lane] = std::min(low[lane], samples[index + lane]);
+            high[lane] = std::max(high[lane], samples[index + lane]);
+        }
+    }
+    float minimum = *std::ranges::min_element(low);
+    float maximum = *std::ranges::max_element(high);
+    for (; index < samples.size(); ++index) {
+        minimum = std::min(minimum, samples[index]);
+        maximum = std::max(maximum, samples[index]);
+    }
+    Extremes found;
+    if (minimum > maximum) {
+        return found;
+    }
+    const auto first = [&](float value) {
+        return static_cast<std::size_t>(std::ranges::find(samples, value) - samples.begin());
+    };
+    found.highest = first(maximum);
+    found.lowest = first(minimum);
+    found.maximum = samples[found.highest];
+    found.minimum = samples[found.lowest];
+    return found;
+}
+
 // Whether `samples` hold one that is not finite (NaN or infinity): its bits without the sign at
 // or above an infinity's. Found per lane, as extremesOf does, so that the compiler can run the
 // lanes as vector registers: an integer maximum, with no branch.
@@ -187,33 +223,75 @@ Extremes extremesOf(std::span<const float> samples)
     // a sample equal to it (+0 and -0 alike) gives. A sample that is not a number is left out
     // (std::min and std::max keep their first argument when the other is NaN), as BlockStats
     // leaves it out of levels; a column of nothing else has no extremes.
+    //
+    // A long column goes in stretches of kStretch samples, the lanes reduced once a stretch, so
+    // that the index is not looked for from the column's start: the first stretch whose extreme
+    // passes every earlier one's is where the search starts, since no sample before it equals the
+    // final extreme (a stretch of NaN alone passes nothing; the search goes on past a stretch with
+    // no equal sample). Under two stretches that costs more than the scans it saves.
     constexpr std::size_t kLanes = 8;
-    std::array<float, kLanes> low{};
-    std::array<float, kLanes> high{};
-    low.fill(std::numeric_limits<float>::infinity());
-    high.fill(-std::numeric_limits<float>::infinity());
+    constexpr std::size_t kStretch = 64;
+    if (samples.size() < 2 * kStretch) {
+        return extremesOfShort(samples);
+    }
+    float minimum = std::numeric_limits<float>::infinity();
+    float maximum = -std::numeric_limits<float>::infinity();
+    std::size_t lowFrom = 0;
+    std::size_t highFrom = 0;
+    const auto account = [&](std::size_t from, float low, float high) {
+        if (low < minimum) {
+            minimum = low;
+            lowFrom = from;
+        }
+        if (high > maximum) {
+            maximum = high;
+            highFrom = from;
+        }
+    };
     std::size_t index = 0;
-    for (; index + kLanes <= samples.size(); index += kLanes) {
+    for (; index + kStretch <= samples.size(); index += kStretch) {
+        std::array<float, kLanes> low{};
+        std::array<float, kLanes> high{};
+        low.fill(std::numeric_limits<float>::infinity());
+        high.fill(-std::numeric_limits<float>::infinity());
+        for (std::size_t at = index; at < index + kStretch; at += kLanes) {
+            for (std::size_t lane = 0; lane < kLanes; ++lane) {
+                low[lane] = std::min(low[lane], samples[at + lane]);
+                high[lane] = std::max(high[lane], samples[at + lane]);
+            }
+        }
+        account(index, *std::ranges::min_element(low), *std::ranges::max_element(high));
+    }
+    // The samples after the last whole stretch, in the lanes too, as one more stretch.
+    std::array<float, kLanes> lows{};
+    std::array<float, kLanes> highs{};
+    lows.fill(std::numeric_limits<float>::infinity());
+    highs.fill(-std::numeric_limits<float>::infinity());
+    std::size_t at = index;
+    for (; at + kLanes <= samples.size(); at += kLanes) {
         for (std::size_t lane = 0; lane < kLanes; ++lane) {
-            low[lane] = std::min(low[lane], samples[index + lane]);
-            high[lane] = std::max(high[lane], samples[index + lane]);
+            lows[lane] = std::min(lows[lane], samples[at + lane]);
+            highs[lane] = std::max(highs[lane], samples[at + lane]);
         }
     }
-    float minimum = *std::ranges::min_element(low);
-    float maximum = *std::ranges::max_element(high);
-    for (; index < samples.size(); ++index) {
-        minimum = std::min(minimum, samples[index]);
-        maximum = std::max(maximum, samples[index]);
+    float low = *std::ranges::min_element(lows);
+    float high = *std::ranges::max_element(highs);
+    for (; at < samples.size(); ++at) {
+        low = std::min(low, samples[at]);
+        high = std::max(high, samples[at]);
     }
+    account(index, low, high);
     Extremes found;
     if (minimum > maximum) {
         return found;
     }
-    const auto first = [&](float value) {
-        return static_cast<std::size_t>(std::ranges::find(samples, value) - samples.begin());
+    const auto first = [&](float value, std::size_t from) {
+        return static_cast<std::size_t>(
+            std::find(samples.begin() + static_cast<std::ptrdiff_t>(from), samples.end(), value) -
+            samples.begin());
     };
-    found.highest = first(maximum);
-    found.lowest = first(minimum);
+    found.highest = first(maximum, highFrom);
+    found.lowest = first(minimum, lowFrom);
     found.maximum = samples[found.highest];
     found.minimum = samples[found.lowest];
     return found;
