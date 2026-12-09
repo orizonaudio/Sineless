@@ -127,6 +127,14 @@ void TraceLayerCore::completed(Outcome outcome)
     }
 }
 
+void TraceLayerCore::gpuTime(double seconds)
+{
+    if (seconds > 0.0) {
+        gpuNanos.fetch_add(static_cast<std::uint64_t>(seconds * 1e9));
+        gpuPictures.fetch_add(1);
+    }
+}
+
 // When a picture reaches the screen, or 0.0 if dropped: counted against the display's period as
 // it was when drawn, and against the target of the refresh that drew it.
 void TraceLayerCore::presented(const Picture& picture, double presentedSeconds)
@@ -166,6 +174,11 @@ TraceLayerCore::Stats TraceLayerCore::stats() const
             .ticksPerFrame = ticksPerFrame.load(),
             .drawnWidth = drawnWidth.load(),
             .drawnHeight = drawnHeight.load(),
+            .traces = {.whole = wholeFrames.load(),
+                       .parts = partFrames.load(),
+                       .partColumns = partColumns.load()},
+            .gpuSeconds = static_cast<double>(gpuNanos.load()) / 1e9,
+            .gpuPictures = gpuPictures.load(),
             .barcode = barcode,
             .linkRunning = linkRunning.load()};
 }
@@ -248,6 +261,9 @@ TraceLayerCore::Refreshed TraceLayerCore::refresh(double target, double now,
             ++pictures;
             drawnWidth.store(drawn.width);
             drawnHeight.store(drawn.height);
+            wholeFrames.store(drawn.traces.whole);
+            partFrames.store(drawn.traces.parts);
+            partColumns.store(drawn.traces.partColumns);
             if (barcode) {
                 ++barcodePictures; // A number is used up only by a picture handed over.
                 barcodePicture.store(barcode->picture);

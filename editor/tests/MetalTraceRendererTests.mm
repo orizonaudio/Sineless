@@ -1,3 +1,4 @@
+#include "PictureSequences.h"
 #include "editor/TraceGeometry.h"
 #include "mac/MetalTraceRenderer.h"
 
@@ -1156,6 +1157,330 @@ TEST_F(MetalTraceRendererTest, ReportsRefusedFrameBuffers)
     const auto drawn = draw(all.front());
     ASSERT_TRUE(drawn);
     expectSamePicture(all.front(), *drawn);
+}
+
+// What is drawn again from one frame to the next (PictureChange): a renderer given frame after
+// frame keeps the traces it drew and draws only those that changed, and what it shows must be the
+// picture a renderer draws of the last frame alone.
+class MetalTraceRendererSequence : public MetalTraceRendererTest
+{
+protected:
+    void SetUp() override
+    {
+        MetalTraceRendererTest::SetUp();
+        if (device != nil) {
+            scratch = MetalTraceRenderer::create(device);
+            ASSERT_NE(scratch, nullptr);
+        }
+    }
+
+    // The picture drawn from scratch: by a second renderer told beforehand that it holds nothing
+    // (DrawsEverythingAfterAPictureThatFailed checks that against a renderer just made, which is
+    // slow to make for every picture: its shaders are compiled each time).
+    std::optional<Picture> drawFromScratch(std::size_t width, std::size_t height,
+                                           const FrameView& frame, const TraceView& view,
+                                           double ratio, const BarcodeValues* barcode = nullptr)
+    {
+        scratch->pictureFailed();
+        std::swap(renderer, scratch);
+        auto drawn = draw(width, height, &frame, view, ratio, false, barcode);
+        std::swap(renderer, scratch);
+        return drawn;
+    }
+
+    enum class Drawn : std::uint8_t
+    {
+        kWhole,
+        kInParts,
+        kEither
+    };
+
+    // Draws the frame with the renderer that drew the frames before it and from scratch, and
+    // expects one picture, and the traces drawn as `how` says.
+    void step(const Scene& scene, const std::vector<std::byte>& bytes, const TraceView& view,
+              Drawn how, const std::string& what, std::size_t width = 0, std::size_t height = 0,
+              const BarcodeValues* barcode = nullptr)
+    {
+        SCOPED_TRACE(scene.name + ": " + what);
+        width = width == 0 ? scene.width : width;
+        height = height == 0 ? scene.height : height;
+        const auto frame = FrameView::read(bytes);
+        ASSERT_TRUE(frame);
+        const MetalTraceRenderer::Work before = renderer->work();
+        const auto kept = draw(width, height, &*frame, view, scene.ratio, false, barcode);
+        const MetalTraceRenderer::Work after = renderer->work();
+        const auto fresh = drawFromScratch(width, height, *frame, view, scene.ratio, barcode);
+        ASSERT_TRUE(kept);
+        ASSERT_TRUE(fresh);
+        expectEqual(*kept, *fresh);
+        if (how == Drawn::kWhole) {
+            EXPECT_EQ(after.whole, before.whole + 1) << "drawn in parts";
+        } else if (how == Drawn::kInParts) {
+            EXPECT_EQ(after.parts, before.parts + 1) << "drawn whole";
+        }
+    }
+
+    static void expectEqual(const Picture& kept, const Picture& fresh)
+    {
+        ASSERT_EQ(kept.pixels.size(), fresh.pixels.size());
+        std::size_t different = 0;
+        std::string first;
+        for (std::size_t y = 0; y < kept.height; ++y) {
+            for (std::size_t x = 0; x < kept.width; ++x) {
+                if (!std::equal(kept.at(x, y), kept.at(x, y) + 4, fresh.at(x, y))) {
+                    if (different == 0) {
+                        first = "(" + std::to_string(x) + ", " + std::to_string(y) + ")";
+                    }
+                    ++different;
+                }
+            }
+        }
+        EXPECT_EQ(different, 0U) << "pixels differ from the picture drawn from scratch, the first "
+                                    "at "
+                                 << first;
+    }
+
+    // Whether the frame's traces have points enough for a few of them to be a part of the picture.
+    static bool hasTraces(const FrameView& frame)
+    {
+        return frame.pointCount > 0 && (!frame.views.empty() || !frame.lanes.empty());
+    }
+
+    std::unique_ptr<MetalTraceRenderer> scratch;
+};
+
+// A sweep: the newest audio alters a few columns behind a playhead that moves on, frame after
+// frame. A user sees the new stretch join the kept traces with no seam and no old trace left
+// under it, in every mode, layout and shape.
+TEST_F(MetalTraceRendererSequence, DrawsASweepsNewColumnsOverTheTracesItKept)
+{
+    for (const Scene& scene : scenes()) {
+        const FrameView first = scene.frame();
+        if (!hasTraces(first)) {
+            continue;
+        }
+        const std::size_t count = first.pointCount;
+        const bool playhead = first.has(protocol::FrameFlag::kSynced) && first.cursor >= 0.0;
+        std::vector<std::byte> bytes = scene.bytes;
+        renderer->pictureFailed(); // Nothing kept from the scene before.
+        step(scene, bytes, scene.view, Drawn::kWhole, "the first frame");
+        const std::size_t stride = std::max<std::size_t>(1, count / 9);
+        const std::size_t length = std::max<std::size_t>(1, count / 16);
+        for (std::size_t frame = 0; frame < 6; ++frame) {
+            const std::size_t from = std::min(count - 1, frame * stride);
+            const std::size_t to = std::min(count, from + length);
+            bytes = pointsAltered(bytes, from, to);
+            if (playhead) {
+                bytes = playheadAt(bytes, static_cast<double>(to) / static_cast<double>(count));
+            }
+            step(scene, bytes, scene.view, count >= 64 ? Drawn::kInParts : Drawn::kEither,
+                 "points " + std::to_string(from) + " to " + std::to_string(to));
+        }
+        // The last points, and a point where there was none before.
+        bytes = pointsAltered(bytes, count - 1, count);
+        step(scene, bytes, scene.view, Drawn::kEither, "the last point");
+        // The playhead alone, and gone.
+        if (playhead) {
+            step(scene, playheadAt(bytes, 0.37), scene.view, Drawn::kInParts,
+                 "the playhead moved back");
+            step(scene, playheadAt(bytes, -1.0), scene.view, Drawn::kInParts, "the playhead gone");
+        }
+        // A new cycle: every point new.
+        step(scene, pointsAltered(bytes, 0, count), scene.view, Drawn::kEither, "every point");
+    }
+}
+
+// A missing point beside the stretch drawn again: its neighbours draw their own ends, which the
+// part has to hold.
+TEST_F(MetalTraceRendererSequence, DrawsAPointThatGoesMissingAndComesBack)
+{
+    for (const Scene& scene : scenes()) {
+        const FrameView first = scene.frame();
+        if (!hasTraces(first) || first.pointCount < 64) {
+            continue;
+        }
+        const std::size_t count = first.pointCount;
+        std::vector<std::byte> bytes = scene.bytes;
+        renderer->pictureFailed(); // Nothing kept from the scene before.
+        step(scene, bytes, scene.view, Drawn::kWhole, "the first frame");
+        const float none = std::numeric_limits<float>::quiet_NaN();
+        for (const std::size_t point : {count / 2, count / 2 + 1, count / 4}) {
+            const std::vector<std::byte> before = bytes;
+            for (std::size_t block = 0; block < blockCount(first); ++block) {
+                for (std::size_t within = 0; within < valuesPerPoint(first); ++within) {
+                    setValue(bytes, first, block, point, within, none);
+                }
+            }
+            step(scene, bytes, scene.view, Drawn::kInParts,
+                 "point " + std::to_string(point) + " missing");
+            if (point == count / 4) {
+                bytes = before;
+                step(scene, bytes, scene.view, Drawn::kInParts, "the point back");
+            }
+        }
+    }
+}
+
+// A setting, a colour, the highlight or the size changed between two frames: the kept traces were
+// drawn the old way, and none of them may stay.
+TEST_F(MetalTraceRendererSequence, DrawsEveryTraceAfreshWhenHowTheyAreDrawnChanges)
+{
+    const std::vector<ViewChange> changes = viewChanges();
+    std::size_t next = 0;
+    for (const Scene& scene : scenes()) {
+        const FrameView first = scene.frame();
+        if (!hasTraces(first)) {
+            continue;
+        }
+        renderer->pictureFailed(); // Nothing kept from the scene before.
+        step(scene, scene.bytes, scene.view, Drawn::kWhole, "the first frame");
+        // Three of the changes for each scene, each change in turn over the scenes.
+        TraceView view = scene.view;
+        for (std::size_t each = 0; each < 3; ++each) {
+            const ViewChange& change = changes[next++ % changes.size()];
+            change.alter(view);
+            step(scene, scene.bytes, view, Drawn::kWhole, "the trace view's " + change.name);
+        }
+        step(scene, scene.bytes, scene.view, Drawn::kWhole, "the trace view as it was");
+        step(scene, scene.bytes, scene.view, Drawn::kInParts, "the same frame again");
+        step(scene, scene.bytes, scene.view, Drawn::kWhole, "a wider picture", scene.width + 8,
+             scene.height);
+        step(scene, scene.bytes, scene.view, Drawn::kWhole, "the size as it was");
+        const BarcodeValues barcode{.picture = 5, .drawnFor = 9};
+        step(scene, scene.bytes, scene.view, Drawn::kInParts, "the frame barcode on", 0, 0,
+             &barcode);
+    }
+}
+
+// One renderer, scene after scene: other lanes, other views, a difference's lane coming and
+// going, each over what the scene before left in the layer.
+TEST_F(MetalTraceRendererSequence, DrawsEachSceneOverTheOneBefore)
+{
+    const std::vector<Scene> all = scenes();
+    for (std::size_t pass = 0; pass < 2; ++pass) {
+        for (const Scene& scene : all) {
+            if (!hasTraces(scene.frame())) {
+                continue;
+            }
+            step(scene, scene.bytes, scene.view, Drawn::kEither, "after another scene");
+        }
+    }
+}
+
+// Every field of the frame's header altered in turn (PictureSequences.h names each as one the
+// traces are drawn from or not): the picture is the one drawn from scratch either way, so a field
+// wrongly taken for one the traces ignore shows here as traces left as they were.
+TEST_F(MetalTraceRendererSequence, DrawsTheSamePictureWhicheverHeaderFieldChanged)
+{
+    // A third of the scenes for each field, in turn, so that every scene meets fields of both
+    // kinds (PictureChangeTests asks every field of every scene what is drawn again).
+    const std::vector<Scene> all = scenes();
+    std::size_t fieldIndex = 0;
+    for (const protocol::FrameHeader::Field& field : protocol::FrameHeader::kFields) {
+        ++fieldIndex;
+        for (std::size_t index = fieldIndex % 3; index < all.size(); index += 3) {
+            const Scene& scene = all[index];
+            if (!hasTraces(scene.frame())) {
+                continue;
+            }
+            // The playhead moved far enough to be seen moved.
+            const auto bytes = field.name == "cursor" ? std::optional(playheadAt(scene.bytes, 0.61))
+                                                      : fieldAltered(scene.bytes, field);
+            if (!bytes) {
+                continue;
+            }
+            step(scene, scene.bytes, scene.view, Drawn::kEither,
+                 "before " + std::string(field.name));
+            step(scene, *bytes, scene.view, Drawn::kEither, std::string(field.name) + " altered");
+        }
+    }
+}
+
+// What the change is for: over a sweep's frames the traces are drawn whole once, and after that
+// only where they changed, which is less than a picture's width in all.
+TEST_F(MetalTraceRendererSequence, DrawsOnlyPartsOfASweepsFrames)
+{
+    std::size_t tried = 0;
+    for (const Scene& scene : scenes()) {
+        const FrameView first = scene.frame();
+        if (!hasTraces(first) || first.pointCount < 64) {
+            continue;
+        }
+        ++tried;
+        const std::size_t count = first.pointCount;
+        const MetalTraceRenderer::Work before = renderer->work();
+        std::vector<std::byte> bytes = scene.bytes;
+        renderer->pictureFailed(); // Nothing kept from the scene before.
+        ASSERT_TRUE(draw(scene));
+        const std::size_t frames = 8;
+        for (std::size_t frame = 0; frame < frames; ++frame) {
+            const std::size_t from = count / 4 + frame * (count / 32);
+            bytes = pointsAltered(bytes, from, from + count / 32);
+            const auto next = FrameView::read(bytes);
+            ASSERT_TRUE(draw(scene.width, scene.height, &*next, scene.view, scene.ratio));
+        }
+        const MetalTraceRenderer::Work after = renderer->work();
+        EXPECT_EQ(after.whole - before.whole, 1U) << scene.name;
+        EXPECT_EQ(after.parts - before.parts, frames) << scene.name;
+        EXPECT_LT(after.partColumns - before.partColumns, scene.width) << scene.name;
+    }
+    EXPECT_GT(tried, 0U);
+}
+
+// A picture whose commands failed on the GPU may have left anything in the layer: the next frame
+// is drawn as a renderer just made draws it, whatever little changed.
+TEST_F(MetalTraceRendererSequence, DrawsEverythingAfterAPictureThatFailed)
+{
+    std::size_t tried = 0;
+    for (const Scene& scene : scenes()) {
+        const FrameView first = scene.frame();
+        if (!hasTraces(first) || first.pointCount < 64 || scene.ratio != 1.0) {
+            continue;
+        }
+        if (++tried > 6) {
+            break; // A renderer is made for each: a few scenes of different kinds.
+        }
+        ASSERT_TRUE(draw(scene));
+        const std::vector<std::byte> bytes =
+            pointsAltered(scene.bytes, first.pointCount / 2, first.pointCount / 2 + 2);
+        const auto next = FrameView::read(bytes);
+        renderer->pictureFailed();
+        const MetalTraceRenderer::Work before = renderer->work();
+        const auto kept = draw(scene.width, scene.height, &*next, scene.view, scene.ratio);
+        EXPECT_EQ(renderer->work().whole, before.whole + 1) << scene.name;
+        const auto fresh = drawWithNewRenderer(scene.width, scene.height, *next, scene.view);
+        ASSERT_TRUE(kept);
+        ASSERT_TRUE(fresh);
+        SCOPED_TRACE(scene.name);
+        expectEqual(*kept, *fresh);
+    }
+    EXPECT_GT(tried, 0U);
+}
+
+// Metal refusing the memory for the traces' layer is reported like a refused coverage target, and
+// nothing is drawn; once it grants it, the picture is the page's. At a first frame, and at a
+// new size with the layer of the size before still held.
+TEST_F(MetalTraceRendererSequence, ReportsARefusedLayerAndDrawsAgainOnceItIsGiven)
+{
+    const std::vector<Scene> all = scenes();
+    const Scene& scene =
+        *std::ranges::find_if(all, [](const Scene& each) { return hasTraces(each.frame()); });
+    renderer->refuseLayerForTesting(true);
+    EXPECT_FALSE(draw(scene));
+    renderer->refuseLayerForTesting(false);
+    auto drawn = draw(scene);
+    ASSERT_TRUE(drawn);
+    expectSamePicture(scene, *drawn);
+
+    const FrameView frame = scene.frame();
+    renderer->refuseLayerForTesting(true);
+    EXPECT_FALSE(draw(scene.width + 16, scene.height, &frame, scene.view, scene.ratio));
+    renderer->refuseLayerForTesting(false);
+    // Back at the first size, where a frame was drawn before the refusal: the layer is made anew
+    // and holds nothing, so every trace is drawn.
+    step(scene, scene.bytes, scene.view, Drawn::kWhole, "the first size again");
+    step(scene, scene.bytes, scene.view, Drawn::kWhole, "the size refused before", scene.width + 16,
+         scene.height);
 }
 
 } // namespace
