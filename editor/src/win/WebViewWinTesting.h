@@ -18,6 +18,14 @@ class WebView;
 // honours in elevated processes too, where it ignores its WEBVIEW2_* environment variables.
 void setBrowserFolderForTests(std::wstring folder);
 
+// For tests: the address views created from now on load instead of the editor's page (empty: the
+// page).
+void setStartUrlForTests(std::string url);
+
+// For tests: whether views created from now on register the editor's scheme, as WebView2 Runtimes
+// from 110 do; unregistered, they keep a profile of their own.
+void setSchemeRegistrationForTests(bool registered);
+
 // For tests: ends the view's renderer process, or its whole browser, as a crash would. False if
 // the view has not started or the process could not be found.
 bool terminateProcessForTests(WebView& view, bool browser);

@@ -55,9 +55,16 @@ NSColor* colourOf(PageColour colour)
                                alpha:1.0];
 }
 
+std::string& startUrlForTests()
+{
+    static std::string url;
+    return url;
+}
+
 NSURLRequest* startRequest()
 {
-    return [NSURLRequest requestWithURL:[NSURL URLWithString:stringOf(kStartUrl)]];
+    const std::string_view url = startUrlForTests().empty() ? kStartUrl : startUrlForTests();
+    return [NSURLRequest requestWithURL:[NSURL URLWithString:stringOf(url)]];
 }
 
 bool isUiUrl(NSURL* url)
@@ -452,6 +459,14 @@ void startUrlSchemeTask(id self, SEL /*cmd*/, WKWebView* /*webView*/, id<WKURLSc
         return;
     }
     const EmbeddedAsset* asset = request.asset;
+    if (asset == nullptr && [url isEqual:task.request.mainDocumentURL]) {
+        // WebKit reads an answer's status for http(s) only: a 404 for the page itself would load
+        // as an empty page. A failed load reaches pageFailed, which shows the notice.
+        [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain
+                                                   code:NSURLErrorFileDoesNotExist
+                                               userInfo:nil]];
+        return;
+    }
     if (asset == nullptr) {
         [task didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:url
                                                              statusCode:404
@@ -1107,6 +1122,11 @@ const void* cursorForCssForTests(const char* css)
 const void* drawnDiagonalResizeCursorForTests()
 {
     return (__bridge const void*)drawnDiagonalResizeCursor();
+}
+
+void setStartUrlForTests(const char* url)
+{
+    startUrlForTests() = url != nullptr ? url : "";
 }
 
 void setPointerControlForTests(PointerControl* control)
