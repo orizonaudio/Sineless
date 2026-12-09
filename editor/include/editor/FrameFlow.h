@@ -18,9 +18,9 @@ namespace orizon::editor {
 
 // Whether two frames differ in what the page follows at once: any field of their headers that
 // does not move with every frame of a running display (protocol::FrameHeader::kFields; the
-// playhead's position and the trigger's sub-sample start do). That is the frame's structure, and
-// the readouts' values the header carries. Compared as bytes, so a field holding "no value" (NaN)
-// equals itself. Both spans hold at least a header.
+// playhead's position, the trigger's sub-sample start and a free-running frame's column on its
+// grid do). That is the frame's structure, and the readouts' values the header carries. Compared as
+// bytes, so a field holding "no value" (NaN) equals itself. Both spans hold at least a header.
 [[nodiscard]] bool frameStructureDiffers(std::span<const std::byte> frame,
                                          std::span<const std::byte> other);
 
