@@ -1276,6 +1276,15 @@ TEST_F(MetalTraceRendererSequence, DrawsASweepsNewColumnsOverTheTracesItKept)
             step(scene, bytes, scene.view, count >= 64 ? Drawn::kInParts : Drawn::kEither,
                  "points " + std::to_string(from) + " to " + std::to_string(to));
         }
+        // Traces whose newest audio is at different columns: the first's early, the last's late,
+        // and the other way round.
+        const std::size_t last = blockCount(first) - 1;
+        for (const std::size_t early : {std::size_t{0}, last}) {
+            bytes = pointsAlteredIn(pointsAlteredIn(bytes, early, count / 4, count / 4 + 1),
+                                    last - early, 3 * count / 4, 3 * count / 4 + 1);
+            step(scene, bytes, scene.view, Drawn::kEither,
+                 "points apart in the first and the last trace");
+        }
         // The last points, and a point where there was none before.
         bytes = pointsAltered(bytes, count - 1, count);
         step(scene, bytes, scene.view, Drawn::kEither, "the last point");

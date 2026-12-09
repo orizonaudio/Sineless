@@ -56,21 +56,31 @@ inline float valueAt(const std::vector<std::byte>& bytes, const FrameView& frame
     return value;
 }
 
-// The frame's bytes with the points [first, end) of every view or lane holding other values: a
+// The frame's bytes with the points [first, end) of one view or lane holding other values: a
 // number where there was none, another number where there was one.
+inline std::vector<std::byte> pointsAlteredIn(const std::vector<std::byte>& from, std::size_t block,
+                                              std::size_t first, std::size_t end)
+{
+    std::vector<std::byte> bytes = from;
+    const FrameView frame = FrameView::read(from).value_or(FrameView{});
+    for (std::size_t point = first; point < end; ++point) {
+        for (std::size_t within = 0; within < valuesPerPoint(frame); ++within) {
+            const float value = valueAt(bytes, frame, block, point, within);
+            setValue(bytes, frame, block, point, within,
+                     std::isfinite(value) ? value * 0.5f + 0.125f : 0.25f);
+        }
+    }
+    return bytes;
+}
+
+// The same in every view or lane.
 inline std::vector<std::byte> pointsAltered(const std::vector<std::byte>& from, std::size_t first,
                                             std::size_t end)
 {
     std::vector<std::byte> bytes = from;
-    const FrameView frame = FrameView::read(from).value_or(FrameView{});
-    for (std::size_t block = 0; block < blockCount(frame); ++block) {
-        for (std::size_t point = first; point < end; ++point) {
-            for (std::size_t within = 0; within < valuesPerPoint(frame); ++within) {
-                const float value = valueAt(bytes, frame, block, point, within);
-                setValue(bytes, frame, block, point, within,
-                         std::isfinite(value) ? value * 0.5f + 0.125f : 0.25f);
-            }
-        }
+    const std::size_t blocks = blockCount(FrameView::read(from).value_or(FrameView{}));
+    for (std::size_t block = 0; block < blocks; ++block) {
+        bytes = pointsAlteredIn(bytes, block, first, end);
     }
     return bytes;
 }
