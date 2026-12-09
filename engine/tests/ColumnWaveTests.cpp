@@ -428,14 +428,17 @@ std::pair<std::size_t, std::size_t> firstExtremes(std::span<const float> samples
 // extremes where a search started from the wrong place would find a later sample.
 enum class ExtremesAt : std::uint8_t
 {
-    kNoise,             // Levels -3 to 3, -0 and NaN, at random.
-    kFirstAndTail,      // The highest early, the lowest among the last samples.
-    kLastWholeAndFirst, // The highest late, the lowest early.
-    kRepeated,          // Each extreme reached in several places: the first must win.
-    kSignedZeros,       // Nothing but NaN, -0 and +0: the first zero is both extremes.
-    kAfterNaN,          // A first run of NaN longer than a stretch, then the extremes.
-    kInfinityAmongNaN,  // Nothing but NaN and one -infinity, late: both extremes.
-    kNaNAlone,          // No extremes at all.
+    kNoise,              // Levels -3 to 3, -0 and NaN, at random.
+    kFirstAndTail,       // The highest early, the lowest among the last samples.
+    kLastWholeAndFirst,  // The highest late, the lowest early.
+    kRepeated,           // Each extreme reached in several places: the first must win.
+    kSignedZeros,        // Nothing but NaN, -0 and +0: the first zero is both extremes.
+    kAfterNaN,           // A first run of NaN longer than a stretch, then the extremes.
+    kInfinityAmongNaN,   // Nothing but NaN and one -infinity, late: both extremes.
+    kPlusInfinityEarly,  // Nothing but NaN and one +infinity, early: both extremes.
+    kMinusInfinityEarly, // Nothing but NaN and one -infinity, early: both extremes.
+    kPositive,           // Every sample above zero (a DC offset, a slow wave's half-cycle).
+    kNaNAlone,           // No extremes at all.
 };
 
 std::vector<float> columnWith(ExtremesAt where, std::size_t length, std::mt19937& random)
@@ -485,6 +488,19 @@ std::vector<float> columnWith(ExtremesAt where, std::size_t length, std::mt19937
         std::ranges::fill(samples, kNaN);
         put(length - 2, -std::numeric_limits<float>::infinity());
         break;
+    case ExtremesAt::kPlusInfinityEarly:
+        std::ranges::fill(samples, kNaN);
+        put(3, std::numeric_limits<float>::infinity());
+        break;
+    case ExtremesAt::kMinusInfinityEarly:
+        std::ranges::fill(samples, kNaN);
+        put(1, -std::numeric_limits<float>::infinity());
+        break;
+    case ExtremesAt::kPositive:
+        for (float& sample : samples) {
+            sample += 2.0f;
+        }
+        break;
     case ExtremesAt::kNaNAlone:
         std::ranges::fill(samples, kNaN);
         break;
@@ -526,9 +542,10 @@ TEST_P(LongColumnExtremes, AreTheFirstHighestAndLowestSamples)
 
 std::string extremesAtName(const ::testing::TestParamInfo<ExtremesAt>& info)
 {
-    constexpr std::array<const char*, 8> kNames{
-        "Noise",       "FirstAndTail", "LastWholeAndFirst", "Repeated",
-        "SignedZeros", "AfterNaN",     "InfinityAmongNaN",  "NaNAlone"};
+    constexpr std::array<const char*, 11> kNames{
+        "Noise",    "FirstAndTail",     "LastWholeAndFirst", "Repeated",           "SignedZeros",
+        "AfterNaN", "InfinityAmongNaN", "PlusInfinityEarly", "MinusInfinityEarly", "Positive",
+        "NaNAlone"};
     return kNames.at(static_cast<std::size_t>(info.param));
 }
 
@@ -536,7 +553,10 @@ INSTANTIATE_TEST_SUITE_P(ColumnWave, LongColumnExtremes,
                          ::testing::Values(ExtremesAt::kNoise, ExtremesAt::kFirstAndTail,
                                            ExtremesAt::kLastWholeAndFirst, ExtremesAt::kRepeated,
                                            ExtremesAt::kSignedZeros, ExtremesAt::kAfterNaN,
-                                           ExtremesAt::kInfinityAmongNaN, ExtremesAt::kNaNAlone),
+                                           ExtremesAt::kInfinityAmongNaN,
+                                           ExtremesAt::kPlusInfinityEarly,
+                                           ExtremesAt::kMinusInfinityEarly, ExtremesAt::kPositive,
+                                           ExtremesAt::kNaNAlone),
                          extremesAtName);
 
 // --- Straight gaps, edges, steps and noise ---------------------------------------------------
