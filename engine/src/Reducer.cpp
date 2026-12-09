@@ -53,6 +53,8 @@ Extremes extremesOfShort(std::span<const float> samples)
     return found;
 }
 
+} // namespace
+
 // Whether `samples` hold one that is not finite (NaN or infinity): its bits without the sign at
 // or above an infinity's. Found per lane, as extremesOf does, so that the compiler can run the
 // lanes as vector registers: an integer maximum, with no branch.
@@ -75,8 +77,6 @@ bool holdsNonFinite(std::span<const float> samples)
     }
     return magnitude >= kInfinity;
 }
-
-} // namespace
 
 void ColumnPeaks::wave(std::span<const float> samples, std::size_t n,
                        std::span<const std::size_t> seams)
@@ -520,10 +520,7 @@ std::span<const float> RollColumns::update(std::uint64_t origin, std::uint64_t f
             }
             output[(column + index) * 2] = found.minimum;
             output[(column + index) * 2 + 1] = found.maximum;
-            invalid[column + index] =
-                std::ranges::all_of(samples, [](float sample) { return std::isfinite(sample); })
-                    ? 0
-                    : 1;
+            invalid[column + index] = holdsNonFinite(samples) ? 1 : 0;
             // It reads up to sample e + kColumnReach - 1, e its end: not held when at or past `to`.
             if (!trailHeld && ready == columns &&
                 origin + begin(column + index + 1) + kColumnReach - 1 >= to) {

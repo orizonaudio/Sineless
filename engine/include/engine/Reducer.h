@@ -34,6 +34,9 @@ struct Extremes
 };
 [[nodiscard]] Extremes extremesOf(std::span<const float> samples);
 
+// Whether `samples` hold one that is not finite (NaN or infinity), found in vector lanes.
+[[nodiscard]] bool holdsNonFinite(std::span<const float> samples);
+
 // A min/max column's extremes from the band-limited wave around its extreme samples, not the
 // samples alone, so that a crest between two samples is drawn at its height (DESIGN.md, AD-32):
 // the wave at kColumnOversampling points a sample over the gaps from two samples before an
