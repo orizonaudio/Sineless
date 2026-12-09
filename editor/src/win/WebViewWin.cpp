@@ -378,6 +378,12 @@ public:
     [[nodiscard]] double pointerScale() const;
     [[nodiscard]] TraceLayerWin* traceLayerForTests() const { return traceLayer.get(); }
     [[nodiscard]] bool heldFrameForTests() const { return hasHeldFrame; }
+    [[nodiscard]] bool onScreenForTests() const { return isShown; }
+    [[nodiscard]] bool pageVisibleForTests() const
+    {
+        BOOL visible = FALSE;
+        return controller && SUCCEEDED(controller->get_IsVisible(&visible)) && visible != FALSE;
+    }
     [[nodiscard]] ICoreWebView2* coreForTests() const { return core.Get(); }
 
 private:
@@ -428,6 +434,7 @@ private:
     int height = 0;
     double scale = 1.0;
     bool isShown = true;
+    bool noticeShown = false; // WebView2 stays hidden under it.
     MessageHandler onMessage;
     FrameRequestHandler onFrameRequest;
     std::shared_ptr<Link> link = std::make_shared<Link>();
@@ -643,8 +650,14 @@ void WebViewWin::setPageUp(bool up)
     }
 }
 
+// WebView2 is hidden while a notice is shown, also when the host shows the editor's window again
+// (updateVisibility): the notice is painted underneath it, and the page it holds has failed.
 void WebViewWin::showMessage(const wchar_t* text)
 {
+    noticeShown = true;
+    if (controller) {
+        controller->put_IsVisible(FALSE);
+    }
     setPageUp(false); // The message shows in the layer's place too.
     SetWindowTextW(container, text);
     InvalidateRect(container, nullptr, TRUE);
@@ -655,8 +668,7 @@ void WebViewWin::processFailed(ICoreWebView2ProcessFailedEventArgs* args)
     COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
     args->get_ProcessFailedKind(&kind);
     if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
-        endPointerHold();                 // The page that held it is gone.
-        controller->put_IsVisible(FALSE); // Shows the message underneath.
+        endPointerHold(); // The page that held it is gone.
         showMessage(L"The editor stopped: its WebView2 browser exited.\n"
                     L"Close and reopen the editor.");
         return;
@@ -678,7 +690,6 @@ void WebViewWin::processFailed(ICoreWebView2ProcessFailedEventArgs* args)
     hasHeldFrame = false;
     isEditableFocused = false;
     if (!reloads.spend(std::chrono::steady_clock::now())) {
-        controller->put_IsVisible(FALSE);
         showMessage(widen(kKeepsFailingNotice).c_str());
         return;
     }
@@ -727,7 +738,8 @@ void WebViewWin::updateVisibility()
         return;
     }
     isShown = shown;
-    controller->put_IsVisible(shown ? TRUE : FALSE); // Hidden pages pause requestAnimationFrame.
+    // Hidden pages pause requestAnimationFrame. Never over a notice.
+    controller->put_IsVisible(isShown && !noticeShown ? TRUE : FALSE);
 }
 
 void WebViewWin::environmentCreated(ICoreWebView2Environment* created)
@@ -1316,6 +1328,18 @@ bool receivePageMessageForTests(WebView& view, std::string_view message)
     }
     windows->receivePageMessageForTests(message);
     return true;
+}
+
+bool onScreenForTests(WebView& view)
+{
+    const auto* windows = dynamic_cast<WebViewWin*>(&view);
+    return windows != nullptr && windows->onScreenForTests();
+}
+
+bool pageVisibleForTests(WebView& view)
+{
+    const auto* windows = dynamic_cast<WebViewWin*>(&view);
+    return windows != nullptr && windows->pageVisibleForTests();
 }
 
 bool heldFrameForTests(WebView& view)

@@ -50,6 +50,13 @@ double pointerScaleForTests(WebView& view);
 // For tests: the layer the view draws the traces natively with; null where it does not.
 TraceLayerWin* traceLayerForTests(WebView& view);
 
+// For tests: whether the view takes the host's window to be shown, as its visibility timer last
+// saw it (not hidden, not minimised).
+bool onScreenForTests(WebView& view);
+
+// For tests: whether WebView2 is visible (false before it has started).
+bool pageVisibleForTests(WebView& view);
+
 // For tests: whether the view holds a frame for the page's next request (one sent while none was
 // open).
 bool heldFrameForTests(WebView& view);
