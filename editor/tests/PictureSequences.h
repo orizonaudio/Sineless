@@ -144,11 +144,15 @@ inline std::optional<std::vector<std::byte>> fieldAltered(const std::vector<std:
     return std::nullopt;
 }
 
-// What of the trace view changes how the traces are drawn: any member. Each alters one.
+// Each member of the trace view, altered. `traces` says whether the traces are drawn from it: a
+// change in one of those leaves no kept trace right. The others (the dimming, the grid, Compare's
+// shading, the playhead, the screen's colour) are drawn over or under the traces in every picture,
+// so a renderer may keep the traces through their change or not.
 struct ViewChange
 {
     std::string name;
     std::function<void(TraceView&)> alter;
+    bool traces = true;
 };
 
 inline std::vector<ViewChange> viewChanges()
@@ -171,7 +175,9 @@ inline std::vector<ViewChange> viewChanges()
                                        : protocol::TraceShape::kLine;
              }},
         {.name = "scale", .alter = [](TraceView& view) { view.verticalScaleDb += 6.0; }},
-        {.name = "waiting", .alter = [](TraceView& view) { view.dim = !view.dim; }},
+        {.name = "waiting",
+         .alter = [](TraceView& view) { view.dim = !view.dim; },
+         .traces = false},
         {.name = "highlight",
          .alter =
              [](TraceView& view) {
@@ -192,11 +198,17 @@ inline std::vector<ViewChange> viewChanges()
         {.name = "fallbackColours",
          .alter = [](TraceView& view) { view.fallbackColours.push_back(Rgba{}); }},
         {.name = "sumColour", .alter = [other](TraceView& view) { other(view.sumColour); }},
-        {.name = "screen", .alter = [other](TraceView& view) { other(view.screen); }},
-        {.name = "grid", .alter = [other](TraceView& view) { other(view.grid); }},
-        {.name = "axis", .alter = [other](TraceView& view) { other(view.axis); }},
-        {.name = "cursor", .alter = [other](TraceView& view) { other(view.cursor); }},
-        {.name = "cancellation", .alter = [other](TraceView& view) { other(view.cancellation); }},
+        {.name = "screen",
+         .alter = [other](TraceView& view) { other(view.screen); },
+         .traces = false},
+        {.name = "grid", .alter = [other](TraceView& view) { other(view.grid); }, .traces = false},
+        {.name = "axis", .alter = [other](TraceView& view) { other(view.axis); }, .traces = false},
+        {.name = "cursor",
+         .alter = [other](TraceView& view) { other(view.cursor); },
+         .traces = false},
+        {.name = "cancellation",
+         .alter = [other](TraceView& view) { other(view.cancellation); },
+         .traces = false},
         {.name = "gained", .alter = [other](TraceView& view) { other(view.gained); }},
         {.name = "lost", .alter = [other](TraceView& view) { other(view.lost); }},
         {.name = "gridType",
@@ -205,28 +217,32 @@ inline std::vector<ViewChange> viewChanges()
                  view.gridType = view.gridType == protocol::GridType::kGrid
                                      ? protocol::GridType::kNone
                                      : protocol::GridType::kGrid;
-             }},
+             },
+         .traces = false},
         {.name = "gridTime",
          .alter =
              [](TraceView& view) {
                  view.gridTime = view.gridTime == protocol::GridDensity::kMedium
                                      ? protocol::GridDensity::kFine
                                      : protocol::GridDensity::kMedium;
-             }},
+             },
+         .traces = false},
         {.name = "gridLevel",
          .alter =
              [](TraceView& view) {
                  view.gridLevel = view.gridLevel == protocol::GridDensity::kMedium
                                       ? protocol::GridDensity::kFine
                                       : protocol::GridDensity::kMedium;
-             }},
+             },
+         .traces = false},
         {.name = "beatDivision",
          .alter =
              [](TraceView& view) {
                  view.beatDivision = view.beatDivision == protocol::BeatDivision::kRegular
                                          ? protocol::BeatDivision::kTriplets
                                          : protocol::BeatDivision::kRegular;
-             }},
+             },
+         .traces = false},
     };
 }
 

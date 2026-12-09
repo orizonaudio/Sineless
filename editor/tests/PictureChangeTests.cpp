@@ -314,8 +314,20 @@ class PictureChangeOfATraceView : public ::testing::TestWithParam<ViewChange>
 {
 };
 
-// A setting, a colour or the highlight changed under traces that did not: the kept traces were
-// drawn the old way, so all are drawn again.
+// The trace view's members the traces are drawn from.
+std::vector<ViewChange> viewChangesOfTheTraces()
+{
+    std::vector<ViewChange> out;
+    for (ViewChange& change : viewChanges()) {
+        if (change.traces) {
+            out.push_back(std::move(change));
+        }
+    }
+    return out;
+}
+
+// A setting, a colour or the highlight the traces are drawn from changed under traces that did
+// not: the kept traces were drawn the old way, so all are drawn again.
 TEST_P(PictureChangeOfATraceView, DrawsEverythingWhenTheTraceViewDiffers)
 {
     for (const Scene& scene : scenesWithTraces()) {
@@ -330,7 +342,8 @@ TEST_P(PictureChangeOfATraceView, DrawsEverythingWhenTheTraceViewDiffers)
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(Members, PictureChangeOfATraceView, ::testing::ValuesIn(viewChanges()),
+INSTANTIATE_TEST_SUITE_P(Members, PictureChangeOfATraceView,
+                         ::testing::ValuesIn(viewChangesOfTheTraces()),
                          [](const ::testing::TestParamInfo<ViewChange>& info) {
                              return info.param.name;
                          });
