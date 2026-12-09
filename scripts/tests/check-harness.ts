@@ -29,6 +29,7 @@ case "$name $*" in
   "sysctl -n hw.ncpu") echo 4 ;;
   "brew --prefix llvm") echo "$STUB_LLVM" ;;
   "xcrun --show-sdk-path") echo /sdk ;;
+  "clang-tidy"*"--version") echo "LLVM version 23.1.7" ;;
   # Windows: robocopy's destination, as check.ps1's Bundle reads it, and the sanitizer runtime
   # the glue tests must load.
   "robocopy "*) mkdir -p "\${2//\\\\//}/Contents/x86_64-win" ;;
