@@ -41,6 +41,7 @@ add_library(editor_core STATIC
     src/FrameFlow.cpp
     src/FrameView.cpp
     src/PageRules.cpp
+    src/PictureChange.cpp
     src/PointerHold.cpp
     src/PresentedCounts.cpp
     src/Session.cpp
@@ -125,6 +126,7 @@ if(BUILD_TESTING)
         tests/FrameViewTests.cpp
         tests/MinimumHeightTests.cpp
         tests/PageRulesTests.cpp
+        tests/PictureChangeTests.cpp
         tests/PointerHoldTests.cpp
         tests/PresentedCountsTests.cpp
         tests/SessionRecordingTests.cpp

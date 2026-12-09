@@ -40,11 +40,15 @@ struct TraceView
         std::int64_t id = 0;
         Rgba colour{};
         bool own = false; // This track's.
+
+        bool operator==(const LaneColour&) const = default;
     };
     struct LaneSet
     {
         std::uint32_t laneSet = 0;
         std::vector<LaneColour> lanes;
+
+        bool operator==(const LaneSet&) const = default;
     };
     std::vector<LaneSet> laneSets;
     std::vector<Rgba> fallbackColours;
@@ -62,6 +66,9 @@ struct TraceView
     protocol::GridDensity gridTime = protocol::GridDensity::kMedium;
     protocol::GridDensity gridLevel = protocol::GridDensity::kMedium;
     protocol::BeatDivision beatDivision = protocol::BeatDivision::kRegular;
+
+    // Whether two trace views draw a frame alike: any difference draws it afresh (PictureChange).
+    bool operator==(const TraceView&) const = default;
 
     // A frame's lane colours, as the page picks them: its lane set's (the newest held when the
     // frame's is not), the Sum's last in Compare; by position from the fallback palette when the

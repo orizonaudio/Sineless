@@ -618,4 +618,43 @@ double bandCoverage(double pixel, PixelBand band)
     return std::clamp(std::min(pixel + 1.0, band.right) - std::max(pixel, band.left), 0.0, 1.0);
 }
 
+TracePlacement tracePlacement(const FrameView& frame, ViewWindow view)
+{
+    const bool minMax = frame.mode == protocol::FrameMode::kMinMax;
+    TracePlacement placement;
+    const auto perSample = static_cast<float>(frame.pointsPerSample);
+    placement.offset = minMax ? 0.5f : -frame.startFraction * perSample;
+    placement.positions = minMax                        ? static_cast<float>(frame.pointCount)
+                          : frame.visibleSamples > 0.0f ? frame.visibleSamples * perSample
+                                                        : static_cast<float>(frame.pointCount);
+    // Where the frame starts on the screen and how wide it is there, in screen widths, worked out
+    // in double: a deep view's start, in float, would be off by several samples.
+    const double viewWidth = view.end - view.start;
+    placement.frameLeft = static_cast<float>((frame.viewStart - view.start) / viewWidth);
+    placement.frameScale = static_cast<float>((frame.viewEnd - frame.viewStart) / viewWidth);
+    return placement;
+}
+
+TraceLine traceLine(const FrameView& frame, const TracePlacement& placement,
+                    protocol::TraceShape shape, double lineWidth, double width)
+{
+    const bool minMax = frame.mode == protocol::FrameMode::kMinMax;
+    TraceLine line;
+    // Filled, each trace is an area with the difference lane's soft edge and no line.
+    line.lineHalf = shape == protocol::TraceShape::kFilled
+                        ? static_cast<float>(protocol::kFilledAreaLineHalf)
+                        : static_cast<float>(lineWidth / 2.0);
+    // Samples are marked where the wave between them is drawn, once they stand far enough apart
+    // not to merge (limits.ts).
+    const double sampleSpacing =
+        minMax || frame.pointsPerSample <= 1 || frame.visibleSamples <= 0.0f
+            ? 0.0
+            : static_cast<double>(placement.frameScale) * width / frame.visibleSamples;
+    line.dotEvery = sampleSpacing >= protocol::kSampleDotSpacing * lineWidth
+                        ? static_cast<std::int32_t>(frame.pointsPerSample)
+                        : 0;
+    line.dotRadius = static_cast<float>(protocol::kSampleDotRadius * lineWidth);
+    return line;
+}
+
 } // namespace orizon::editor

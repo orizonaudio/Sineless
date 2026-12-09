@@ -10,18 +10,17 @@
 
 namespace orizon::editor {
 
-// What an editor that draws the traces itself reads from a frame (protocol/src/frame.ts): the
-// header fields that place the traces, the views or lanes (spans into the frame's bytes), and
-// Compare's matches. A view of the bytes, which must outlive it; nullopt when they are shorter than
-// the header announces, as the page's decoder refuses them.
-struct FrameView
+// Every header value an editor that draws the traces itself reads from a frame, but the playhead's
+// position and the views or lanes themselves: what places the traces. Two frames that differ in
+// any of them are drawn afresh, whole (PictureChange); a value the renderers come to read belongs
+// here, so that it is compared with the rest.
+struct FramePlacement
 {
     protocol::FrameMode mode = protocol::FrameMode::kRaw;
     std::uint8_t flags = 0;
     std::uint32_t pointCount = 0;
     std::uint32_t laneSet = 0;
     float startFraction = 0.0f;
-    double cursor = -1.0;
     double cycleStart = 0.0;
     float spanQuarterNotes = 0.0f;
     float barQuarterNotes = 0.0f;
@@ -32,6 +31,19 @@ struct FrameView
     float sampleRate = 0.0f;
     // Points per sample of a raw frame: above 1, the wave between the samples is reconstructed.
     std::uint32_t pointsPerSample = 1;
+    // Compare frames: what the last lane is, the tracks' sum or their difference.
+    protocol::CompareLane compareLane = protocol::CompareLane::kSum;
+
+    bool operator==(const FramePlacement&) const = default;
+};
+
+// What an editor that draws the traces itself reads from a frame (protocol/src/frame.ts): the
+// header fields that place the traces, the views or lanes (spans into the frame's bytes), and
+// Compare's matches. A view of the bytes, which must outlive it; nullopt when they are shorter than
+// the header announces, as the page's decoder refuses them.
+struct FrameView : FramePlacement
+{
+    double cursor = -1.0;
     // Views present, in ChannelView order, each with its ChannelView index; empty in lane frames.
     struct View
     {
@@ -40,8 +52,6 @@ struct FrameView
     };
     std::vector<View> views;
     std::vector<std::span<const float>> lanes;
-    // Compare frames: what the last lane is, the tracks' sum or their difference.
-    protocol::CompareLane compareLane = protocol::CompareLane::kSum;
 
     [[nodiscard]] bool has(protocol::FrameFlag flag) const
     {
