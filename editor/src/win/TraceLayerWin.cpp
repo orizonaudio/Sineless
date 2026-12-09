@@ -93,7 +93,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr wchar_t kLayerClass[] = L"OrizonSinelessTraceLayer";
+constexpr const wchar_t* kLayerClass = L"OrizonSinelessTraceLayer";
 // Posted to the layer's window, so handled on the UI thread: native drawing is lost; the editor
 // is on another monitor.
 constexpr UINT kLostMessage = WM_APP + 1;
@@ -314,9 +314,9 @@ bool State::makeDevice()
             return false;
         }
     }
-    device = made;
-    context = immediate;
-    chain = waitable;
+    device = std::move(made);
+    context = std::move(immediate);
+    chain = std::move(waitable);
     renderer = std::move(drawer);
     latency = chain->GetFrameLatencyWaitableObject();
     haveSlot = false;
@@ -823,7 +823,9 @@ void LayerWin::layout(int width, int height, double scale)
     {
         const std::scoped_lock lock(state->compositionMutex);
         const auto units = static_cast<float>(box.unitsPerPixel);
-        const D2D_MATRIX_3X2_F matrix{units, 0.0F, 0.0F, units, 0.0F, 0.0F};
+        D2D_MATRIX_3X2_F matrix{}; // A scale: the rest zero.
+        matrix.m11 = units;
+        matrix.m22 = units;
         state->root->SetTransform(matrix);
         state->picture->SetOffsetX(box.offsetX);
         state->picture->SetOffsetY(box.offsetY);

@@ -4,15 +4,17 @@
 # last.
 #
 # Two parts, both by default; CI runs each as a job of its own:
-#   main   format, build, tests, the VST3 validator, pluginval, performance, TypeScript
+#   main   format, build, tests, clang-tidy over the Windows sources, the VST3 validator, pluginval,
+#          performance, TypeScript
 #   glue   the Windows editor's web view tests (WebView2, Win32) under AddressSanitizer
-# The shared code's sanitizers and clang-tidy run on Linux (scripts/check-linux.sh).
+# The shared code's sanitizers and clang-tidy run on Linux (scripts/check-linux.sh); clang-tidy over
+# the Windows sources runs here, in the main part.
 #
 # Environment:
 #   CHECKS    Parts to run, space-separated (default: "main glue")
 #   PRESETS   Windows presets to build, comma-separated (default: windows-x64; ARM64 is not
 #             built for now, but windows-arm64 can be given)
-#   LLVM_BIN  Directory with clang-format (default: C:\Program Files\LLVM\bin)
+#   LLVM_BIN  Directory with clang-format and clang-tidy, LLVM 23 (default: C:\Program Files\LLVM\bin)
 #   RUN_BENCH 1 to run the audio benchmark here; it runs by default on GitHub's machines only,
 #             since its limit means something on real x64 hardware alone (not under emulation)
 #   SKIP_PERFORMANCE  1 to skip the performance limits (scripts\performance.ps1)
@@ -73,6 +75,45 @@ if ($main) {
         }
     }
 
+    # clang-tidy over the Windows sources, which the Linux lint (scripts/check-linux.sh) never
+    # compiles. From a configure for its compile database alone (the windows-x64-lint preset, Ninja
+    # and cl), which takes the shader headers from the build above; LLVM 23, as the Linux lint.
+    if ($presets -contains 'windows-x64') {
+        Stage -Name 'Windows lint' -Needs 'C++ build: windows-x64' -Body {
+            $tidy = "$llvmBin\clang-tidy.exe"
+            if (-not (Test-Path $tidy)) { throw "Missing $tidy (LLVM 23: winget install LLVM.LLVM)." }
+            $version = (& $tidy --version) -join ' '
+            if ($version -notmatch 'LLVM version (\d+)' -or [int]$Matches[1] -lt 23) {
+                throw "clang-tidy is older than the Linux lint's LLVM 23: $version"
+            }
+            Run cmake --preset windows-x64-lint
+            Run cmake --build build\windows-x64-lint --target protocol_header
+            # Three checks are left out for these files, each for an idiom of the Windows APIs: the
+            # SDK's flag macros are signed ints (bugprone-signed-bitwise), window longs and handles
+            # are integers by API (performance-no-int-to-ptr), and D3D11's descriptors are
+            # zero-initialised, then set, as Microsoft's samples do
+            # (bugprone-invalid-enum-default-initialization). .clang-tidy's header filter matches
+            # forward slashes only; the generated headers in build\ are not ours to lint.
+            $arguments = @(
+                '-p', 'build\windows-x64-lint', '--quiet',
+                '--checks=-bugprone-signed-bitwise,-performance-no-int-to-ptr,-bugprone-invalid-enum-default-initialization',
+                '--header-filter=(engine|editor|formats[\\/]vst3)[\\/]',
+                '--exclude-header-filter=[\\/]build[\\/]',
+                '--extra-arg-before=--driver-mode=cl',
+                # The VST3 SDK's /fp:fast and our /fp:precise after it (cmake/ProjectOptions.cmake):
+                # MSVC takes the last, clang's driver says so on every file.
+                '--extra-arg=-Wno-overriding-complex-range',
+                # cl's options clang has no use for (/MP), as Electron's Windows lint does.
+                '--extra-arg=-Wno-unused-command-line-argument'
+            )
+            $failed = @()
+            foreach ($file in git ls-files 'editor/src/win/*.cpp' 'editor/tests/*Win.cpp' 'formats/vst3/tests/*Win.cpp') {
+                & $tidy @arguments $file | Out-Host
+                if ($LASTEXITCODE -ne 0) { $failed += $file }
+            }
+            if ($failed) { throw "clang-tidy: $($failed -join ', ')" }
+        }
+    }
     # Each preset builds a bundle with its own Contents\<arch>-win folder; one bundle holds both.
     Stage -Name 'Bundle' -Needs @($presets | ForEach-Object { "C++ build: $_" }) -Body {
         $bundle = 'build\windows\Sineless.vst3'

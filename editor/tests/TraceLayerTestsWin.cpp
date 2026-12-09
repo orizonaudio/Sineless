@@ -245,7 +245,11 @@ protected:
         for (const std::uint8_t each : unbase64(entry.at("frame").get<std::string>())) {
             source.frame.push_back(static_cast<std::byte>(each));
         }
-        view = *TraceView::parse(entry.at("traceView"));
+        const std::optional<TraceView> parsed = TraceView::parse(entry.at("traceView"));
+        if (!parsed) {
+            GTEST_FAIL() << "the scene's trace view does not parse";
+        }
+        view = *parsed;
         pacing = std::make_unique<engine::FramePacing>(60.0);
         source.pacing = pacing.get();
     }
@@ -346,7 +350,7 @@ TEST_F(TraceLayerWinTest, SitsBelowEverythingElseAndTakesNoInput)
     ASSERT_TRUE(draws()) << state();
     EXPECT_EQ(GetWindow(GetWindow(container, GW_CHILD), GW_HWNDLAST), layer->window());
     EXPECT_TRUE(IsWindowEnabled(layer->window()) == FALSE);
-    POINT inside{kWidth / 2, kHeight / 2};
+    POINT inside{.x = kWidth / 2, .y = kHeight / 2};
     EXPECT_EQ(ChildWindowFromPointEx(container, inside, CWP_SKIPDISABLED), above);
 }
 
@@ -433,6 +437,7 @@ TEST_F(TraceLayerWinTest, PlacesFramesWholeRefreshesApartHoweverLateItsThreadRan
                      << " Hz: not a real display's";
     }
     std::vector<double> off;
+    off.reserve(steps.size());
     for (const double step : steps) {
         off.push_back(std::abs(step - std::max(1.0, std::round(step / period)) * period));
     }

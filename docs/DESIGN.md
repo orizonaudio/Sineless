@@ -830,7 +830,7 @@ flowchart LR
 | fast-check | MIT | dev | Property tests. | `package-lock.json` |
 | Stryker | Apache-2.0 | dev | TypeScript mutation testing (`tools/mutation`). | its own lock file |
 | pluginval | GPL-3.0 | checks | Host-like stress testing of the built VST3 plugin and Audio Unit. | download, version + SHA-256 |
-| LLVM 23 (clang, clang-tidy, clang-format, sanitizers, libFuzzer) | Apache-2.0 with LLVM exception | checks | Lint, sanitizers, fuzzing on Linux. | apt.llvm.org; clang-format via pipx version |
+| LLVM 23 (clang, clang-tidy, clang-format, sanitizers, libFuzzer) | Apache-2.0 with LLVM exception | checks | Lint, sanitizers, fuzzing on Linux; clang-tidy on Windows. | apt.llvm.org; clang-format via pipx version |
 | Mull | Apache-2.0 | checks | C++ mutation testing. | `.deb` + SHA-256 |
 | reuse (with charset-normalizer) | GPL-3.0-or-later; MIT | checks | Every file's copyright and licence (`REUSE.toml`). | pipx version |
 | GitHub Actions, Docker base images | various | CI | CI and release. | commit SHA; image digest |
@@ -916,7 +916,7 @@ benchmark builds. Test levels, where each runs and the definition of done are in
 
 | Kind | What | Where |
 | --- | --- | --- |
-| Static | `tsc -b` (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), ESLint (strict type-checked), Prettier, clang-format, clang-tidy | Linux; clang-tidy for the macOS glue on macOS |
+| Static | `tsc -b` (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), ESLint (strict type-checked), Prettier, clang-format, clang-tidy | Linux; clang-tidy for the macOS glue on macOS and for the Windows glue on Windows |
 | Unit, component, contract | GoogleTest and Vitest; golden frames and messages shared by C++ and TypeScript, golden saved states for C++; a signal corpus of approved frames; a matrix of sample rates, spans, mono/stereo, live/frozen | All platforms |
 | Integration and app | The editor with its page in a real WKWebView or WebView2; on macOS, the page in a program linked as an older SDK compared with one linked as the current SDK (QS-15); the real page against the mock, and on sessions the real engine recorded, in WebKit and Chromium (Playwright) | macOS, Windows |
 | Conformance | Steinberg VST3 validator (part of the build); pluginval at strictness 10; for the Audio Unit, Apple's auval (strict, in and out of process) and pluginval on a copy installed for the user (`scripts/validate-au.sh`) | macOS, Windows |

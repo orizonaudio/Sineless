@@ -41,7 +41,10 @@ protected:
     // Sizes the window's client area to the editor, as a host does, then attaches the editor.
     static tresult attach(HWND window, Editor& editor)
     {
-        RECT frame{0, 0, editor.getRect().getWidth(), editor.getRect().getHeight()};
+        RECT frame{.left = 0,
+                   .top = 0,
+                   .right = editor.getRect().getWidth(),
+                   .bottom = editor.getRect().getHeight()};
         AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(window));
         SetWindowPos(window, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);

@@ -22,6 +22,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -349,7 +350,14 @@ struct Scene
     // The frame barcode's values, where the scene has the diagnostic switch on.
     std::optional<BarcodeValues> barcode;
 
-    [[nodiscard]] FrameView frame() const { return *FrameView::read(bytes); }
+    [[nodiscard]] FrameView frame() const
+    {
+        const std::optional<FrameView> read = FrameView::read(bytes);
+        if (!read) {
+            throw std::runtime_error("a scene's frame does not read");
+        }
+        return *read;
+    }
 };
 
 // Every scene of the pictures, read once.
