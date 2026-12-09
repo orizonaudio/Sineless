@@ -31,6 +31,7 @@ const run = (env: Record<string, string> = {}) => {
       ["scripts/performance.ps1", "build/tools/pluginval.exe"],
     );
     layout.stub(".stubs/llvm/clang-format.exe");
+    layout.stub(".stubs/llvm/clang-tidy.exe");
     layout.stub("node_modules/.keep");
   }
   return layout.run(
@@ -49,13 +50,14 @@ const stages = [
   {
     stage: "C++ build: windows-x64",
     fails: "^cmake --build --preset windows-x64 ",
-    skips: ["C++ tests: windows-x64", "Bundle", "pluginval"],
+    skips: ["C++ tests: windows-x64", "Windows lint", "Bundle", "pluginval"],
   },
   {
     stage: "C++ tests: windows-x64",
     fails: "^ctest --preset windows-x64 ",
     skips: [],
   },
+  { stage: "Windows lint", fails: "^clang-tidy.exe -p", skips: [] },
   // robocopy fails from exit code 8.
   { stage: "Bundle", fails: "^robocopy", status: "8", skips: ["pluginval"] },
   { stage: "pluginval", fails: "^pluginval.exe", skips: [] },
@@ -134,7 +136,8 @@ describe.skipIf(!pwsh)("check.ps1", () => {
     },
   );
 
-  // A guard, not a change: what CI's Windows jobs check stays the same.
+  // What CI's Windows jobs check: the main job's stages, the Windows lint among them since it was
+  // added, and the glue job's.
   const skips = variables(
     ["SKIP_PERFORMANCE", "1"],
     ["SKIP_FORMAT", "1"],
@@ -148,6 +151,7 @@ describe.skipIf(!pwsh)("check.ps1", () => {
       expected: [
         "C++ build: windows-x64",
         "C++ tests: windows-x64",
+        "Windows lint",
         "Bundle",
         "pluginval",
       ],
@@ -157,15 +161,12 @@ describe.skipIf(!pwsh)("check.ps1", () => {
       checks: "glue",
       expected: ["Glue build", "Glue tests"],
     },
-  ])(
-    "for the $job job runs the stages it ran before",
-    ({ checks, expected }) => {
-      const { output, status } = run({
-        ...skips,
-        ...variables(["CHECKS", checks]),
-      });
-      expect([...summary(output).keys()]).toEqual(expected);
-      expect(status).toBe(0);
-    },
-  );
+  ])("for the $job job runs its stages", ({ checks, expected }) => {
+    const { output, status } = run({
+      ...skips,
+      ...variables(["CHECKS", checks]),
+    });
+    expect([...summary(output).keys()]).toEqual(expected);
+    expect(status).toBe(0);
+  });
 });
