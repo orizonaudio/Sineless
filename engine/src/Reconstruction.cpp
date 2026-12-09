@@ -1,6 +1,7 @@
 #include "engine/Reconstruction.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -126,31 +127,70 @@ void Reconstruction::upsample(std::span<const float> samples, std::size_t lead, 
     const std::size_t last = count - 1 - trail;
     output.resize((last - lead) * factor + 1);
     constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
-    std::size_t point = 0;
+    const std::size_t width = 2 * reach;
+    // Gaps n can be drawn as the wave only where n + 1 - reach … n + reach lie within `samples`.
+    const std::size_t firstHeld = std::max(lead, reach - 1);
+    const std::size_t endHeld = count >= reach ? std::min(last, count - reach) : 0;
+    // Each gap drawn as the wave or not, its finite neighbours counted as the window slides.
+    drawn.assign(last - lead, 0);
+    std::size_t finiteCount = 0;
+    if (firstHeld < endHeld) {
+        for (std::size_t k = 0; k < width; ++k) {
+            finiteCount += std::isfinite(samples[firstHeld + 1 - reach + k]) ? 1 : 0;
+        }
+    }
+    for (std::size_t n = firstHeld; n < endHeld; ++n) {
+        if (n > firstHeld) {
+            finiteCount -= std::isfinite(samples[n - reach]) ? 1 : 0;
+            finiteCount += std::isfinite(samples[n + reach]) ? 1 : 0;
+        }
+        bool across = false;
+        for (const std::size_t seam : seams) {
+            across = across || (seam < count && seam + reach > n + 1 && seam <= n + reach);
+        }
+        drawn[n - lead] = finiteCount == width && !across ? 1 : 0;
+    }
+    // The samples themselves, and the gaps drawn straight (or not finite).
     for (std::size_t n = lead; n <= last; ++n) {
-        output[point++] = samples[n];
-        if (n == last) {
-            break;
+        const std::size_t point = (n - lead) * factor;
+        output[point] = samples[n];
+        if (n == last || drawn[n - lead] != 0) {
+            continue;
         }
         const float here = samples[n];
         const float next = samples[n + 1];
         const bool finite = std::isfinite(here) && std::isfinite(next);
-        const bool full = reconstructsGap(samples, n, seams);
         for (std::size_t phase = 1; phase < factor; ++phase) {
-            float value = kNaN;
-            if (finite && full) {
-                const float* weights = taps.data() + phase * 2 * reach;
-                const float* from = samples.data() + (n + 1 - reach);
-                float sum = 0.0f;
-                for (std::size_t k = 0; k < 2 * reach; ++k) {
-                    sum += weights[k] * from[k];
+            const float fraction = static_cast<float>(phase) / static_cast<float>(factor);
+            output[point + phase] = finite ? here + (next - here) * fraction : kNaN;
+        }
+    }
+    // The gaps drawn as the wave, tap by tap across a stretch of gaps (as Compare's addFiltered
+    // does): each point's taps are added in the same order as one point at a time, so the values
+    // are the same.
+    constexpr std::size_t kStretch = 256;
+    std::array<float, kStretch> sums{};
+    for (std::size_t first = firstHeld; first < endHeld; first += kStretch) {
+        const std::size_t stretch = std::min(kStretch, endHeld - first);
+        const float* const from = samples.data() + (first + 1 - reach);
+        for (std::size_t phase = 1; phase < factor; ++phase) {
+            const float* const weights = taps.data() + phase * width;
+            std::fill_n(sums.begin(), stretch, 0.0f);
+            for (std::size_t k = 0; k < width; ++k) {
+                const float tap = weights[k];
+                const float* const shifted = from + k;
+                for (std::size_t i = 0; i < stretch; ++i) {
+                    // A product of its own, then the sum, as one point at a time compiles: a
+                    // multiply-add fused here would round once where that rounds twice.
+                    const float product = tap * shifted[i];
+                    sums[i] += product;
                 }
-                value = sum;
-            } else if (finite) {
-                const float fraction = static_cast<float>(phase) / static_cast<float>(factor);
-                value = here + (next - here) * fraction;
             }
-            output[point++] = value;
+            for (std::size_t i = 0; i < stretch; ++i) {
+                if (drawn[first + i - lead] != 0) {
+                    output[(first + i - lead) * factor + phase] = sums[i];
+                }
+            }
         }
     }
 }
