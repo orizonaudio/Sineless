@@ -32,7 +32,7 @@ inline std::uint32_t laneBit(std::size_t index)
 // Whether any of `samples` is not finite (NaN or infinite, from a broken signal upstream).
 inline bool holdsInvalid(std::span<const float> samples)
 {
-    return !std::ranges::all_of(samples, [](float sample) { return std::isfinite(sample); });
+    return holdsNonFinite(samples);
 }
 
 // Whether the blocks of `stats` holding samples [first, end) have any that is not finite.

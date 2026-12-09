@@ -1,6 +1,7 @@
 #include "engine/Reducer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -439,6 +440,29 @@ TEST(RollColumns, LeavesALaneWithoutAudioSilentAndReturns)
     values = roll.update(0, 150, kGrid, read);
     EXPECT_TRUE(std::ranges::all_of(values, [](float value) { return value == 0.0f; }));
     EXPECT_FALSE(roll.holdsInvalid());
+}
+
+// Whether samples hold one that is not finite, as the views, rolled columns and lanes flag a
+// broken signal: for NaN, either infinity, the largest finite value and the smallest subnormal at
+// every position of short runs and of the last few samples after whole vector lanes, the same
+// answer as asking each sample.
+TEST(NonFinite, IsFoundAtEveryPositionAndOnlyThere)
+{
+    const std::array<float, 5> kValues{
+        std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+        -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::max(),
+        std::numeric_limits<float>::denorm_min()};
+    for (std::size_t length = 0; length <= 20; ++length) {
+        EXPECT_FALSE(holdsNonFinite(std::vector<float>(length, 0.25f))) << length;
+        for (std::size_t at = 0; at < length; ++at) {
+            for (const float value : kValues) {
+                std::vector<float> samples(length, -0.25f);
+                samples[at] = value;
+                EXPECT_EQ(holdsNonFinite(samples), !std::isfinite(value))
+                    << length << " " << at << " " << value;
+            }
+        }
+    }
 }
 
 } // namespace
