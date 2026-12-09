@@ -109,15 +109,52 @@ class PictureChangeOfAScene : public ::testing::TestWithParam<Scene>
 {
 };
 
+// The change holds what altering the points [first, end) can change on screen: a changed point
+// changes the pieces that join it to its neighbours (a difference's lane tapers a point further),
+// out to half the line, or half a filled trace's soft edge.
+void expectHolds(const Scene& scene, const PictureChange& change, std::size_t first,
+                 std::size_t end)
+{
+    if (change.whole) {
+        return; // Everything is drawn again: nothing can be left out.
+    }
+    const FrameView frame = scene.frame();
+    const std::size_t count = frame.pointCount;
+    const bool difference =
+        frame.compared() && frame.compareLane == protocol::CompareLane::kDifference;
+    const std::size_t reach = difference ? 2 : 1;
+    const std::size_t firstPoint = first >= reach ? first - reach : 0;
+    const std::size_t lastPoint = std::min(count - 1, end - 1 + reach);
+    const double half = scene.view.traceShape == protocol::TraceShape::kFilled
+                            ? protocol::kFilledAreaLineHalf
+                            : scene.view.lineWidth / 2.0;
+    const auto width = static_cast<double>(scene.width);
+    const double reachesFrom = pixelOf(scene, frame, static_cast<double>(firstPoint)) - half;
+    const double reachesTo = pixelOf(scene, frame, static_cast<double>(lastPoint)) + half;
+    if (change.partCount == 0) {
+        // Nothing to draw again only when what changed is off the picture (a view zoomed into a
+        // part of its frame).
+        EXPECT_TRUE(reachesTo <= 0.0 || reachesFrom >= width) << reachesFrom << " to " << reachesTo;
+        return;
+    }
+    ASSERT_EQ(change.partCount, 1U);
+    const PictureChange::Part& part = change.parts[0];
+    const double left = std::clamp(reachesFrom, 0.0, width);
+    const double right = std::clamp(reachesTo, 0.0, width);
+    EXPECT_LE(static_cast<double>(part.left), std::floor(left));
+    EXPECT_GE(static_cast<double>(part.right), std::ceil(right));
+    EXPECT_LE(part.first, firstPoint);
+    EXPECT_GE(part.first + part.count, lastPoint + 1);
+    EXPECT_LE(part.first + part.count, count);
+    EXPECT_LE(part.right, scene.width);
+}
+
 // A user sees a trace's newest stretch drawn over the kept picture: every pixel the altered points
 // can change has to be among those drawn again, or a strip of the old trace stays on screen.
 TEST_P(PictureChangeOfAScene, HoldsEveryPixelTheAlteredPointsPiecesReach)
 {
     const Scene& scene = GetParam();
-    const FrameView frame = scene.frame();
-    const std::size_t count = frame.pointCount;
-    const bool difference =
-        frame.compared() && frame.compareLane == protocol::CompareLane::kDifference;
+    const std::size_t count = scene.frame().pointCount;
     struct Range
     {
         std::size_t first;
@@ -131,40 +168,48 @@ TEST_P(PictureChangeOfAScene, HoldsEveryPixelTheAlteredPointsPiecesReach)
          .end = std::min(count, count / 3 + std::max<std::size_t>(1, count / 10))}};
     for (const Range& range : ranges) {
         SCOPED_TRACE("points " + std::to_string(range.first) + " to " + std::to_string(range.end));
-        const PictureChange change =
-            changeFrom(scene, withPointsAltered(scene, range.first, range.end));
-        if (change.whole) {
-            continue; // Everything is drawn again: nothing can be left out.
+        expectHolds(scene, changeFrom(scene, withPointsAltered(scene, range.first, range.end)),
+                    range.first, range.end);
+    }
+}
+
+// The scenes with two traces or more, and points enough for two of them to change apart.
+std::vector<Scene> scenesWithSeveralTraces()
+{
+    std::vector<Scene> out;
+    for (Scene& scene : scenesWithTraces()) {
+        const FrameView frame = scene.frame();
+        if (blockCount(frame) > 1 && frame.pointCount >= 8) {
+            out.push_back(std::move(scene));
         }
-        // A changed point changes the pieces that join it to its neighbours; a difference's lane
-        // tapers a point further.
-        const std::size_t reach = difference ? 2 : 1;
-        const std::size_t firstPoint = range.first >= reach ? range.first - reach : 0;
-        const std::size_t lastPoint = std::min(count - 1, range.end - 1 + reach);
-        // Half the line, or half a filled trace's soft edge.
-        const double half = scene.view.traceShape == protocol::TraceShape::kFilled
-                                ? protocol::kFilledAreaLineHalf
-                                : scene.view.lineWidth / 2.0;
-        const auto width = static_cast<double>(scene.width);
-        const double reachesFrom = pixelOf(scene, frame, static_cast<double>(firstPoint)) - half;
-        const double reachesTo = pixelOf(scene, frame, static_cast<double>(lastPoint)) + half;
-        if (change.partCount == 0) {
-            // Nothing to draw again only when what changed is off the picture (a view zoomed into
-            // a part of its frame).
-            EXPECT_TRUE(reachesTo <= 0.0 || reachesFrom >= width)
-                << reachesFrom << " to " << reachesTo;
-            continue;
-        }
-        ASSERT_EQ(change.partCount, 1U);
-        const PictureChange::Part& part = change.parts[0];
-        const double left = std::clamp(reachesFrom, 0.0, width);
-        const double right = std::clamp(reachesTo, 0.0, width);
-        EXPECT_LE(static_cast<double>(part.left), std::floor(left));
-        EXPECT_GE(static_cast<double>(part.right), std::ceil(right));
-        EXPECT_LE(part.first, firstPoint);
-        EXPECT_GE(part.first + part.count, lastPoint + 1);
-        EXPECT_LE(part.first + part.count, count);
-        EXPECT_LE(part.right, scene.width);
+    }
+    return out;
+}
+
+class PictureChangeOfSeveralTraces : public ::testing::TestWithParam<Scene>
+{
+};
+
+// In Multi the tracks' newest audio is not at the same columns (each track's audio arrives in its
+// own time, and a lane that stays silent there does not change), and Compare's sum changes only
+// where the tracks compared did. A user sees every lane's new stretch drawn, not only one lane's:
+// the stretch drawn again reaches from the first point that changed in any trace to the last.
+TEST_P(PictureChangeOfSeveralTraces, HoldsThePointsThatChangedInEachTrace)
+{
+    const Scene& scene = GetParam();
+    const FrameView frame = scene.frame();
+    const std::size_t count = frame.pointCount;
+    const std::size_t last = blockCount(frame) - 1;
+    const std::size_t early = count / 4;
+    const std::size_t late = 3 * count / 4;
+    // Whichever trace comes first in the frame holds the earlier points.
+    for (const bool firstTraceEarly : {true, false}) {
+        SCOPED_TRACE(firstTraceEarly ? "the first trace's points before the last's"
+                                     : "the last trace's points before the first's");
+        const std::vector<std::byte> next = pointsAlteredIn(
+            pointsAlteredIn(scene.bytes, firstTraceEarly ? 0 : last, early, early + 1),
+            firstTraceEarly ? last : 0, late, late + 1);
+        expectHolds(scene, changeFrom(scene, next), early, late + 1);
     }
 }
 
@@ -262,6 +307,8 @@ TEST_P(PictureChangeOfAScene, DrawsEverythingWithNoFrameDrawnBefore)
 
 INSTANTIATE_TEST_SUITE_P(Scenes, PictureChangeOfAScene, ::testing::ValuesIn(scenesWithTraces()),
                          sceneName);
+INSTANTIATE_TEST_SUITE_P(Scenes, PictureChangeOfSeveralTraces,
+                         ::testing::ValuesIn(scenesWithSeveralTraces()), sceneName);
 
 class PictureChangeOfATraceView : public ::testing::TestWithParam<ViewChange>
 {
