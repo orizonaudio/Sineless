@@ -1,5 +1,6 @@
 #include "BareView.h"
 #include "Branding.h"
+#include "PageRules.h"
 #include "WinPageTesting.h"
 #include "editor/DisplayScale.h"
 #include "editor/FrameBarcode.h"
@@ -425,6 +426,10 @@ TEST_F(EditorTest, StaysOnTheEmbeddedUi)
     pumpUntil([] { return false; }, std::chrono::milliseconds(1500));
     EXPECT_EQ(evaluate(view, "location.href"), "orizon://ui/index.html");
     EXPECT_TRUE(hasSnapshot(view));
+    // A refused navigation is no failure to load: the page stays shown, with no notice.
+    EXPECT_TRUE(pageVisibleForTests(view));
+    EXPECT_EQ(noticeText(FindWindowExW(window, nullptr, L"OrizonSinelessWebViewHost", nullptr)),
+              L"");
     editor->close();
     DestroyWindow(window);
 }
@@ -510,6 +515,92 @@ TEST_F(EditorTest, ReloadsAfterTheRendererCrashes)
     ASSERT_TRUE(terminateProcessForTests(view, false));
     EXPECT_TRUE(pumpUntil([&] { return hellos() == 2 && hasSnapshot(view); }, kPageTimeout))
         << "the page did not come back";
+    EXPECT_TRUE(pageVisibleForTests(view)) << "the page that came back is shown";
+    EXPECT_EQ(noticeText(FindWindowExW(window, nullptr, L"OrizonSinelessWebViewHost", nullptr)),
+              L"");
+    editor->close();
+    DestroyWindow(window);
+}
+
+// What keeps the editor's page from loading in a setup the editor supports.
+enum class LoadFailure
+{
+    kPageMissing,   // A broken build: the start address is answered "not found".
+    kSchemeUnknown, // A WebView2 Runtime before 110, which cannot register the editor's scheme.
+};
+
+class PageCannotLoadTest : public EditorTest, public ::testing::WithParamInterface<LoadFailure>
+{
+protected:
+    void SetUp() override
+    {
+        if (GetParam() == LoadFailure::kPageMissing) {
+            setStartUrlForTests("orizon://ui/missing.html");
+        } else {
+            setSchemeRegistrationForTests(false);
+        }
+    }
+
+    void TearDown() override
+    {
+        setStartUrlForTests("");
+        setSchemeRegistrationForTests(true);
+    }
+};
+
+// A page that cannot load leaves neither WebView2's own error page nor an empty window: the editor
+// says what to do, in the page's place, as on macOS, and it stays so when the host hides and shows
+// the editor's window.
+TEST_P(PageCannotLoadTest, ExplainsWhenThePageCannotLoad)
+{
+    HWND window = makeWindow();
+    std::vector<std::string> received;
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
+    HWND container = FindWindowExW(window, nullptr, L"OrizonSinelessWebViewHost", nullptr);
+    const std::wstring notice(kCouldNotLoadNotice.begin(), kCouldNotLoadNotice.end()); // ASCII.
+    EXPECT_TRUE(pumpUntil([&] { return noticeText(container) == notice; }, kPageTimeout))
+        << "shown: " << noticeText(container);
+    EXPECT_FALSE(pageVisibleForTests(view)) << "WebView2 over the notice";
+    for (const int hide : {SW_HIDE, SW_SHOWMINNOACTIVE}) {
+        SCOPED_TRACE(hide == SW_HIDE ? "hidden" : "minimised");
+        ASSERT_TRUE(hideAndShow(window, view, hide));
+        EXPECT_FALSE(pageVisibleForTests(view)) << "WebView2 shown again over the notice";
+        EXPECT_EQ(noticeText(container), notice);
+    }
+    editor->close();
+    DestroyWindow(window);
+}
+
+INSTANTIATE_TEST_SUITE_P(Failures, PageCannotLoadTest,
+                         ::testing::Values(LoadFailure::kPageMissing, LoadFailure::kSchemeUnknown),
+                         [](const ::testing::TestParamInfo<LoadFailure>& info) {
+                             return info.param == LoadFailure::kPageMissing ? "PageMissing"
+                                                                            : "SchemeUnknown";
+                         });
+
+// A page that loads after a notice replaces it: when the renderer of a page that could not load
+// ends and the page then loads, WebView2 shows it again, with no notice left over it. (The path a
+// user can meet: a renderer that dies while the page loads, whose load is then reported failed.)
+TEST_F(EditorTest, ShowsThePageThatLoadsAfterANotice)
+{
+    setStartUrlForTests("orizon://ui/missing.html");
+    HWND window = makeWindow();
+    std::vector<std::string> received;
+    auto editor = makeBareView(received);
+    attach(window, *editor);
+    WebView& view = *editor->core.webView();
+    HWND container = FindWindowExW(window, nullptr, L"OrizonSinelessWebViewHost", nullptr);
+    const std::wstring notice(kCouldNotLoadNotice.begin(), kCouldNotLoadNotice.end()); // ASCII.
+    const bool noticeShown =
+        pumpUntil([&] { return noticeText(container) == notice; }, kPageTimeout);
+    setStartUrlForTests(""); // The page is found from now on.
+    ASSERT_TRUE(noticeShown);
+    ASSERT_TRUE(terminateProcessForTests(view, false));
+    EXPECT_TRUE(pumpUntil([&] { return hasSnapshot(view); }, kPageTimeout));
+    EXPECT_EQ(noticeText(container), L"");
+    EXPECT_TRUE(pageVisibleForTests(view)) << "the page that loaded is hidden under the notice";
     editor->close();
     DestroyWindow(window);
 }

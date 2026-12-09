@@ -305,6 +305,20 @@ PointerForTests& pointerForTests()
     return pointer;
 }
 
+// For tests: the address views load instead of the editor's page (empty: the page), and whether
+// they register the editor's scheme (WebView2 Runtimes before 110 cannot).
+std::string& startUrlForTests()
+{
+    static std::string url;
+    return url;
+}
+
+bool& schemeRegistrationForTests()
+{
+    static bool registered = true;
+    return registered;
+}
+
 // WebView2 keeps its profile in a user-data folder. The default sits next to the host's
 // executable, which may not be writable, so it is set explicitly:
 // %LOCALAPPDATA%\Orizon Audio\Sineless\WebView2-<kProfileVersion>.
@@ -406,6 +420,10 @@ private:
     // A crashed or hung renderer is reloaded; when the browser process exits, every view of it
     // is closed, and the editor has to be reopened.
     void processFailed(ICoreWebView2ProcessFailedEventArgs* args);
+    // Loads the page afresh; a load that fails before any has succeeded shows a notice instead.
+    void loadPage();
+    void navigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args);
+    void pageLoaded();
     void environmentCreated(ICoreWebView2Environment* created);
     void controllerCreated(ICoreWebView2Controller* created);
     void resourceRequested(ICoreWebView2WebResourceRequestedEventArgs* args);
@@ -434,6 +452,7 @@ private:
     int height = 0;
     double scale = 1.0;
     bool isShown = true;
+    bool loaded = false;      // The page has loaded since it was last (re)started.
     bool noticeShown = false; // WebView2 stays hidden under it.
     MessageHandler onMessage;
     FrameRequestHandler onFrameRequest;
@@ -445,6 +464,7 @@ private:
     EventRegistrationToken messageToken{};
     EventRegistrationToken acceleratorToken{};
     EventRegistrationToken navigationToken{};
+    EventRegistrationToken navigationCompletedToken{};
     EventRegistrationToken newWindowToken{};
     EventRegistrationToken processFailedToken{};
     ReloadBudget reloads;
@@ -505,7 +525,7 @@ WebViewWin::WebViewWin(HWND parentWindow, int initialWidth, int initialHeight,
     }
     auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
     ComPtr<ICoreWebView2EnvironmentOptions4> schemeOptions;
-    if (SUCCEEDED(options.As(&schemeOptions))) {
+    if (schemeRegistrationForTests() && SUCCEEDED(options.As(&schemeOptions))) {
         // orizon:// behaves like a secure origin of its own, as WKWebView's scheme handler does.
         const wchar_t* allowedOrigins[] = {L"orizon://ui"};
         auto scheme = Microsoft::WRL::Make<CoreWebView2CustomSchemeRegistration>(L"orizon");
@@ -515,7 +535,10 @@ WebViewWin::WebViewWin(HWND parentWindow, int initialWidth, int initialHeight,
         ICoreWebView2CustomSchemeRegistration* registrations[] = {scheme.Get()};
         schemeOptions->SetCustomSchemeRegistrations(1, registrations);
     }
-    const std::wstring folder = userDataFolder(parent);
+    std::wstring folder = userDataFolder(parent);
+    if (!schemeRegistrationForTests() && !folder.empty()) {
+        folder += L"-NoScheme"; // A browser process with the scheme would refuse these options.
+    }
     std::optional<ScopedEnvironmentVariable> hostingMode;
     if (isDpiUnaware(parent)) {
         hostingMode.emplace(kHostingModeVariable, kWindowToVisual);
@@ -553,6 +576,7 @@ WebViewWin::~WebViewWin()
         core->remove_WebResourceRequested(resourceToken);
         core->remove_WebMessageReceived(messageToken);
         core->remove_NavigationStarting(navigationToken);
+        core->remove_NavigationCompleted(navigationCompletedToken);
         core->remove_NewWindowRequested(newWindowToken);
         core->remove_ProcessFailed(processFailedToken);
     }
@@ -679,6 +703,7 @@ void WebViewWin::processFailed(ICoreWebView2ProcessFailedEventArgs* args)
     }
     // The page is gone, and what it left with it: its hold, its frame request, the frame held for
     // it, its focus. The next page sends its own trace view.
+    loaded = false;
     endPointerHold();
     setPageUp(false);
     if (frameDeferral) {
@@ -693,9 +718,43 @@ void WebViewWin::processFailed(ICoreWebView2ProcessFailedEventArgs* args)
         showMessage(widen(kKeepsFailingNotice).c_str());
         return;
     }
-    // Loaded afresh, not reloaded: a page that never finished loading has nothing to reload. The
-    // new page says hello and gets the session's state again.
-    core->Navigate(widen(kStartUrl).c_str());
+    // The new page says hello and gets the session's state again.
+    loadPage();
+}
+
+// Loaded afresh, not reloaded: a page that never finished loading has nothing to reload.
+void WebViewWin::loadPage()
+{
+    loaded = false;
+    core->Navigate(widen(startUrlForTests().empty() ? kStartUrl : startUrlForTests()).c_str());
+}
+
+// A load that fails before the page is up (a page missing from a broken build, or a WebView2
+// Runtime too old to know the editor's scheme) would otherwise leave WebView2's own error page or
+// an empty window: the editor says what to do instead, as on macOS. Once the page is up, nothing
+// the guard refuses or a reload replaces is a failure to load.
+void WebViewWin::navigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args)
+{
+    BOOL success = FALSE;
+    args->get_IsSuccess(&success);
+    if (success != FALSE) {
+        pageLoaded();
+    } else if (!loaded) {
+        showMessage(widen(kCouldNotLoadNotice).c_str());
+    }
+}
+
+// The page is up: a notice it replaces goes, and WebView2 shows again where the host shows the
+// editor.
+void WebViewWin::pageLoaded()
+{
+    loaded = true;
+    if (noticeShown) {
+        noticeShown = false;
+        SetWindowTextW(container, L"");
+        InvalidateRect(container, nullptr, TRUE);
+        controller->put_IsVisible(isShown ? TRUE : FALSE);
+    }
 }
 
 // The container's text, centred in the system's message font at the window's DPI.
@@ -868,6 +927,14 @@ void WebViewWin::controllerCreated(ICoreWebView2Controller* created)
             })
             .Get(),
         &navigationToken);
+    core->add_NavigationCompleted(
+        Callback<ICoreWebView2NavigationCompletedEventHandler>(
+            [this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                navigationCompleted(args);
+                return S_OK;
+            })
+            .Get(),
+        &navigationCompletedToken);
     core->add_NewWindowRequested(
         Callback<ICoreWebView2NewWindowRequestedEventHandler>(
             [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
@@ -884,7 +951,7 @@ void WebViewWin::controllerCreated(ICoreWebView2Controller* created)
             })
             .Get(),
         &processFailedToken);
-    core->Navigate(widen(kStartUrl).c_str());
+    loadPage();
 
     for (const std::wstring& message : queuedMessages) {
         core->PostWebMessageAsString(message.c_str());
@@ -1281,6 +1348,16 @@ void WebViewWin::evaluate(std::string_view script, std::function<void(std::strin
 }
 
 } // namespace
+
+void setStartUrlForTests(std::string url)
+{
+    startUrlForTests() = std::move(url);
+}
+
+void setSchemeRegistrationForTests(bool registered)
+{
+    schemeRegistrationForTests() = registered;
+}
 
 void setBrowserFolderForTests(std::wstring folder)
 {

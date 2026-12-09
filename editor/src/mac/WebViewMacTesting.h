@@ -23,6 +23,10 @@ const void* cursorForTests(WebView& view);
 const void* cursorForCssForTests(const char* css);
 const void* drawnDiagonalResizeCursorForTests();
 
+// For tests: the address views created from now on load instead of the editor's page (nullptr:
+// the page).
+void setStartUrlForTests(const char* url);
+
 // For tests: the pointer that views created from now on hold, instead of the real one (nullptr).
 void setPointerControlForTests(PointerControl* control);
 

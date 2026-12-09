@@ -1,6 +1,7 @@
 #include "BareView.h"
 #include "Branding.h"
 #include "MacPageTesting.h"
+#include "PageRules.h"
 #include "editor/EditorCore.h"
 #include "editor/PointerHold.h"
 #include "editor/Transport.h"
@@ -645,6 +646,7 @@ TEST_F(EditorTest, StaysOnTheEmbeddedUi)
     pumpUntil([] { return false; }, std::chrono::milliseconds(300));
     EXPECT_STREQ(webView.URL.absoluteString.UTF8String, "orizon://ui/index.html");
     EXPECT_TRUE(hasSnapshot(webView)) << "still the UI";
+    EXPECT_FALSE(webView.hidden) << "a refused navigation is no failure to load";
     editor->close();
     [window close];
 }
@@ -744,6 +746,63 @@ TEST_F(EditorTest, ExplainsWhenThePageKeepsFailing)
     };
     EXPECT_TRUE(pumpUntil(noticeShown, std::chrono::seconds(5)));
     EXPECT_TRUE(webView.hidden);
+    editor->close();
+    [window close];
+}
+
+// A page that cannot load (a broken build that lacks it) leaves no empty editor: the editor says
+// what to do, in the page's place.
+TEST_F(EditorTest, ExplainsWhenThePageCannotLoad)
+{
+    NSView* parent = [[NSView alloc] init];
+    NSWindow* window = makeWindow(parent);
+    std::vector<std::string> received;
+    setStartUrlForTests("orizon://ui/missing.html");
+    auto editor = makeBareView(received);
+    editor->open((__bridge void*)parent);
+    setStartUrlForTests(nullptr);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
+    const auto noticeShown = [&] {
+        for (NSView* view in webView.superview.subviews) {
+            if ([view isKindOfClass:[NSTextField class]] && !view.hidden &&
+                [static_cast<NSTextField*>(view).stringValue
+                    isEqualToString:@(std::string(kCouldNotLoadNotice).c_str())]) {
+                return true;
+            }
+        }
+        return false;
+    };
+    EXPECT_TRUE(pumpUntil(noticeShown, kPageTimeout));
+    EXPECT_TRUE(webView.hidden);
+    editor->close();
+    [window close];
+}
+
+// A page that loads after a notice replaces it: when the process of a page that could not load ends
+// and the page then loads, it is shown, with no notice left over it.
+TEST_F(EditorTest, ShowsThePageThatLoadsAfterANotice)
+{
+    NSView* parent = [[NSView alloc] init];
+    NSWindow* window = makeWindow(parent);
+    std::vector<std::string> received;
+    setStartUrlForTests("orizon://ui/missing.html");
+    auto editor = makeBareView(received);
+    editor->open((__bridge void*)parent);
+    auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
+    const auto noticeShown = [&] {
+        for (NSView* view in webView.superview.subviews) {
+            if ([view isKindOfClass:[NSTextField class]] && !view.hidden) {
+                return true;
+            }
+        }
+        return false;
+    };
+    ASSERT_TRUE(pumpUntil(noticeShown, kPageTimeout));
+    setStartUrlForTests(nullptr); // The page is found from now on.
+    ASSERT_TRUE(terminateContentProcessForTests(*editor->core.webView()));
+    EXPECT_TRUE(pumpUntil([&] { return hasSnapshot(webView); }, kPageTimeout));
+    EXPECT_FALSE(webView.hidden);
+    EXPECT_FALSE(noticeShown());
     editor->close();
     [window close];
 }
