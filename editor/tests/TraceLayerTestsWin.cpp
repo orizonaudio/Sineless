@@ -381,8 +381,13 @@ TEST_F(TraceLayerWinTest, AsksForFramesAndDrawsEachOneMade)
     const int takes = source.takes.load();
     EXPECT_GE(requests, 25) << state();
     EXPECT_GE(takes, 25) << state();
-    // A frame is drawn once: the first picture has no frame yet, and one may be on its way.
-    EXPECT_LE(static_cast<std::uint64_t>(takes), drawn() + 1) << state();
+    // A frame is drawn once: the first picture has no frame yet, and one may be on its way. A
+    // refresh that found no slot free, or left its place to the picture before it, draws at the
+    // next refresh the newest frame, which may be one taken since: the frame it held is not drawn.
+    const TraceLayerWin::Stats counts = stats();
+    EXPECT_LE(static_cast<std::uint64_t>(takes),
+              drawn() + 1 + counts.refusedDrawables + counts.returns)
+        << state();
     EXPECT_NE(source.firstThread.load(), GetCurrentThreadId());
     EXPECT_EQ(source.otherThreads.load(), 0);
 }
