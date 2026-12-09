@@ -3,6 +3,7 @@
 #include "protocol/Protocol.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <vector>
@@ -76,6 +77,8 @@ private:
     // Taps per phase of `factor`, phase p at [p * 2 * reach, (p + 1) * 2 * reach).
     std::vector<float> taps;
     std::size_t tapsFactor = 0;
+    // upsample's working space: whether each gap is drawn as the wave.
+    std::vector<std::uint8_t> drawn;
 
     void design(std::size_t factor);
 };

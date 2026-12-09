@@ -8,11 +8,15 @@
 #include "engine/Reconstruction.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
 #include <numbers>
+#include <random>
 #include <span>
 #include <string>
 #include <vector>
@@ -227,6 +231,177 @@ TEST(Reconstruction, DoesNotRingAcrossASeam)
     // Without the seam the same step rings: the test above is not passing by accident.
     reconstruction.upsample(samples, kReach, kReach, kFactor, points);
     EXPECT_TRUE(std::ranges::any_of(points, [](float point) { return point < -1e-3f; }));
+}
+
+// --- The same points as one at a time --------------------------------------------------------
+
+// The wave one point at a time, each point's taps added in order from the first, each product a
+// statement of its own (so that no compiler fuses it with the sum): the points every recorded
+// session and golden frame were made with. Which gaps are drawn as the wave comes from
+// reconstructsGap, the rule the min/max columns use too.
+std::vector<float> pointAtATime(std::span<const float> samples, std::size_t lead, std::size_t trail,
+                                std::size_t factor, std::span<const std::size_t> seams)
+{
+    Reconstruction rule;
+    std::vector<float> points;
+    const std::size_t last = samples.size() - 1 - trail;
+    for (std::size_t n = lead; n <= last; ++n) {
+        points.push_back(samples[n]);
+        if (n == last) {
+            break;
+        }
+        const float here = samples[n];
+        const float next = samples[n + 1];
+        const bool finite = std::isfinite(here) && std::isfinite(next);
+        const bool full = rule.reconstructsGap(samples, n, seams);
+        for (std::size_t phase = 1; phase < factor; ++phase) {
+            if (finite && full) {
+                const std::span<const float> weights = rule.weights(factor, phase);
+                float sum = 0.0f;
+                for (std::size_t k = 0; k < weights.size(); ++k) {
+                    const float product = weights[k] * samples[n + 1 - kReach + k];
+                    sum += product;
+                }
+                points.push_back(sum);
+            } else if (finite) {
+                const float fraction = static_cast<float>(phase) / static_cast<float>(factor);
+                points.push_back(here + (next - here) * fraction);
+            } else {
+                points.push_back(std::numeric_limits<float>::quiet_NaN());
+            }
+        }
+    }
+    return points;
+}
+
+// The two the same to the bit, NaN included (both write the one quiet NaN).
+void expectSameBits(std::span<const float> points, std::span<const float> expected,
+                    const std::string& what)
+{
+    ASSERT_EQ(points.size(), expected.size()) << what;
+    std::size_t differing = 0;
+    std::size_t first = points.size();
+    for (std::size_t k = 0; k < points.size(); ++k) {
+        if (std::bit_cast<std::uint32_t>(points[k]) != std::bit_cast<std::uint32_t>(expected[k])) {
+            first = std::min(first, k);
+            ++differing;
+        }
+    }
+    EXPECT_EQ(differing, 0U) << what << ": first at point " << first;
+}
+
+enum class Samples : std::uint8_t
+{
+    kNoise,    // Every gap with all its neighbours.
+    kNaNRun,   // A run of NaN: gaps beside and around it drawn straight or not at all.
+    kInfinity, // One infinite sample.
+    kSeam,     // A join: gaps whose neighbours reach across it drawn straight.
+};
+
+struct WaveCase
+{
+    std::size_t factor = 2;
+    std::size_t margin = 0; // Lead and trail.
+    Samples samples = Samples::kNoise;
+};
+
+std::vector<float> noise(std::size_t count, unsigned seed)
+{
+    std::mt19937 random(seed); // NOLINT(bugprone-random-generator-seed): reproducible
+    std::uniform_real_distribution<float> level(-1.0f, 1.0f);
+    std::vector<float> samples(count);
+    for (float& sample : samples) {
+        sample = level(random);
+    }
+    return samples;
+}
+
+std::vector<WaveCase> waveCases()
+{
+    std::vector<WaveCase> cases;
+    for (const std::size_t factor :
+         {std::size_t{2}, std::size_t{3}, std::size_t{4}, kMaxPointsPerSample}) {
+        for (const std::size_t margin : {std::size_t{0}, kReach - 1, kReach, kReach + 5}) {
+            for (const Samples samples :
+                 {Samples::kNoise, Samples::kNaNRun, Samples::kInfinity, Samples::kSeam}) {
+                cases.push_back({.factor = factor, .margin = margin, .samples = samples});
+            }
+        }
+    }
+    return cases;
+}
+
+class WaveBetweenSamples : public ::testing::TestWithParam<WaveCase>
+{
+};
+
+// Every point between samples is the same to the bit as one point at a time gives, for every
+// factor, at the edges of what is held and around broken samples and joins: a zoomed frame does
+// not change from one build to the next, nor from the recorded sessions. 600 samples span more
+// than two of the stretches the wave is summed in.
+TEST_P(WaveBetweenSamples, IsTheSameToTheBitAsOnePointAtATime)
+{
+    const WaveCase& c = GetParam();
+    std::vector<float> samples = noise(600, 5);
+    std::size_t seam = std::numeric_limits<std::size_t>::max();
+    switch (c.samples) {
+    case Samples::kNoise:
+        break;
+    case Samples::kNaNRun:
+        std::fill_n(samples.begin() + 200, 7, std::numeric_limits<float>::quiet_NaN());
+        break;
+    case Samples::kInfinity:
+        samples[333] = std::numeric_limits<float>::infinity();
+        break;
+    case Samples::kSeam:
+        seam = 48;
+        break;
+    }
+    Reconstruction reconstruction;
+    std::vector<float> points;
+    reconstruction.upsample(samples, c.margin, c.margin, c.factor, points, seam);
+    expectSameBits(points, pointAtATime(samples, c.margin, c.margin, c.factor, std::span(&seam, 1)),
+                   "");
+}
+
+std::string waveCaseName(const ::testing::TestParamInfo<WaveCase>& info)
+{
+    constexpr std::array<const char*, 4> kNames{"Noise", "NaNRun", "Infinity", "Seam"};
+    const WaveCase& c = info.param;
+    return "Factor" + std::to_string(c.factor) + "_Margin" + std::to_string(c.margin) + "_" +
+           kNames.at(static_cast<std::size_t>(c.samples));
+}
+
+INSTANTIATE_TEST_SUITE_P(Reconstruction, WaveBetweenSamples, ::testing::ValuesIn(waveCases()),
+                         waveCaseName);
+
+// One reconstruction drawing frame after frame, as a view's frame body does while a zoomed view
+// reaches a window's edge (its margins shrink there) and comes back: each frame's points are its
+// own, with nothing left of the frame before at either end.
+TEST(WaveBetweenSamples, LeavesNothingOfTheFrameBeforeAtAWindowsEdge)
+{
+    struct Frame
+    {
+        std::size_t count = 0;
+        std::size_t margin = 0;
+    };
+    // Full margins; none (the gaps before the first held one, counted from the lead, were held
+    // before); a shorter block with none after a longer one (its last gaps were held before); full.
+    constexpr std::array<Frame, 4> kFrames{{{.count = 600, .margin = kReach},
+                                            {.count = 600, .margin = 0},
+                                            {.count = 590, .margin = 0},
+                                            {.count = 600, .margin = kReach}}};
+    constexpr std::size_t kFactor = 4;
+    Reconstruction reconstruction;
+    std::vector<float> points;
+    for (std::size_t frame = 0; frame < kFrames.size(); ++frame) {
+        const std::vector<float> samples = noise(kFrames.at(frame).count, 9);
+        const std::size_t margin = kFrames.at(frame).margin;
+        reconstruction.upsample(samples, margin, margin, kFactor, points);
+        const std::size_t none = std::numeric_limits<std::size_t>::max();
+        expectSameBits(points, pointAtATime(samples, margin, margin, kFactor, std::span(&none, 1)),
+                       "frame " + std::to_string(frame));
+    }
 }
 
 } // namespace
