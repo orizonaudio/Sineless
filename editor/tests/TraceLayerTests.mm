@@ -243,6 +243,22 @@ protected:
         return presentsSince(submitted(), "a picture presented", within);
     }
 
+    // The frame on screen drawn again: the window off screen and back.
+    testing::DisplayWait redraw(const char* what)
+    {
+        TraceLayer::setOcclusionForTesting(true);
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                          object:window];
+        pumpUntil([] { return false; }, 100ms);
+        const auto before = submitted();
+        TraceLayer::setOcclusionForTesting(false);
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                          object:window];
+        return presentsSince(before, what);
+    }
+
     // The screen's rectangle in the container's coordinates (from the bottom), and in device
     // pixels.
     NSRect expectedFrame() const
@@ -468,20 +484,6 @@ TEST_F(TraceLayerTest, DrawsTheTracesAfreshAfterAPictureThatFailed)
     ASSERT_DISPLAY_WAIT(drawsWithin([&] { return source.takes.load() == 1; }, 3s, "the one frame"));
     ASSERT_DISPLAY_WAIT(drawsWithin([&] { return submitted() >= 1; }, 2s, "the one frame drawn"));
     pumpUntil([] { return false; }, 200ms); // Any redraw the start asked for lands.
-    // Off screen and back: the same frame drawn again.
-    const auto redraw = [&](const char* what) {
-        TraceLayer::setOcclusionForTesting(true);
-        [NSNotificationCenter.defaultCenter
-            postNotificationName:NSWindowDidChangeOcclusionStateNotification
-                          object:window];
-        pumpUntil([] { return false; }, 100ms);
-        const auto before = submitted();
-        TraceLayer::setOcclusionForTesting(false);
-        [NSNotificationCenter.defaultCenter
-            postNotificationName:NSWindowDidChangeOcclusionStateNotification
-                          object:window];
-        return presentsSince(before, what);
-    };
     const auto first = layer->statsForTesting().traces;
     ASSERT_GE(first.whole, 1U);
     ASSERT_DISPLAY_WAIT(redraw("a redraw"));
@@ -503,6 +505,25 @@ TEST_F(TraceLayerTest, DrawsTheTracesAfreshAfterAPictureThatFailed)
         drawsWithin([&] { return layer->statsForTesting().traces.whole > clean.whole; }, 2s,
                     "the traces drawn afresh"));
     EXPECT_FALSE(layer->lost());
+}
+
+// The host closes the editor while a picture's commands are still with the GPU, and they fail (a
+// GPU error, or its device going away as the window closes). The picture's failure is noted with
+// the renderer already let go, and the host goes on.
+TEST_F(TraceLayerTest, ClosesWhileAPictureIsFailingOnTheGpu)
+{
+    source.limit = 1;
+    show();
+    ASSERT_DISPLAY_WAIT(drawsWithin([&] { return source.takes.load() == 1; }, 3s, "the one frame"));
+    ASSERT_DISPLAY_WAIT(drawsWithin([&] { return submitted() >= 1; }, 2s, "the one frame drawn"));
+    pumpUntil([] { return false; }, 200ms); // Any redraw the start asked for lands.
+    layer->failCommandBuffersForTesting(MTLCommandBufferErrorTimeout);
+    // Its commands reach the GPU only once the layer is closing: well past the time the layer is
+    // left before it is destroyed.
+    layer->holdCommitForTesting(4.0 *
+                                std::chrono::duration<double>(kSettleBeforeDestroying).count());
+    ASSERT_DISPLAY_WAIT(redraw("a picture whose commands are held back"));
+    destroyLayer();
 }
 
 // With the diagnostic switch, each picture the layer draws carries the frame barcode: its number,

@@ -533,7 +533,7 @@ public:
 
     void refuseCoverageTargetsForTesting(bool refuse) override { refuseTargets = refuse; }
     void refuseLayerForTesting(bool refuse) override { refuseLayer = refuse; }
-    void pictureFailed() override { failed.store(true); }
+    void pictureFailed() override { failed = true; }
     [[nodiscard]] Work work() const override { return done; }
     void refuseFrameBuffersForTesting(bool refuse) override { refuseBuffers = refuse; }
     std::size_t freeSlotsForTesting() override
@@ -594,9 +594,10 @@ public:
             return Result::kOutOfMemory;
         }
         // What of the traces differs from those the layer holds: all of them, or parts.
-        if (failed.exchange(false) || !traces) {
+        if (failed || !traces) {
             drawn.drop();
         }
+        failed = false;
         const PictureChange change = traces
                                          ? PictureChange::between(drawn, *frame, view, target.width,
                                                                   target.height, pixelRatio)
@@ -1181,8 +1182,8 @@ private:
     // whole frame (not drawn yet, made anew, or a picture drawn into it failed).
     id<MTLTexture> layer = nil;
     DrawnFrame drawn;
-    // Set from Metal's thread when a picture's commands failed: what the layer holds is unknown.
-    std::atomic<bool> failed{false};
+    // A picture's commands failed since the last frame: what the layer holds is unknown.
+    bool failed = false;
     Work done;
     std::array<Slot, kSlots> slots;
     std::size_t nextSlot = 0;
