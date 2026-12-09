@@ -1,3 +1,4 @@
+#include "PictureSequences.h"
 #include "TracePictures.h"
 #include "editor/TraceGeometry.h"
 #include "win/D3D11TraceRenderer.h"
@@ -17,6 +18,7 @@
 #include <d3d11sdklayers.h>
 #include <functional>
 #include <gtest/gtest.h>
+#include <limits>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -1560,6 +1562,406 @@ TEST_F(D3D11TraceRendererTest, ReportsRefusedFrameBuffers)
     const auto expected = drawWithNewRenderer(kWidth, kHeight, every.frame, view);
     ASSERT_TRUE(expected);
     EXPECT_EQ(grown->pixels, expected->pixels);
+}
+
+// The renderer keeps the traces between frames and draws again only what changed (AD-30), as the
+// Metal renderer does: what follows is MetalTraceRendererTests.mm's sequences, drawn by Direct3D.
+class D3D11TraceRendererSequence : public D3D11TraceRendererTest
+{
+protected:
+    // A renderer that has kept nothing: one made now.
+    void forget()
+    {
+        renderer = D3D11TraceRenderer::create(device.Get());
+        ASSERT_NE(renderer, nullptr);
+    }
+
+    // The picture drawn from scratch: by a renderer made for it, which has kept nothing.
+    std::optional<Picture> drawFromScratch(std::size_t width, std::size_t height,
+                                           const FrameView& frame, const TraceView& view,
+                                           double ratio, const BarcodeValues* barcode = nullptr,
+                                           bool grid = false)
+    {
+        std::unique_ptr<D3D11TraceRenderer> kept = D3D11TraceRenderer::create(device.Get());
+        std::swap(renderer, kept);
+        auto drawn = draw(width, height, &frame, view, ratio, grid, barcode);
+        std::swap(renderer, kept);
+        return drawn;
+    }
+
+    enum class Drawn : std::uint8_t
+    {
+        kWhole,
+        kInParts,
+        kEither
+    };
+
+    // Draws the frame with the renderer that drew the frames before it and from scratch, and
+    // expects one picture, and the traces drawn as `how` says.
+    void step(const Scene& scene, const std::vector<std::byte>& bytes, const TraceView& view,
+              Drawn how, const std::string& what, std::size_t width = 0, std::size_t height = 0,
+              const BarcodeValues* barcode = nullptr, bool grid = false)
+    {
+        SCOPED_TRACE(scene.name + ": " + what);
+        width = width == 0 ? scene.width : width;
+        height = height == 0 ? scene.height : height;
+        const auto frame = FrameView::read(bytes);
+        ASSERT_TRUE(frame);
+        const D3D11TraceRenderer::Work before = renderer->work();
+        const auto kept = draw(width, height, &*frame, view, scene.ratio, grid, barcode);
+        const D3D11TraceRenderer::Work after = renderer->work();
+        const auto fresh = drawFromScratch(width, height, *frame, view, scene.ratio, barcode, grid);
+        ASSERT_TRUE(kept);
+        ASSERT_TRUE(fresh);
+        expectEqual(*kept, *fresh, apart);
+        if (how == Drawn::kWhole) {
+            EXPECT_EQ(after.whole, before.whole + 1) << "drawn in parts";
+        } else if (how == Drawn::kInParts) {
+            EXPECT_EQ(after.parts, before.parts + 1) << "drawn whole";
+        }
+    }
+
+    // The two pictures are one, to within `allowed` levels a channel.
+    static void expectEqual(const Picture& kept, const Picture& fresh, int allowed = 0)
+    {
+        ASSERT_EQ(kept.pixels.size(), fresh.pixels.size());
+        std::size_t different = 0;
+        int furthest = 0;
+        std::string first;
+        for (std::size_t y = 0; y < kept.height; ++y) {
+            for (std::size_t x = 0; x < kept.width; ++x) {
+                int most = 0;
+                for (std::size_t channel = 0; channel < 4; ++channel) {
+                    most = std::max(most, std::abs(static_cast<int>(kept.at(x, y)[channel]) -
+                                                   static_cast<int>(fresh.at(x, y)[channel])));
+                }
+                if (most > allowed) {
+                    if (different == 0) {
+                        first = "(" + std::to_string(x) + ", " + std::to_string(y) + ")";
+                    }
+                    ++different;
+                    furthest = std::max(furthest, most);
+                }
+            }
+        }
+        EXPECT_EQ(different, 0U) << "pixels differ from the picture drawn from scratch, by up to "
+                                 << furthest << " levels, the first at " << first;
+    }
+
+    // Whether the frame's traces have points enough for a few of them to be a part of the picture.
+    static bool hasTraces(const FrameView& frame)
+    {
+        return frame.pointCount > 0 && (!frame.views.empty() || !frame.lanes.empty());
+    }
+
+    // How far a channel of a step's picture may be from the one drawn from scratch: none, but for
+    // traces that were moved (see the roll's test).
+    int apart = 0;
+};
+
+// A sweep: the newest audio alters a few columns behind a playhead that moves on, frame after
+// frame. A user sees the new stretch join the kept traces with no seam and no old trace left
+// under it, in every mode, layout and shape.
+TEST_F(D3D11TraceRendererSequence, DrawsASweepsNewColumnsOverTheTracesItKept)
+{
+    for (const Scene& scene : scenes()) {
+        const FrameView first = scene.frame();
+        if (!hasTraces(first)) {
+            continue;
+        }
+        const std::size_t count = first.pointCount;
+        const bool playhead = first.has(protocol::FrameFlag::kSynced) && first.cursor >= 0.0;
+        std::vector<std::byte> bytes = scene.bytes;
+        forget(); // Nothing kept from the scene before.
+        step(scene, bytes, scene.view, Drawn::kWhole, "the first frame");
+        const std::size_t stride = std::max<std::size_t>(1, count / 9);
+        const std::size_t length = std::max<std::size_t>(1, count / 16);
+        for (std::size_t frame = 0; frame < 6; ++frame) {
+            const std::size_t from = std::min(count - 1, frame * stride);
+            const std::size_t to = std::min(count, from + length);
+            bytes = pointsAltered(bytes, from, to);
+            if (playhead) {
+                bytes = playheadAt(bytes, static_cast<double>(to) / static_cast<double>(count));
+            }
+            step(scene, bytes, scene.view, count >= 64 ? Drawn::kInParts : Drawn::kEither,
+                 "points " + std::to_string(from) + " to " + std::to_string(to));
+        }
+        // Traces whose newest audio is at different columns: the first's early, the last's late,
+        // and the other way round.
+        const std::size_t last = blockCount(first) - 1;
+        for (const std::size_t early : {std::size_t{0}, last}) {
+            bytes = pointsAlteredIn(pointsAlteredIn(bytes, early, count / 4, count / 4 + 1),
+                                    last - early, 3 * count / 4, 3 * count / 4 + 1);
+            step(scene, bytes, scene.view, Drawn::kEither,
+                 "points apart in the first and the last trace");
+        }
+        // The last points, and a point where there was none before.
+        bytes = pointsAltered(bytes, count - 1, count);
+        step(scene, bytes, scene.view, Drawn::kEither, "the last point");
+        // The playhead alone, and gone.
+        if (playhead) {
+            step(scene, playheadAt(bytes, 0.37), scene.view, Drawn::kInParts,
+                 "the playhead moved back");
+            step(scene, playheadAt(bytes, -1.0), scene.view, Drawn::kInParts, "the playhead gone");
+        }
+        // A new cycle: every point new.
+        step(scene, pointsAltered(bytes, 0, count), scene.view, Drawn::kEither, "every point");
+    }
+}
+
+// A missing point beside the stretch drawn again: its neighbours draw their own ends, which the
+// part has to hold.
+TEST_F(D3D11TraceRendererSequence, DrawsAPointThatGoesMissingAndComesBack)
+{
+    for (const Scene& scene : scenes()) {
+        const FrameView first = scene.frame();
+        if (!hasTraces(first) || first.pointCount < 64) {
+            continue;
+        }
+        const std::size_t count = first.pointCount;
+        std::vector<std::byte> bytes = scene.bytes;
+        forget(); // Nothing kept from the scene before.
+        step(scene, bytes, scene.view, Drawn::kWhole, "the first frame");
+        const float none = std::numeric_limits<float>::quiet_NaN();
+        for (const std::size_t point : {count / 2, count / 2 + 1, count / 4}) {
+            const std::vector<std::byte> before = bytes;
+            for (std::size_t block = 0; block < blockCount(first); ++block) {
+                for (std::size_t within = 0; within < valuesPerPoint(first); ++within) {
+                    setValue(bytes, first, block, point, within, none);
+                }
+            }
+            step(scene, bytes, scene.view, Drawn::kInParts,
+                 "point " + std::to_string(point) + " missing");
+            if (point == count / 4) {
+                bytes = before;
+                step(scene, bytes, scene.view, Drawn::kInParts, "the point back");
+            }
+        }
+    }
+}
+
+// A setting, a colour, the highlight or the size changed between two frames: where the kept traces
+// were drawn the old way none of them may stay, and whatever changed the picture is the one drawn
+// from scratch.
+TEST_F(D3D11TraceRendererSequence, DrawsEveryTraceAfreshWhenHowTheyAreDrawnChanges)
+{
+    const std::vector<ViewChange> changes = viewChanges();
+    std::size_t next = 0;
+    for (const Scene& scene : scenes()) {
+        const FrameView first = scene.frame();
+        if (!hasTraces(first)) {
+            continue;
+        }
+        forget(); // Nothing kept from the scene before.
+        step(scene, scene.bytes, scene.view, Drawn::kWhole, "the first frame");
+        // Three of the changes for each scene, each change in turn over the scenes.
+        TraceView view = scene.view;
+        for (std::size_t each = 0; each < 3; ++each) {
+            const ViewChange& change = changes[next++ % changes.size()];
+            change.alter(view);
+            step(scene, scene.bytes, view, Drawn::kEither, "the trace view's " + change.name);
+        }
+        step(scene, scene.bytes, scene.view, Drawn::kEither, "the trace view as it was");
+        step(scene, scene.bytes, scene.view, Drawn::kInParts, "the same frame again");
+        step(scene, scene.bytes, scene.view, Drawn::kWhole, "a wider picture", scene.width + 8,
+             scene.height);
+        step(scene, scene.bytes, scene.view, Drawn::kWhole, "the size as it was");
+        const BarcodeValues barcode{.picture = 5, .drawnFor = 9};
+        step(scene, scene.bytes, scene.view, Drawn::kInParts, "the frame barcode on", 0, 0,
+             &barcode);
+    }
+}
+
+// One renderer, scene after scene: other lanes, other views, a difference's lane coming and
+// going, each over what the scene before left in the layer.
+TEST_F(D3D11TraceRendererSequence, DrawsEachSceneOverTheOneBefore)
+{
+    for (std::size_t pass = 0; pass < 2; ++pass) {
+        for (const Scene& scene : scenes()) {
+            if (!hasTraces(scene.frame())) {
+                continue;
+            }
+            step(scene, scene.bytes, scene.view, Drawn::kEither, "after another scene");
+        }
+    }
+}
+
+// Every field of the frame's header altered in turn (PictureSequences.h names each as one the
+// traces are drawn from or not): the picture is the one drawn from scratch either way, so a field
+// wrongly taken for one the traces ignore shows here as traces left as they were.
+TEST_F(D3D11TraceRendererSequence, DrawsTheSamePictureWhicheverHeaderFieldChanged)
+{
+    // A third of the scenes for each field, in turn, so that every scene meets fields of both
+    // kinds (PictureChangeTests asks every field of every scene what is drawn again).
+    const std::vector<Scene>& all = scenes();
+    std::size_t fieldIndex = 0;
+    for (const protocol::FrameHeader::Field& field : protocol::FrameHeader::kFields) {
+        ++fieldIndex;
+        for (std::size_t index = fieldIndex % 3; index < all.size(); index += 3) {
+            const Scene& scene = all[index];
+            if (!hasTraces(scene.frame())) {
+                continue;
+            }
+            // The playhead moved far enough to be seen moved.
+            const auto bytes = field.name == "cursor" ? std::optional(playheadAt(scene.bytes, 0.61))
+                                                      : fieldAltered(scene.bytes, field);
+            if (!bytes) {
+                continue;
+            }
+            step(scene, scene.bytes, scene.view, Drawn::kEither,
+                 "before " + std::string(field.name));
+            step(scene, *bytes, scene.view, Drawn::kEither, std::string(field.name) + " altered");
+        }
+    }
+}
+
+// The scenes a roll can be drawn in: columns, one a pixel, the frame's range the trace view's; each
+// as a free-running frame on its grid of columns.
+std::vector<Scene> scenesThatRoll()
+{
+    std::vector<Scene> out;
+    for (Scene scene : scenes()) {
+        const FrameView frame = scene.frame();
+        if (frame.mode == protocol::FrameMode::kMinMax && frame.pointCount == scene.width &&
+            frame.pointCount >= 64 && (!frame.views.empty() || !frame.lanes.empty()) &&
+            frame.viewStart == scene.view.view.start && frame.viewEnd == scene.view.view.end) {
+            scene.bytes = onGrid(scene.bytes, 5000.0);
+            out.push_back(std::move(scene));
+        }
+    }
+    return out;
+}
+
+// In Free the traces move left as audio arrives. A user sees the traces the renderer kept move by
+// the columns that came in and the new columns join them at the right, with the grid standing
+// still under them, Compare's shading following the audio, and no seam at either edge.
+TEST_F(D3D11TraceRendererSequence, RollsTheTracesItKeptAndDrawsTheNewColumns)
+{
+    const std::vector<Scene> rolling = scenesThatRoll();
+    ASSERT_FALSE(rolling.empty());
+    // Traces that were moved are within a level of the same traces drawn where they now are: the
+    // shaders place a point in 32-bit floats, so the same audio drawn as point 12 and then as
+    // point 0 lands a few ten-thousandths of a pixel apart, which can take an edge pixel's
+    // coverage across a rounding step (AD-30). Two levels on graphics hardware, as for the page's
+    // pictures (an Intel one put one pixel of one scene's rolls two levels off).
+    apart = levels();
+    for (const Scene& scene : rolling) {
+        const std::size_t count = scene.frame().pointCount;
+        for (const bool grid : {false, true}) {
+            const std::string with = grid ? ", the grid drawn" : "";
+            std::vector<std::byte> bytes = scene.bytes;
+            forget(); // Nothing kept from the scene before.
+            step(scene, bytes, scene.view, Drawn::kWhole, "the first frame" + with, 0, 0, nullptr,
+                 grid);
+            for (const std::size_t shift :
+                 {std::size_t{1}, std::size_t{12}, std::size_t{3}, std::size_t{12}, count / 6}) {
+                bytes = rolledOn(bytes, shift);
+                const std::uint64_t rolls = renderer->work().rolls;
+                step(scene, bytes, scene.view, Drawn::kInParts,
+                     "a roll by " + std::to_string(shift) + with, 0, 0, nullptr, grid);
+                EXPECT_EQ(renderer->work().rolls, rolls + 1) << scene.name;
+            }
+            // A lane changing in the middle while the picture rolls.
+            bytes = pointsAltered(rolledOn(bytes, 7), count / 2, count / 2 + 2);
+            step(scene, bytes, scene.view, Drawn::kInParts, "a roll and a change" + with, 0, 0,
+                 nullptr, grid);
+            // No new column yet: nothing moves.
+            const std::uint64_t rolls = renderer->work().rolls;
+            step(scene, bytes, scene.view, Drawn::kInParts, "the same column" + with, 0, 0, nullptr,
+                 grid);
+            EXPECT_EQ(renderer->work().rolls, rolls) << scene.name;
+            // Off the grid (a view frozen, or another time base) and back on it: drawn afresh.
+            step(scene, onGrid(bytes, std::numeric_limits<double>::quiet_NaN()), scene.view,
+                 Drawn::kWhole, "off the grid" + with, 0, 0, nullptr, grid);
+            step(scene, bytes, scene.view, Drawn::kWhole, "back on the grid" + with, 0, 0, nullptr,
+                 grid);
+            // Twice as wide, each column two pixels: the traces move by the columns' width.
+            step(scene, bytes, scene.view, Drawn::kWhole, "twice as wide" + with, scene.width * 2,
+                 scene.height, nullptr, grid);
+            bytes = rolledOn(bytes, 5);
+            const std::uint64_t wideRolls = renderer->work().rolls;
+            step(scene, bytes, scene.view, Drawn::kInParts, "a roll at twice the width" + with,
+                 scene.width * 2, scene.height, nullptr, grid);
+            EXPECT_EQ(renderer->work().rolls, wideRolls + 1) << scene.name;
+        }
+    }
+}
+
+// A roll's first frame needs a second layer. Direct3D refusing its memory then is reported like
+// any refused target, and nothing kept is lost: once granted, the next frame rolls.
+TEST_F(D3D11TraceRendererSequence, ReportsARefusedSecondLayerAtTheFirstRoll)
+{
+    const std::vector<Scene> rolling = scenesThatRoll();
+    ASSERT_FALSE(rolling.empty());
+    const Scene& scene = rolling.front();
+    apart = levels(); // Moved traces: see RollsTheTracesItKeptAndDrawsTheNewColumns.
+    step(scene, scene.bytes, scene.view, Drawn::kWhole, "the first frame");
+    const std::vector<std::byte> next = rolledOn(scene.bytes, 9);
+    const auto frame = FrameView::read(next);
+    ASSERT_TRUE(frame);
+    renderer->refuseLayerForTesting(true);
+    EXPECT_FALSE(draw(scene.width, scene.height, &*frame, scene.view, scene.ratio));
+    renderer->refuseLayerForTesting(false);
+    const std::uint64_t rolls = renderer->work().rolls;
+    step(scene, next, scene.view, Drawn::kInParts, "the roll, the layer granted");
+    EXPECT_EQ(renderer->work().rolls, rolls + 1);
+}
+
+// What the change is for: over a sweep's frames the traces are drawn whole once, and after that
+// only where they changed, which is less than a picture's width in all.
+TEST_F(D3D11TraceRendererSequence, DrawsOnlyPartsOfASweepsFrames)
+{
+    std::size_t tried = 0;
+    for (const Scene& scene : scenes()) {
+        const FrameView first = scene.frame();
+        if (!hasTraces(first) || first.pointCount < 64) {
+            continue;
+        }
+        ++tried;
+        const std::size_t count = first.pointCount;
+        std::vector<std::byte> bytes = scene.bytes;
+        forget(); // Nothing kept from the scene before.
+        ASSERT_TRUE(draw(scene));
+        const std::size_t frames = 8;
+        for (std::size_t frame = 0; frame < frames; ++frame) {
+            const std::size_t from = count / 4 + frame * (count / 32);
+            bytes = pointsAltered(bytes, from, from + count / 32);
+            const auto next = FrameView::read(bytes);
+            ASSERT_TRUE(next);
+            ASSERT_TRUE(draw(scene.width, scene.height, &*next, scene.view, scene.ratio));
+        }
+        const D3D11TraceRenderer::Work work = renderer->work();
+        EXPECT_EQ(work.whole, 1U) << scene.name;
+        EXPECT_EQ(work.parts, frames) << scene.name;
+        EXPECT_LT(work.partColumns, scene.width) << scene.name;
+    }
+    EXPECT_GT(tried, 0U);
+}
+
+// Direct3D refusing the memory for the traces' layer is reported like a refused coverage target,
+// and nothing is drawn; once it grants it, the picture is the page's. At a first frame, and at a
+// new size with the layer of the size before still held.
+TEST_F(D3D11TraceRendererSequence, ReportsARefusedLayerAndDrawsAgainOnceItIsGiven)
+{
+    const std::vector<Scene>& all = scenes();
+    const Scene& scene =
+        *std::ranges::find_if(all, [](const Scene& each) { return hasTraces(each.frame()); });
+    renderer->refuseLayerForTesting(true);
+    EXPECT_FALSE(draw(scene));
+    renderer->refuseLayerForTesting(false);
+    auto drawn = draw(scene);
+    ASSERT_TRUE(drawn);
+    expectSamePicture(scene, *drawn, levels());
+
+    const FrameView frame = scene.frame();
+    renderer->refuseLayerForTesting(true);
+    EXPECT_FALSE(draw(scene.width + 16, scene.height, &frame, scene.view, scene.ratio));
+    renderer->refuseLayerForTesting(false);
+    // Back at the first size, where a frame was drawn before the refusal: the layer is made anew
+    // and holds nothing, so every trace is drawn.
+    step(scene, scene.bytes, scene.view, Drawn::kWhole, "the first size again");
+    step(scene, scene.bytes, scene.view, Drawn::kWhole, "the size refused before", scene.width + 16,
+         scene.height);
 }
 
 } // namespace

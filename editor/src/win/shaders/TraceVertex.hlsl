@@ -54,8 +54,10 @@ TracePiece main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     int corner = int(vertexId % 6u);
     bool farSide = corner == 2 || corner == 3 || corner == 5;
     bool upper = corner == 1 || corner == 4 || corner == 5;
-    int i = int(instanceId);
-    float pad = u.lineHalf + 0.75;
+    // Direct3D counts a draw's instances from zero whatever its first instance: the point a part
+    // of the picture starts at comes in the uniforms.
+    int i = int(instanceId) + u.firstPoint;
+    float pad = u.lineHalf + u.piecePad;
     float lo;
     float hi;
     bool present = pointAt(i, lo, hi);

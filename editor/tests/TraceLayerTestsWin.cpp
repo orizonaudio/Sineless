@@ -600,6 +600,27 @@ TEST_F(TraceLayerWinTest, MakesItsGraphicsDeviceAgainAfterItIsRemoved)
     }
 }
 
+// The renderer keeps the traces it drew and draws again only those that changed: a frame that
+// comes again as it was draws none of its traces afresh. A device removed and made again has kept
+// nothing, so the frame after it is drawn afresh.
+TEST_F(TraceLayerWinTest, DrawsTheTracesAfreshOnlyWhenNothingOfThemIsKept)
+{
+    open();
+    source.always = true;
+    show();
+    ASSERT_TRUE(draws(10)) << state();
+    const TraceLayerCore::TraceWork first = stats().traces;
+    ASSERT_GE(first.whole, 1U) << state();
+    ASSERT_TRUE(draws(10)) << state();
+    const TraceLayerCore::TraceWork again = stats().traces;
+    EXPECT_EQ(again.whole, first.whole) << "the same frame's traces drawn afresh";
+    EXPECT_GT(again.parts, first.parts);
+    EXPECT_EQ(again.partColumns, first.partColumns) << "columns of the same frame drawn again";
+    layer->removeDeviceForTesting();
+    EXPECT_TRUE(pumpUntil([&] { return stats().traces.whole > again.whole; }, 2s)) << state();
+    EXPECT_FALSE(layer->lost());
+}
+
 // Graphics memory refused to a device that works stops native drawing at once, and the editor is
 // told so, to say what to do: drawn again and again, the picture would be refused every time, for
 // as long as the failures last before the layer gives up.

@@ -25,6 +25,8 @@ struct TraceUniforms
     float dotRadius;
     int thin;
     int fill;
+    float piecePad;
+    int firstPoint;
 };
 
 cbuffer TraceConstants : register(b0)
