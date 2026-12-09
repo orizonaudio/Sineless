@@ -252,6 +252,21 @@ void PairSearch::start(std::span<const float> a, std::span<const float> b, std::
     const std::size_t length = std::min(a.size(), b.size());
     trackA.assign(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(length));
     trackB.assign(b.begin(), b.begin() + static_cast<std::ptrdiff_t>(length));
+    begin(maxOffset, block, align);
+}
+
+void PairSearch::startTaking(std::vector<float>& a, std::vector<float>& b, std::size_t maxOffset,
+                             std::size_t block, bool align)
+{
+    assert(a.size() == b.size());
+    std::swap(trackA, a);
+    std::swap(trackB, b);
+    begin(maxOffset, block, align);
+}
+
+void PairSearch::begin(std::size_t maxOffset, std::size_t block, bool align)
+{
+    const std::size_t length = trackA.size();
     blockLength = block == 0 ? std::max<std::size_t>(length, 1) : block;
     const std::size_t blocks = (length + blockLength - 1) / blockLength;
     energiesA.assign(blocks, 0.0);
