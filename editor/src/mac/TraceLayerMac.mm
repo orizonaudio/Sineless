@@ -46,6 +46,10 @@ struct Shared final : TraceLayerCore::Surface, std::enable_shared_from_this<Shar
     std::atomic<bool> stalled{false};
     std::atomic<int> refuseDrawables{0};
     std::atomic<double> holdCommit{0.0};
+    // A picture's commands failed on the GPU. Set on Metal's thread, which can still be running a
+    // picture's handler after the render thread let the renderer go, so it is the render thread
+    // that tells the renderer, before it draws the next picture.
+    std::atomic<bool> pictureFailed{false};
 
     // Set before the render thread signals that it has started.
     CFRunLoopRef runLoop = nullptr;
@@ -109,7 +113,7 @@ void completed(const std::shared_ptr<Shared>& shared, id<MTLCommandBuffer> buffe
         return;
     }
     // What the picture left in the renderer's kept layer is unknown: the next is drawn afresh.
-    shared->renderer->pictureFailed();
+    shared->pictureFailed.store(true);
     const bool persistent = code == kDeviceRemoved || code == MTLCommandBufferErrorAccessRevoked ||
                             code == MTLCommandBufferErrorNotPermitted;
     shared->core.completed(persistent ? TraceLayerCore::Outcome::kGone
@@ -132,6 +136,9 @@ TraceLayerCore::Surface::Drawn Shared::draw(const Drawing& drawing)
     }
     if (refuseTargets.exchange(false)) {
         renderer->refuseCoverageTargetsForTesting(true);
+    }
+    if (pictureFailed.exchange(false)) {
+        renderer->pictureFailed();
     }
     id<MTLCommandBuffer> buffer = [queue commandBuffer];
     const auto result = renderer->encode(buffer, drawable.texture, drawing.frame, *drawing.view,

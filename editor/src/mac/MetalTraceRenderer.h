@@ -58,8 +58,8 @@ public:
 #endif
 
     // A picture drawn by `encode` did not reach the GPU's end (its command buffer failed): what
-    // the kept layer holds is then unknown, and the next frame's traces are drawn afresh. Any
-    // thread.
+    // the kept layer holds is then unknown, and the next frame's traces are drawn afresh. On the
+    // thread that encodes.
     virtual void pictureFailed() = 0;
 
     // How the frames' traces were drawn so far: afresh, whole, or only the parts that differed
