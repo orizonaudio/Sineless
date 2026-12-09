@@ -173,6 +173,106 @@ TEST_P(PictureChangeOfAScene, HoldsEveryPixelTheAlteredPointsPiecesReach)
     }
 }
 
+// A zoomed-in view marks each sample with a dot wider than the line. A user sees the dot of a
+// sample that changed drawn whole, and the dot it had before gone: the stretch drawn again reaches
+// as far as the dot does, with its points packed closer than the dot is wide (a thick line, as on
+// a display at twice the scale).
+TEST(PictureChangeTest, HoldsAChangedSamplesDot)
+{
+    std::size_t tried = 0;
+    for (Scene scene : scenesWithTraces()) {
+        scene.view.lineWidth = 3.0;
+        const FrameView frame = scene.frame();
+        const TraceLine line =
+            traceLine(frame, tracePlacement(frame, scene.view.view), scene.view.traceShape,
+                      scene.view.lineWidth, static_cast<double>(scene.width));
+        if (line.dotEvery <= 0 || scene.view.traceShape == protocol::TraceShape::kFilled) {
+            continue;
+        }
+        SCOPED_TRACE(scene.name);
+        const auto every = static_cast<std::size_t>(line.dotEvery);
+        const std::size_t sample = frame.pointCount / 2 / every * every;
+        const PictureChange change =
+            changeFrom(scene, pointsAltered(scene.bytes, sample, sample + 1));
+        ASSERT_FALSE(change.whole);
+        ASSERT_EQ(change.partCount, 1U);
+        // The dot's radius, half the line around it, and the half pixel its edge fades over.
+        const double reach =
+            protocol::kSampleDotRadius * scene.view.lineWidth + scene.view.lineWidth / 2.0 + 0.5;
+        const double centre = pixelOf(scene, frame, static_cast<double>(sample));
+        EXPECT_LE(static_cast<double>(change.parts[0].left), std::floor(centre - reach));
+        EXPECT_GE(static_cast<double>(change.parts[0].right), std::ceil(centre + reach));
+        ++tried;
+    }
+    EXPECT_GT(tried, 0U);
+}
+
+// A scene's columns silent over their first half and sounding over the second, in every trace: a
+// track that starts playing part of the way across a sweep.
+std::vector<std::byte> soundingAfterSilence(const Scene& scene)
+{
+    std::vector<std::byte> bytes = scene.bytes;
+    const FrameView frame = scene.frame();
+    const std::size_t count = frame.pointCount;
+    for (std::size_t block = 0; block < blockCount(frame); ++block) {
+        for (std::size_t point = 0; point < count; ++point) {
+            setValue(bytes, frame, block, point, 0, point < count / 2 ? 0.0f : -0.25f);
+            setValue(bytes, frame, block, point, 1, point < count / 2 ? 0.0f : 0.25f);
+        }
+    }
+    return bytes;
+}
+
+// The same with silence over the points [first, end) too.
+std::vector<std::byte> silentOver(const std::vector<std::byte>& from, std::size_t first,
+                                  std::size_t end)
+{
+    std::vector<std::byte> bytes = from;
+    const FrameView frame = FrameView::read(from).value_or(FrameView{});
+    for (std::size_t block = 0; block < blockCount(frame); ++block) {
+        for (std::size_t point = first; point < end; ++point) {
+            setValue(bytes, frame, block, point, 0, 0.0f);
+            setValue(bytes, frame, block, point, 1, 0.0f);
+        }
+    }
+    return bytes;
+}
+
+// Silence is the same bits wherever it is. A track that sounded and falls silent has changed there
+// all the same, however much silence the frame before held elsewhere: a user sees the old trace
+// go, from where the silence starts to where it ends. Over columns (a low and a high each), at
+// the start of what sounded and at its end.
+TEST(PictureChangeTest, FindsWhereATraceFellSilentBesideSilence)
+{
+    std::size_t tried = 0;
+    for (Scene scene : scenesWithTraces()) {
+        const FrameView frame = scene.frame();
+        const std::size_t count = frame.pointCount;
+        if (frame.mode != protocol::FrameMode::kMinMax || count < 240) {
+            continue;
+        }
+        SCOPED_TRACE(scene.name);
+        scene.bytes = soundingAfterSilence(scene);
+        const std::size_t third = count / 3;
+        {
+            SCOPED_TRACE("silent from where it began to sound");
+            const PictureChange change =
+                changeFrom(scene, silentOver(scene.bytes, count / 2, count / 2 + third));
+            EXPECT_TRUE(change.whole || change.partCount == 1);
+            expectHolds(scene, change, count / 2, count / 2 + third);
+        }
+        {
+            SCOPED_TRACE("silent to the end");
+            const PictureChange change =
+                changeFrom(scene, silentOver(scene.bytes, count - third, count));
+            EXPECT_TRUE(change.whole || change.partCount == 1);
+            expectHolds(scene, change, count - third, count);
+        }
+        ++tried;
+    }
+    EXPECT_GT(tried, 0U);
+}
+
 // The scenes with two traces or more, and points enough for two of them to change apart.
 std::vector<Scene> scenesWithSeveralTraces()
 {
