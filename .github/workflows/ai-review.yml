@@ -256,6 +256,10 @@ jobs:
           # The job's own token, limited to its permissions and expiring with it, rather than the
           # Claude app's broader one.
           github_token: ${{ github.token }}
+          # A fork's pull request is reviewed on a maintainer's /ai-review, once the gate has
+          # checked their write access; since 1.0.288 the action skips forks unless this is set,
+          # and the review would end in error (scripts/tests/ai-review-forks.test.ts).
+          allow_fork_prs: "true"
           prompt: |
             REPO: ${{ github.repository }}
             PULL REQUEST: ${{ steps.pr.outputs.number }}
@@ -352,6 +356,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          allow_fork_prs: "true"
           prompt: |
             REPO: ${{ github.repository }}
             PULL REQUEST: ${{ steps.pr.outputs.number }}
