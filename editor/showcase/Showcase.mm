@@ -5,7 +5,11 @@
 // titles and captions take the plugin's type (ui/src/fonts), colours (ui/src/tokens.css) and mark
 // (ui/src/brand/mark.svg).
 //
-//   showcase --stems=DIR [--prefix=Hero] [--out=build/showcase/Sineless.mp4] [--frames=N]
+//   showcase --stems=DIR [--film=trailer|vertical] [--prefix=Hero] [--out=FILE] [--frames=N]
+//
+// The trailer is 16:9, 84 s, written to build/showcase/Sineless.mp4 unless --out names another
+// file; the vertical cut, for phones, is 9:16, 28 s, written to "build/showcase/Sineless
+// vertical.mp4".
 //
 // DIR holds the song exported from Live with "All Individual Tracks", 16 bars from bar 17 at
 // 120 BPM and 48 kHz, rendered as a loop: "<prefix> <track>.wav" for each track the script names
@@ -92,6 +96,7 @@ struct Film
     double pageArrives = 0; // The page fades in and settles from here.
     double pageLeaves = 0;  // The page gives way to the end card from here.
     bool pointer = true;    // Whether the pointer is drawn (its track moves the zoom anyway).
+    bool popovers = true;   // Captions as popovers over the page, or as headlines above it.
     double pointerHides = 0;
     double endCard = 0; // The end card fades in from here, its name's baseline at endCardY.
     double endCardY = 0;
@@ -119,16 +124,44 @@ Film trailer()
             .pageArrives = 0.1,
             .pageLeaves = 77.0,
             .pointer = true,
+            .popovers = true,
             .pointerHides = 57.2,
             .endCard = 77.6,
             .endCardY = 540};
 }
 
+// The vertical cut, 9:16, for phones: the window, small, under the name, then the camera moves in
+// on its lanes. The page is filmed into a 1080 x 900 band across the frame's middle, y 540-1440,
+// and the text stands above it from y 290, so all of it clears what the apps lay over the top 15 %
+// and the bottom 25 % of the frame (Reap's guide; the apps publish none for organic posts). The
+// song plays from its start, the bass under the first 16 seconds.
+Film vertical()
+{
+    return {.name = "vertical",
+            .video = {.width = 1080,
+                      .height = 1920,
+                      .viewport = {.origin = {.x = 0, .y = 540},
+                                   .size = {.width = 1080, .height = 900}}},
+            .seconds = 28.0,
+            .songStart = 0.0,
+            .fadeIn = 0.05, // The loop's first downbeat, with its attack.
+            .startMode = "multi",
+            .dipFrom = 16.0,
+            .dipTo = 17.2,
+            .pageArrives = -1.2, // In view from the first frame.
+            .pageLeaves = 23.0,
+            .pointer = false, // Its shots change in cuts; a pointer is too small on a phone.
+            .popovers = false,
+            .endCard = 23.6,
+            .endCardY = 930};
+}
+
 struct Options
 {
     std::string stems;
+    std::string film = "trailer";
     std::string prefix = "Hero";
-    std::string out = "build/showcase/Sineless.mp4";
+    std::string out; // By default, named after the film.
     int frames = -1; // Stop early, for trying out the script.
 };
 
@@ -142,6 +175,8 @@ Options parse(std::span<const char* const> arguments)
         const std::string value = equals == std::string::npos ? "" : argument.substr(equals + 1);
         if (key == "--stems") {
             options.stems = value;
+        } else if (key == "--film") {
+            options.film = value;
         } else if (key == "--prefix") {
             options.prefix = value;
         } else if (key == "--out") {
@@ -152,6 +187,13 @@ Options parse(std::span<const char* const> arguments)
     }
     if (options.stems.empty()) {
         throw std::runtime_error("--stems=DIR is required: the song's tracks, exported from Live");
+    }
+    if (options.film != "trailer" && options.film != "vertical") {
+        throw std::runtime_error("--film=" + options.film + " is not a film: trailer or vertical");
+    }
+    if (options.out.empty()) {
+        options.out = options.film == "trailer" ? "build/showcase/Sineless.mp4"
+                                                : "build/showcase/Sineless vertical.mp4";
     }
     return options;
 }
@@ -794,13 +836,13 @@ void drawCaption(CGContextRef context, const Video& video, const std::string& he
 // Geist at the website's display-xl size and tracking. `line` sits below it in the grey ink, and
 // `link`, if any, below that in Geist Mono in the accent.
 void drawLockup(CGContextRef context, const Video& video, double alpha, double y,
-                const std::string& line, const std::string& link = "")
+                const std::string& line, const std::string& link = "", double size = 76)
 {
     if (alpha <= 0.0) {
         return;
     }
     const Text word{
-        .text = "Sineless", .size = 76 * kCss, .weight = 600, .tracking = -0.04, .a = alpha};
+        .text = "Sineless", .size = size * kCss, .weight = 600, .tracking = -0.04, .a = alpha};
     const double markSize = word.size * 0.78;
     const double gap = word.size * 0.3;
     const double wordWidth = textWidth(word) - word.tracking * word.size;
@@ -829,6 +871,62 @@ void drawLockup(CGContextRef context, const Video& video, double alpha, double y
                   .colour = palette().accent,
                   .a = alpha},
                  video.width / 2.0, y + 74 * kCss);
+    }
+}
+
+// The lines of `text` that fit `width`, broken between words.
+std::vector<std::string> wrapped(const Text& text, double width)
+{
+    std::vector<std::string> lines;
+    std::istringstream words(text.text);
+    std::string word;
+    std::string line;
+    while (words >> word) {
+        std::string longer = line;
+        if (!longer.empty()) {
+            longer += ' ';
+        }
+        longer += word;
+        Text candidate = text;
+        candidate.text = longer;
+        if (!line.empty() && textWidth(candidate) > width) {
+            lines.push_back(line);
+            line = word;
+        } else {
+            line = longer;
+        }
+    }
+    if (!line.empty()) {
+        lines.push_back(line);
+    }
+    return lines;
+}
+
+// A caption as a headline above the page, without a panel: the headline in the ink at the
+// popovers' title size, its line below in the grey ink, wrapped within the frame's sides less
+// 10 % each, rising in and fading out. `y` is the headline's baseline.
+void drawHeadline(CGContextRef context, const Video& video, const std::string& headline,
+                  const std::string& detail, double y, double visible)
+{
+    if (visible <= 0.0) {
+        return;
+    }
+    const double rise = 12 * (1 - visible);
+    const Text title{
+        .text = headline, .size = 30 * kCss, .weight = 600, .tracking = -0.025, .a = visible};
+    drawText(context, title, video.width / 2.0, y + rise);
+    const Text line{.text = detail,
+                    .size = 17 * kCss,
+                    .weight = 400,
+                    .tracking = -0.005,
+                    .colour = palette().ink2,
+                    .a = visible};
+    double baseline = y + rise + 31 * kCss;
+    for (const std::string& text : wrapped(line, video.width * 0.8)) {
+        Text part = line;
+        part.text = text;
+        drawText(context, part, video.width / 2.0, baseline);
+        baseline += 22 * kCss;
     }
 }
 
@@ -1060,7 +1158,7 @@ int run(const Options& options)
         // Each video frame is the page's own snapshot, which holds no natively drawn traces: the
         // page draws them, and frames follow the stepped time rather than a display.
         orizon::editor::EditorCore::setNativeTraces(false);
-        const Film film = trailer();
+        const Film film = options.film == "vertical" ? vertical() : trailer();
         const Video& video = film.video;
 
         // The tracks, in their colours in the set. The first is the window filmed ("this
@@ -1315,11 +1413,32 @@ int run(const Options& options)
         // A closed hat's hit in the bar, just after its onset at 3/8, for the zoom to samples.
         constexpr double kHatHit = 0.3765;
         constexpr double kNoteZoom = 0.15;
+        // The film turns to the window of the sub before its compressors, in Multi with the sub
+        // after them, Compare on Diff.
+        const auto turnToBefore = [&] {
+            engine::InstanceRegistry::shared().add(before);
+            beforeJoined = true;
+            std::vector<std::uint64_t> after;
+            for (const auto& member : engine::InstanceRegistry::shared().members()) {
+                if (member.engine == engines[kSubIndex]) {
+                    after.push_back(member.serial);
+                }
+            }
+            before->setShown(std::move(after));
+            set(*before, SettingId::kDisplayMode, "multi");
+            set(*before, SettingId::kTimeBase, "beats");
+            set(*before, SettingId::kBeatSpan, "oneBar");
+            set(*before, SettingId::kViewLayout, "stacked");
+            set(*before, SettingId::kTraceShape, "filled");
+            set(*before, SettingId::kCompare, "on");
+            set(*before, SettingId::kCompareLane, "difference");
+            openWindow(before);
+        };
         // The trailer, building up: it's an oscilloscope; every track; in time with the song;
         // readouts under the pointer; down to the sample; cursors and the Meter; where tracks
         // cancel; what an effect changed. The bass plays while the film is at 4.8-20.8 s, under
         // Multi and the span.
-        std::vector<Cue> cues = {
+        std::vector<Cue> trailerCues = {
             // One wave: the kick, alone, as the page arrives under the name.
             {.at = 0.0, .run = [&] { look(1.04, middle, 5.0); }},
             // Every track: Mode -> Multi, overlaid for a moment.
@@ -1498,23 +1617,7 @@ int run(const Options& options)
             {.at = 58.2,
              .run =
                  [&] {
-                     engine::InstanceRegistry::shared().add(before);
-                     beforeJoined = true;
-                     std::vector<std::uint64_t> after;
-                     for (const auto& member : engine::InstanceRegistry::shared().members()) {
-                         if (member.engine == engines[kSubIndex]) {
-                             after.push_back(member.serial);
-                         }
-                     }
-                     before->setShown(std::move(after));
-                     set(*before, SettingId::kDisplayMode, "multi");
-                     set(*before, SettingId::kTimeBase, "beats");
-                     set(*before, SettingId::kBeatSpan, "oneBar");
-                     set(*before, SettingId::kViewLayout, "stacked");
-                     set(*before, SettingId::kTraceShape, "filled");
-                     set(*before, SettingId::kCompare, "on");
-                     set(*before, SettingId::kCompareLane, "difference");
-                     openWindow(before);
+                     turnToBefore();
                      look(1.0, middle, 0.1);
                  }},
             // Then freeze, and zoom into a note's start, where the compressor bites hardest:
@@ -1543,6 +1646,91 @@ int run(const Options& options)
                  }},
             {.at = 70.2, .run = [&] { look(1.0, middle, 0.8); }},
         };
+        // The vertical cut: every track; down to the sample; where tracks cancel; what an effect
+        // changed. Its shots change in cuts: the page's controls are clicked without a pointer, and
+        // the camera, at most 1.5 to 2 times, moves in on the shot's lane with its label at the
+        // left edge (at 1.5 the page's whole height still shows, so only 2 moves it up or down).
+        const auto onLane = [&](const char* label, double magnify, double duration) {
+            const auto lane = centre("#lane-labels span", label);
+            look(magnify, {.x = 0, .y = lane.y + 30}, duration);
+        };
+        std::vector<Cue> verticalCues = {
+            {.at = 0.0, .run = [&] { look(1.05, middle, 4.0); }},
+            // Into a closed hat, the most detailed sound in the bar: freeze at a bar's end, lines,
+            // and the wheel into its hit until its samples show.
+            {.at = 4.0,
+             .run =
+                 [&] {
+                     trace = box("#trace");
+                     const auto lane = centre("#lane-labels span", "closed hat");
+                     const Point hat{.x = trace.origin.x + trace.size.width * kHatHit,
+                                     .y = lane.y + 30};
+                     moveTo(hat, 0.1);
+                     look(2.0, {.x = hat.x, .y = hat.y - 40}, 1.2);
+                 }},
+            {.at = 5.92,
+             .run =
+                 [&] {
+                     pageCall("click('#freeze')");
+                     live = false;
+                 }},
+            {.at = 6.0, .run = [&] { shape("line"); }},
+            {.at = 6.4,
+             .run =
+                 [&] {
+                     zoomUntil = 6.85;
+                     zoomRate = -1.1;
+                 }},
+            // Where tracks cancel: the whole bar again, live; the kick and its sub layer alone,
+            // overlaid, Compare on Sum, the camera on the sum's lane.
+            {.at = 10.0,
+             .run =
+                 [&] {
+                     pageCall("reset()");
+                     shape("filled");
+                     pageCall("click('#freeze')");
+                     live = true;
+                     for (const char* name : {"Bass", "Snare", "Closed Hat", "Pluck"}) {
+                         show(name, false);
+                     }
+                     show("Sub", true);
+                     pageCall("click('#views-details')");
+                     pageCall("click('#compare button','sum')");
+                     pageCall("click('#views-details')");
+                     pageCall("click('#layout-details')");
+                     pageCall("click('#layout button','overlay')");
+                     pageCall("click('#layout-details')");
+                     look(1.0, middle, 0.0); // A cut: the camera too.
+                 }},
+            {.at = 10.2, .run = [&] { onLane("sum", 1.5, 0.8); }},
+            // What an effect changed: the sub before its compressors against the sub after them;
+            // then freeze, and the wheel into a note's start, where the compressor bites hardest.
+            {.at = 16.6,
+             .run =
+                 [&] {
+                     turnToBefore();
+                     look(1.0, middle, 0.0);
+                 }},
+            {.at = 17.0, .run = [&] { onLane("difference", 1.5, 0.8); }},
+            {.at = 18.6,
+             .run =
+                 [&] {
+                     pageCall("click('#freeze')");
+                     live = false;
+                     trace = box("#trace");
+                     const auto lane = centre("#lane-labels span", "difference");
+                     moveTo({.x = trace.origin.x + trace.size.width * kNoteStart, .y = lane.y + 40},
+                            0.1);
+                 }},
+            {.at = 18.8,
+             .run =
+                 [&] {
+                     zoomUntil = 18.8 + kNoteZoom;
+                     zoomRate = -1.1;
+                 }},
+            {.at = 22.4, .run = [&] { look(1.0, middle, 0.6); }},
+        };
+        const std::vector<Cue>& cues = film.name == "vertical" ? verticalCues : trailerCues;
         std::size_t nextCue = 0;
 
         struct Caption
@@ -1553,7 +1741,7 @@ int run(const Options& options)
             const char* headline;
             const char* detail;
         };
-        const std::array<Caption, 11> captions{{
+        const std::vector<Caption> trailerCaptions{{
             {.from = 7.0,
              .to = 13.0,
              .place = Place::kBottom,
@@ -1610,6 +1798,31 @@ int run(const Options& options)
              .headline = "macOS and Windows. VST3 and AU.",
              .detail = ""},
         }};
+        // The vertical's, above the page; where they sit does not matter.
+        const std::vector<Caption> verticalCaptions{{
+            {.from = -1.0, // In view from the first frame.
+             .to = 3.9,
+             .place = Place::kTop,
+             .headline = "Every track. All at once.",
+             .detail = "Each track with Sineless gets a lane in its colour, lined up in time."},
+            {.from = 4.2,
+             .to = 9.8,
+             .place = Place::kTop,
+             .headline = "Down to the sample.",
+             .detail = "Freeze, then zoom until every sample shows."},
+            {.from = 10.3,
+             .to = 15.9,
+             .place = Place::kTop,
+             .headline = "See where tracks cancel.",
+             .detail = "Compare shades where their sum falls, and says how deep."},
+            {.from = 17.2,
+             .to = 22.8,
+             .place = Place::kTop,
+             .headline = "See what every plugin does.",
+             .detail = "A compressor on the sub: red is what it took away."},
+        }};
+        const std::vector<Caption>& captions =
+            film.name == "vertical" ? verticalCaptions : trailerCaptions;
 
         Encoder encoder(options.out, video);
         CGImageRef background = makeBackground(video);
@@ -1749,9 +1962,18 @@ int run(const Options& options)
             const Camera view = framed({.zoom = zoom.at(now), .focus = focus.at(now)}, video);
             drawPage(context, video, page, view, settleScale, opacity);
             drawLockup(context, video, wordmark, film.wordmarkY, "An oscilloscope for your mix");
+            if (!film.popovers) {
+                // The brand stands above the page while it shows.
+                drawLockup(context, video, 1 - leave, 345, "", "", 36);
+            }
             for (const Caption& caption : captions) {
-                drawCaption(context, video, caption.headline, caption.detail, caption.place,
-                            shown(now, caption.from, caption.to, 0.45, 0.45));
+                const double visible = shown(now, caption.from, caption.to, 0.45, 0.45);
+                if (film.popovers) {
+                    drawCaption(context, video, caption.headline, caption.detail, caption.place,
+                                visible);
+                } else {
+                    drawHeadline(context, video, caption.headline, caption.detail, 440, visible);
+                }
             }
             if (film.pointer) {
                 const double cursorAlpha = cursorShown < 0.0
