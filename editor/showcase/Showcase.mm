@@ -55,19 +55,74 @@ constexpr double kTempo = 120.0;
 constexpr int kFps = 60;
 constexpr int kBlock = static_cast<int>(kRate) / kFps; // Audio per video frame.
 constexpr double kPreroll = 2.0; // Seconds played before the first frame: one bar.
-constexpr double kSeconds = 84.0;
-// Where in the song the first frame falls. The bass plays the loop's first 16 seconds only, so
-// it plays from 4.8 to 20.8 s of the film, under Multi and the span.
-constexpr double kSongStart = 27.2;
 // The song starts at bar 17 of the set; the host's position counts from there.
 constexpr double kSetStart = 32.0;
 
-constexpr int kVideoWidth = 1920;
-constexpr int kVideoHeight = 1080;
-// The editor fills the frame: 16:9 in CSS pixels, at 1.5 video pixels each.
+// The editor's size in CSS pixels: 16:9.
 constexpr double kEditorWidth = 1280.0;
 constexpr double kEditorHeight = 720.0;
-constexpr double kPageScale = kVideoWidth / kEditorWidth;
+
+// A film's frame: its size in video pixels, and the rectangle of it the page is filmed into.
+struct Video
+{
+    int width = 0;
+    int height = 0;
+    CGRect viewport{};
+    // Video pixels per CSS pixel of the page at zoom 1: the viewport's width holds the editor's.
+    [[nodiscard]] double pageScale() const { return viewport.size.width / kEditorWidth; }
+};
+
+// One film: its frame, where its song starts, and the times of its frame loop. Its cues and
+// captions follow its name in `run`.
+struct Film
+{
+    std::string name;
+    Video video;
+    double seconds = 0;               // Its length.
+    double songStart = 0;             // Where in the song the first frame falls, in seconds.
+    double fadeIn = 0;                // The sound's fade-in, in seconds.
+    const char* startMode = "single"; // The filmed window's display mode at the start.
+    // The name over the first shot, dimming the page, and its baseline; none if from == to.
+    double wordmarkFrom = 0;
+    double wordmarkTo = 0;
+    double wordmarkY = 0;
+    // A dip to dark as the film turns to another window.
+    double dipFrom = 0;
+    double dipTo = 0;
+    double pageArrives = 0; // The page fades in and settles from here.
+    double pageLeaves = 0;  // The page gives way to the end card from here.
+    bool pointer = true;    // Whether the pointer is drawn (its track moves the zoom anyway).
+    double pointerHides = 0;
+    double endCard = 0; // The end card fades in from here, its name's baseline at endCardY.
+    double endCardY = 0;
+};
+
+// The main trailer, 16:9: the page fills the frame, at 1.5 video pixels per CSS pixel. The song
+// starts at 27.2 s: the bass plays the loop's first 16 seconds only, so it plays from 4.8 to
+// 20.8 s of the film, under Multi and the span.
+Film trailer()
+{
+    return {.name = "trailer",
+            .video = {.width = 1920,
+                      .height = 1080,
+                      .viewport = {.origin = {.x = 0, .y = 0},
+                                   .size = {.width = 1920, .height = 1080}}},
+            .seconds = 84.0,
+            .songStart = 27.2,
+            .fadeIn = 1.0,
+            .startMode = "single",
+            .wordmarkFrom = 0.9,
+            .wordmarkTo = 4.6,
+            .wordmarkY = 560,
+            .dipFrom = 57.6,
+            .dipTo = 58.8,
+            .pageArrives = 0.1,
+            .pageLeaves = 77.0,
+            .pointer = true,
+            .pointerHides = 57.2,
+            .endCard = 77.6,
+            .endCardY = 540};
+}
 
 struct Options
 {
@@ -410,8 +465,9 @@ struct Colour
 // The website's surface grey, which lifts the paper towards the frame's centre; the website's
 // tokens are not in this repository.
 constexpr Colour kSurface{.r = 0x11 / 255.0, .g = 0x11 / 255.0, .b = 0x13 / 255.0};
-// CSS pixels of the page to pixels of the video, for sizes taken from the tokens.
-constexpr double kCss = kPageScale;
+// CSS pixels to pixels of the video, for sizes taken from the tokens: the trailer's page scale,
+// in both films, so text reads at the same size on a phone held upright as on a landscape screen.
+constexpr double kCss = 1.5;
 
 // A file of the UI's sources, found from this file's own place in the repository.
 std::filesystem::path uiFile(const std::filesystem::path& relative)
@@ -549,18 +605,18 @@ void drawText(CGContextRef context, const Text& text, double x, double y)
 }
 
 // The paper: black, lifted towards the centre to the surface grey.
-CGImageRef makeBackground()
+CGImageRef makeBackground(const Video& video)
 {
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef context = CGBitmapContextCreate(
-        nullptr, kVideoWidth, kVideoHeight, 8, 0, space,
+        nullptr, video.width, video.height, 8, 0, space,
         static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) | kCGBitmapByteOrder32Little);
     const std::array<CGFloat, 8> colours{kSurface.r, kSurface.g, kSurface.b, 1, 0, 0, 0, 1};
     const std::array<CGFloat, 2> stops{0, 1};
     CGGradientRef gradient =
         CGGradientCreateWithColorComponents(space, colours.data(), stops.data(), 2);
-    const CGPoint centre = CGPointMake(kVideoWidth / 2.0, kVideoHeight * 0.5);
-    CGContextDrawRadialGradient(context, gradient, centre, 0, centre, kVideoWidth * 0.6,
+    const CGPoint centre = CGPointMake(video.width / 2.0, video.height * 0.5);
+    CGContextDrawRadialGradient(context, gradient, centre, 0, centre, video.width * 0.6,
                                 kCGGradientDrawsAfterEndLocation);
     CGImageRef image = CGBitmapContextCreateImage(context);
     CGGradientRelease(gradient);
@@ -680,8 +736,8 @@ enum class Place : std::uint8_t
 // rim, edge and drop are copies of --sl-radius-popover, --sl-popover-rim-edge, --sl-popover-edge
 // and --sl-popover-drop. A headline in the ink, a line explaining it in
 // the grey ink, rising in and fading out.
-void drawCaption(CGContextRef context, const std::string& headline, const std::string& detail,
-                 Place place, double visible)
+void drawCaption(CGContextRef context, const Video& video, const std::string& headline,
+                 const std::string& detail, Place place, double visible)
 {
     if (visible <= 0.0) {
         return;
@@ -698,8 +754,8 @@ void drawCaption(CGContextRef context, const std::string& headline, const std::s
     const double width = std::max(textWidth(title), alone ? 0.0 : textWidth(line)) + 40 * kCss;
     const double height = (alone ? 64 : 94) * kCss;
     const double top =
-        (place == Place::kTop ? 64 : kVideoHeight - 170 - height) + 12 * (1 - visible);
-    const CGRect panel = CGRectMake(kVideoWidth / 2.0 - width / 2, top, width, height);
+        (place == Place::kTop ? 64 : video.height - 170 - height) + 12 * (1 - visible);
+    const CGRect panel = CGRectMake(video.width / 2.0 - width / 2, top, width, height);
     const double radius = 14 * kCss;
     CGPathRef shape = CGPathCreateWithRoundedRect(panel, radius, radius, nullptr);
     CGContextSaveGState(context);
@@ -727,18 +783,18 @@ void drawCaption(CGContextRef context, const std::string& headline, const std::s
     CGContextRestoreGState(context);
     CGPathRelease(shape);
     if (alone) {
-        drawText(context, title, kVideoWidth / 2.0, top + 42 * kCss);
+        drawText(context, title, video.width / 2.0, top + 42 * kCss);
     } else {
-        drawText(context, title, kVideoWidth / 2.0, top + 40 * kCss);
-        drawText(context, line, kVideoWidth / 2.0, top + 70 * kCss);
+        drawText(context, title, video.width / 2.0, top + 40 * kCss);
+        drawText(context, line, video.width / 2.0, top + 70 * kCss);
     }
 }
 
 // The lockup as the plugin's toolbar shows it, at display size: the mark, then "Sineless" in
 // Geist at the website's display-xl size and tracking. `line` sits below it in the grey ink, and
 // `link`, if any, below that in Geist Mono in the accent.
-void drawLockup(CGContextRef context, double alpha, double y, const std::string& line,
-                const std::string& link = "")
+void drawLockup(CGContextRef context, const Video& video, double alpha, double y,
+                const std::string& line, const std::string& link = "")
 {
     if (alpha <= 0.0) {
         return;
@@ -748,7 +804,7 @@ void drawLockup(CGContextRef context, double alpha, double y, const std::string&
     const double markSize = word.size * 0.78;
     const double gap = word.size * 0.3;
     const double wordWidth = textWidth(word) - word.tracking * word.size;
-    const double left = kVideoWidth / 2.0 - (markSize + gap + wordWidth) / 2;
+    const double left = video.width / 2.0 - (markSize + gap + wordWidth) / 2;
     CGContextSaveGState(context);
     // The mark's square spans the letters' height: from the baseline to the cap height.
     CGContextTranslateCTM(context, left, y - markSize * 0.92);
@@ -763,7 +819,7 @@ void drawLockup(CGContextRef context, double alpha, double y, const std::string&
               .tracking = -0.01,
               .colour = palette().ink2,
               .a = alpha},
-             kVideoWidth / 2.0, y + 32 * kCss);
+             video.width / 2.0, y + 32 * kCss);
     if (!link.empty()) {
         drawText(context,
                  {.text = link,
@@ -772,45 +828,51 @@ void drawLockup(CGContextRef context, double alpha, double y, const std::string&
                   .mono = true,
                   .colour = palette().accent,
                   .a = alpha},
-                 kVideoWidth / 2.0, y + 74 * kCss);
+                 video.width / 2.0, y + 74 * kCss);
     }
 }
 
-// The camera: how much the page is magnified and which point of it (CSS pixels) is centred.
-// The point is kept far enough from the edges that the page always fills the frame.
+// The camera: how much the page is magnified and which point of it (CSS pixels) is centred in
+// the viewport.
 struct Camera
 {
     double zoom = 1.0;
     Point focus{.x = kEditorWidth / 2, .y = kEditorHeight / 2};
 };
 
-Camera framed(Camera camera)
+// Along each axis where the viewport shows less than the page, the point is kept far enough from
+// the page's edges that the page fills the viewport; where it shows more (a viewport taller than
+// 16:9 at zoom 1, above and below the page), the page is centred.
+Camera framed(Camera camera, const Video& video)
 {
-    const double halfWidth = kEditorWidth / 2 / camera.zoom;
-    const double halfHeight = kEditorHeight / 2 / camera.zoom;
-    camera.focus.x = std::clamp(camera.focus.x, halfWidth, kEditorWidth - halfWidth);
-    camera.focus.y = std::clamp(camera.focus.y, halfHeight, kEditorHeight - halfHeight);
+    const auto keep = [&](double& focus, double page, double shown) {
+        const double half = shown / 2 / camera.zoom;
+        focus = half < page / 2 ? std::clamp(focus, half, page - half) : page / 2;
+    };
+    keep(camera.focus.x, kEditorWidth, video.viewport.size.width / video.pageScale());
+    keep(camera.focus.y, kEditorHeight, video.viewport.size.height / video.pageScale());
     return camera;
 }
 
-// Page coordinates to video coordinates; `settle` scales the page about the frame's centre as it
-// arrives.
-Point toVideo(const Camera& camera, double settle, Point p)
+// Page coordinates to video coordinates; `settle` scales the page about the viewport's centre as
+// it arrives.
+Point toVideo(const Camera& camera, const Video& video, double settle, Point p)
 {
-    const double scale = kPageScale * camera.zoom * settle;
-    return {.x = kVideoWidth / 2.0 + (p.x - camera.focus.x) * scale,
-            .y = kVideoHeight / 2.0 + (p.y - camera.focus.y) * scale};
+    const double scale = video.pageScale() * camera.zoom * settle;
+    return {.x = CGRectGetMidX(video.viewport) + (p.x - camera.focus.x) * scale,
+            .y = CGRectGetMidY(video.viewport) + (p.y - camera.focus.y) * scale};
 }
 
-void drawPage(CGContextRef context, CGImageRef page, const Camera& camera, double settle,
-              double opacity)
+void drawPage(CGContextRef context, const Video& video, CGImageRef page, const Camera& camera,
+              double settle, double opacity)
 {
     if (page == nullptr || opacity <= 0.0) {
         return;
     }
-    const Point origin = toVideo(camera, settle, {.x = 0, .y = 0});
-    const double scale = kPageScale * camera.zoom * settle;
+    const Point origin = toVideo(camera, video, settle, {.x = 0, .y = 0});
+    const double scale = video.pageScale() * camera.zoom * settle;
     CGContextSaveGState(context);
+    CGContextClipToRect(context, video.viewport);
     CGContextSetAlpha(context, opacity);
     drawImage(context, page,
               CGRectMake(origin.x, origin.y, kEditorWidth * scale, kEditorHeight * scale));
@@ -823,7 +885,7 @@ void drawPage(CGContextRef context, CGImageRef page, const Camera& camera, doubl
 class Encoder
 {
 public:
-    explicit Encoder(const std::string& path)
+    Encoder(const std::string& path, const Video& frame)
     {
         NSURL* url = [NSURL fileURLWithPath:@(path.c_str())];
         [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
@@ -838,8 +900,8 @@ public:
         }
         NSDictionary* videoSettings = @{
             AVVideoCodecKey : AVVideoCodecTypeH264,
-            AVVideoWidthKey : @(kVideoWidth),
-            AVVideoHeightKey : @(kVideoHeight),
+            AVVideoWidthKey : @(frame.width),
+            AVVideoHeightKey : @(frame.height),
             AVVideoColorPropertiesKey : @{
                 AVVideoColorPrimariesKey : AVVideoColorPrimaries_ITU_R_709_2,
                 AVVideoTransferFunctionKey : AVVideoTransferFunction_ITU_R_709_2,
@@ -859,8 +921,8 @@ public:
                initWithAssetWriterInput:video
             sourcePixelBufferAttributes:@{
                 (NSString*)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
-                (NSString*)kCVPixelBufferWidthKey : @(kVideoWidth),
-                (NSString*)kCVPixelBufferHeightKey : @(kVideoHeight),
+                (NSString*)kCVPixelBufferWidthKey : @(frame.width),
+                (NSString*)kCVPixelBufferHeightKey : @(frame.height),
             }];
         AudioChannelLayout layout{};
         layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo;
@@ -998,6 +1060,8 @@ int run(const Options& options)
         // Each video frame is the page's own snapshot, which holds no natively drawn traces: the
         // page draws them, and frames follow the stepped time rather than a display.
         orizon::editor::EditorCore::setNativeTraces(false);
+        const Film film = trailer();
+        const Video& video = film.video;
 
         // The tracks, in their colours in the set. The first is the window filmed ("this
         // track"); a track not shown stays out of Multi until needed.
@@ -1091,7 +1155,7 @@ int run(const Options& options)
         };
         showTracks();
         using protocol::SettingId;
-        set(own, SettingId::kDisplayMode, "single");
+        set(own, SettingId::kDisplayMode, film.startMode);
         set(own, SettingId::kTimeBase, "beats");
         set(own, SettingId::kBeatSpan, "oneBar");
         set(own, SettingId::kViewLayout, "stacked");
@@ -1547,10 +1611,19 @@ int run(const Options& options)
              .detail = ""},
         }};
 
-        Encoder encoder(options.out);
-        CGImageRef background = makeBackground();
+        Encoder encoder(options.out, video);
+        CGImageRef background = makeBackground(video);
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        const auto songStart = static_cast<std::uint64_t>((kSongStart - kPreroll) * kRate);
+        // The song's sample the preroll starts at: a bar before the film's start, wrapped into the
+        // loop, so a film that starts at the song's start plays the loop's last bar first.
+        const auto loopLength = static_cast<std::int64_t>(songLength);
+        const auto songStart = static_cast<std::uint64_t>(
+            ((std::llround((film.songStart - kPreroll) * kRate) % loopLength) + loopLength) %
+            loopLength);
+        // The host's position at the preroll's start: the same start, on the set's clock.
+        const double hostStart = kSetStart + film.songStart - kPreroll;
+        std::printf("song from sample %llu; host from %.3f s\n",
+                    static_cast<unsigned long long>(songStart), hostStart);
         std::uint64_t sample = 0; // Played so far, from the preroll's start.
         const auto drawn = [&] {
             const std::string text =
@@ -1561,8 +1634,7 @@ int run(const Options& options)
         const auto play = [&] {
             std::vector<float> left(kBlock);
             std::vector<float> right(kBlock);
-            const double seconds =
-                kSetStart + kSongStart - kPreroll + static_cast<double>(sample) / kRate;
+            const double seconds = hostStart + static_cast<double>(sample) / kRate;
             for (std::size_t track = 0; track < engines.size(); ++track) {
                 for (int i = 0; i < kBlock; ++i) {
                     const auto index =
@@ -1604,14 +1676,16 @@ int run(const Options& options)
             step(static_cast<double>(f) / kFps);
         }
 
-        const int total = options.frames > 0 ? options.frames : static_cast<int>(kSeconds * kFps);
+        const int total =
+            options.frames > 0 ? options.frames : static_cast<int>(film.seconds * kFps);
         // The soundtrack for video frame `index`: the song's mix, faded in and out.
         int soundFrames = 0;
         const auto appendSound = [&](int index) {
             std::vector<float> mix(std::size_t{2} * kBlock);
             for (int i = 0; i < kBlock; ++i) {
                 const double t = static_cast<double>(index) / kFps + static_cast<double>(i) / kRate;
-                const double fade = std::min(clamp01(t / 1.0), clamp01((kSeconds - t) / 2.5));
+                const double fade =
+                    std::min(clamp01(t / film.fadeIn), clamp01((film.seconds - t) / 2.5));
                 const auto position =
                     (songStart + static_cast<std::uint64_t>(std::llround((kPreroll + t) * kRate))) %
                     songLength;
@@ -1650,42 +1724,51 @@ int run(const Options& options)
             CVPixelBufferRef buffer = encoder.frame();
             CVPixelBufferLockBaseAddress(buffer, 0);
             CGContextRef context =
-                CGBitmapContextCreate(CVPixelBufferGetBaseAddress(buffer), kVideoWidth,
-                                      kVideoHeight, 8, CVPixelBufferGetBytesPerRow(buffer), space,
+                CGBitmapContextCreate(CVPixelBufferGetBaseAddress(buffer), video.width,
+                                      video.height, 8, CVPixelBufferGetBytesPerRow(buffer), space,
                                       static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) |
                                           kCGBitmapByteOrder32Little);
-            CGContextTranslateCTM(context, 0, kVideoHeight);
+            CGContextTranslateCTM(context, 0, video.height);
             CGContextScaleCTM(context, 1, -1);
-            drawImage(context, background, CGRectMake(0, 0, kVideoWidth, kVideoHeight));
+            const CGRect whole = CGRectMake(0, 0, video.width, video.height);
+            drawImage(context, background, whole);
 
             // Intro: the page arrives as the drop lands, and the name shows over it, dimmed, for a
             // few seconds. A dip to dark as the film turns to another window. Outro: the page
             // gives way to the name, the tagline and the address.
-            const double wordmark = shown(now, 0.9, 4.6, 0.6, 0.6);
-            const double dip = shown(now, 57.6, 58.8, 0.5, 0.5);
-            const double arrive = easeOut((now - 0.1) / 2.0);
-            const double opacity = smooth((now - 0.1) / 1.2) * (1 - smooth((now - 77.0) / 0.8)) *
+            const double wordmark = film.wordmarkTo > film.wordmarkFrom
+                                        ? shown(now, film.wordmarkFrom, film.wordmarkTo, 0.6, 0.6)
+                                        : 0.0;
+            const double dip =
+                film.dipTo > film.dipFrom ? shown(now, film.dipFrom, film.dipTo, 0.5, 0.5) : 0.0;
+            const double arrive = easeOut((now - film.pageArrives) / 2.0);
+            const double leave = smooth((now - film.pageLeaves) / 0.8);
+            const double opacity = smooth((now - film.pageArrives) / 1.2) * (1 - leave) *
                                    (1 - 0.65 * wordmark) * (1 - dip);
-            const double settleScale = 1.03 - 0.03 * arrive + 0.03 * smooth((now - 77.0) / 0.8);
-            const Camera view = framed({.zoom = zoom.at(now), .focus = focus.at(now)});
-            drawPage(context, page, view, settleScale, opacity);
-            drawLockup(context, wordmark, 560, "An oscilloscope for your mix");
+            const double settleScale = 1.03 - 0.03 * arrive + 0.03 * leave;
+            const Camera view = framed({.zoom = zoom.at(now), .focus = focus.at(now)}, video);
+            drawPage(context, video, page, view, settleScale, opacity);
+            drawLockup(context, video, wordmark, film.wordmarkY, "An oscilloscope for your mix");
             for (const Caption& caption : captions) {
-                drawCaption(context, caption.headline, caption.detail, caption.place,
+                drawCaption(context, video, caption.headline, caption.detail, caption.place,
                             shown(now, caption.from, caption.to, 0.45, 0.45));
             }
-            const double cursorAlpha = cursorShown < 0.0 ? 0.0
-                                                         : smooth((now - cursorShown) / 0.4) *
-                                                               (1 - smooth((now - 57.2) / 0.4));
-            const double press = now - pressAt < 0.4 ? (now - pressAt) / 0.4 : 0.0;
-            drawCursor(context, toVideo(view, settleScale, pointer), cursorAlpha, press, dragging);
-            drawLockup(context, smooth((now - 77.6) / 0.8), 540, "See every wave you mix.",
-                       "orizonaudio.com");
-            const double black = smooth((now - (kSeconds - 0.7)) / 0.7);
+            if (film.pointer) {
+                const double cursorAlpha = cursorShown < 0.0
+                                               ? 0.0
+                                               : smooth((now - cursorShown) / 0.4) *
+                                                     (1 - smooth((now - film.pointerHides) / 0.4));
+                const double press = now - pressAt < 0.4 ? (now - pressAt) / 0.4 : 0.0;
+                drawCursor(context, toVideo(view, video, settleScale, pointer), cursorAlpha, press,
+                           dragging);
+            }
+            drawLockup(context, video, smooth((now - film.endCard) / 0.8), film.endCardY,
+                       "See every wave you mix.", "orizonaudio.com");
+            const double black = smooth((now - (film.seconds - 0.7)) / 0.7);
             if (black > 0.0) {
                 CGColorRef shade = rgba(0, 0, 0, black);
                 CGContextSetFillColorWithColor(context, shade);
-                CGContextFillRect(context, CGRectMake(0, 0, kVideoWidth, kVideoHeight));
+                CGContextFillRect(context, whole);
                 CGColorRelease(shade);
             }
             CGContextRelease(context);
@@ -1708,7 +1791,7 @@ int run(const Options& options)
                 const double elapsed =
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
                         .count();
-                std::printf("%5.1f s of %.0f filmed (%.0f s so far)\n", now, kSeconds, elapsed);
+                std::printf("%5.1f s of %.0f filmed (%.0f s so far)\n", now, film.seconds, elapsed);
                 std::fflush(stdout);
             }
         }
