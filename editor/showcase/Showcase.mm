@@ -1,12 +1,18 @@
 // Showcase video: the real editor page in a real WKWebView, fed by the real engines, filmed one
 // video frame at a time. A song's stems play through one instance per track; a script clicks
 // through the main features while a drawn cursor, camera moves and captions frame them; each
-// frame is composed with Core Graphics and encoded with the song's mix as the soundtrack.
+// frame is composed with Core Graphics and encoded with the song's mix as the soundtrack. The
+// titles and captions take the plugin's type (ui/src/fonts), colours (ui/src/tokens.css) and mark
+// (ui/src/brand/mark.svg).
 //
-//   showcase --stems=DIR [--prefix=Promo] [--out=build/showcase/Sineless.mp4] [--frames=N]
+//   showcase --stems=DIR [--prefix=Hero] [--out=build/showcase/Sineless.mp4] [--frames=N]
 //
-// DIR holds the song exported from Live with "All Individual Tracks": "<prefix> <track>.wav" for
-// each track and "<prefix>.wav", the mix; 16 bars at 120 BPM and 48 kHz, rendered as a loop.
+// DIR holds the song exported from Live with "All Individual Tracks", 16 bars from bar 17 at
+// 120 BPM and 48 kHz, rendered as a loop: "<prefix> <track>.wav" for each track the script names
+// and "<prefix>.wav", the mix; and "<prefix> Sub Dry.wav", the Sub track exported again with its
+// compressors off, for the before-and-after shot. The script's timings and measured positions
+// (the cursors' cycle, the hat's hit, the Sub note's start) follow this song: new stems, or a page
+// that moves the traces, need them measured again from a render.
 //
 // Time is stepped, not real: before each video frame the engines get exactly one frame of audio,
 // and the frame is taken once the page has drawn it, so the video is smooth however slowly the
@@ -25,12 +31,17 @@
 #import <WebKit/WebKit.h>
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
+#include <regex>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -44,10 +55,10 @@ constexpr double kTempo = 120.0;
 constexpr int kFps = 60;
 constexpr int kBlock = static_cast<int>(kRate) / kFps; // Audio per video frame.
 constexpr double kPreroll = 2.0; // Seconds played before the first frame: one bar.
-constexpr double kSeconds = 64.0;
-// Where in the song the first frame falls: two bars before the loop's end, so the sweep rises
-// under the title and the drop lands as the plugin appears.
-constexpr double kSongStart = 26.0;
+constexpr double kSeconds = 84.0;
+// Where in the song the first frame falls. The bass plays the loop's first 16 seconds only, so
+// it plays from 4.8 to 20.8 s of the film, under Multi and the span.
+constexpr double kSongStart = 27.2;
 // The song starts at bar 17 of the set; the host's position counts from there.
 constexpr double kSetStart = 32.0;
 
@@ -61,7 +72,7 @@ constexpr double kPageScale = kVideoWidth / kEditorWidth;
 struct Options
 {
     std::string stems;
-    std::string prefix = "Promo";
+    std::string prefix = "Hero";
     std::string out = "build/showcase/Sineless.mp4";
     int frames = -1; // Stop early, for trying out the script.
 };
@@ -293,7 +304,25 @@ window.showcase = {
     const box = this.find(selector)?.getBoundingClientRect();
     return box ? JSON.stringify([box.left, box.top, box.width, box.height]) : "";
   },
-  click(selector, text) { this.find(selector, text)?.click(); return ""; },
+  // Each helper that acts on a control answers "not found" when the page has none.
+  click(selector, text) {
+    const node = this.find(selector, text);
+    if (!node) return "not found";
+    node.click();
+    return "";
+  },
+  // Types into a drag field as a user does: a double-click opens its box, Return commits.
+  type(selector, text) {
+    const host = this.find(selector);
+    if (!host) return "not found";
+    const field = host.querySelector(".drag-field") ?? host.firstElementChild;
+    field?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    const input = host.querySelector("input");
+    if (!input) return "not found";
+    input.value = text;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    return "";
+  },
   trace() { return document.getElementById("trace"); },
   hover(x, y) {
     this.trace().dispatchEvent(new PointerEvent("pointermove",
@@ -317,6 +346,7 @@ window.showcase = {
   // the capture is skipped while the drag starts.
   grab(selector, x, y) {
     this.held = this.find(selector);
+    if (!this.held) return "not found";
     const capture = Element.prototype.setPointerCapture;
     Element.prototype.setPointerCapture = () => {};
     this.held?.dispatchEvent(new PointerEvent("pointerdown",
@@ -371,27 +401,124 @@ void drawImage(CGContextRef context, CGImageRef image, CGRect rect)
     CGContextRestoreGState(context);
 }
 
+// The type and colours of the plugin, read from its own files: Geist and Geist Mono, the ink and
+// the grey ink, the popover's grey and the orange accent.
+struct Colour
+{
+    double r, g, b;
+};
+// The website's surface grey, which lifts the paper towards the frame's centre; the website's
+// tokens are not in this repository.
+constexpr Colour kSurface{.r = 0x11 / 255.0, .g = 0x11 / 255.0, .b = 0x13 / 255.0};
+// CSS pixels of the page to pixels of the video, for sizes taken from the tokens.
+constexpr double kCss = kPageScale;
+
+// A file of the UI's sources, found from this file's own place in the repository.
+std::filesystem::path uiFile(const std::filesystem::path& relative)
+{
+    return std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "ui" /
+           relative;
+}
+
+std::string readText(const std::filesystem::path& path)
+{
+    std::ifstream file(path);
+    if (!file) {
+        throw std::runtime_error("cannot read " + path.string());
+    }
+    std::ostringstream text;
+    text << file.rdbuf();
+    return text.str();
+}
+
+struct Palette
+{
+    Colour ink;
+    Colour ink2;
+    Colour popover;
+    Colour accent;
+};
+
+// The plugin's colours, from ui/src/tokens.css; a token missing, or not a 6-digit hex colour,
+// stops the tool naming it.
+const Palette& palette()
+{
+    static const Palette kColours = [] {
+        const std::filesystem::path path = uiFile("src/tokens.css");
+        const std::string css = readText(path);
+        const auto token = [&](const std::string& name) {
+            const std::regex pattern(name + R"(:\s*#([0-9a-fA-F]{6})\s*;)");
+            std::smatch found;
+            if (!std::regex_search(css, found, pattern)) {
+                throw std::runtime_error(path.string() + ": " + name +
+                                         " is missing or not a 6-digit hex colour");
+            }
+            const auto value = std::stoul(found[1].str(), nullptr, 16);
+            return Colour{.r = static_cast<double>((value >> 16U) & 0xFFU) / 255.0,
+                          .g = static_cast<double>((value >> 8U) & 0xFFU) / 255.0,
+                          .b = static_cast<double>(value & 0xFFU) / 255.0};
+        };
+        return Palette{.ink = token("--sl-ink"),
+                       .ink2 = token("--sl-ink-2"),
+                       .popover = token("--sl-popover"),
+                       .accent = token("--sl-accent")};
+    }();
+    return kColours;
+}
+
 struct Text
 {
     std::string text;
     double size = 48;
-    NSFontWeight weight = NSFontWeightBold;
-    double kern = 0;
-    double r = 1, g = 1, b = 1, a = 1;
+    double weight = 600; // Geist's weight axis: 400 to 600.
+    double tracking = 0; // In em, as the tokens give it.
+    bool mono = false;
+    Colour colour = palette().ink;
+    double a = 1;
 };
+
+// Geist and Geist Mono, from the UI's own font files, without installing them.
+CTFontDescriptorRef fontDescriptor(bool mono)
+{
+    const auto load = [](const char* name) -> CTFontDescriptorRef {
+        const std::filesystem::path path = uiFile(std::filesystem::path("src/fonts") / name);
+        CFArrayRef found = CTFontManagerCreateFontDescriptorsFromURL(
+            (__bridge CFURLRef)[NSURL fileURLWithPath:@(path.c_str())]);
+        if (found == nullptr || CFArrayGetCount(found) == 0) {
+            throw std::runtime_error("cannot read " + path.string());
+        }
+        auto* descriptor = (CTFontDescriptorRef)CFRetain(CFArrayGetValueAtIndex(found, 0));
+        CFRelease(found);
+        return descriptor;
+    };
+    static CTFontDescriptorRef sans = load("Geist.woff2");
+    static CTFontDescriptorRef monospace = load("GeistMono.woff2");
+    return mono ? monospace : sans;
+}
 
 CTLineRef makeLine(const Text& text)
 {
-    NSFont* font = [NSFont systemFontOfSize:text.size weight:text.weight];
-    NSColor* colour = [NSColor colorWithSRGBRed:text.r green:text.g blue:text.b alpha:text.a];
+    constexpr int kWeightAxis = 0x77676874; // 'wght'
+    CTFontDescriptorRef weighted = CTFontDescriptorCreateCopyWithAttributes(
+        fontDescriptor(text.mono),
+        (__bridge CFDictionaryRef)
+            @{(NSString*)kCTFontVariationAttribute : @{@(kWeightAxis) : @(text.weight)}});
+    CTFontRef font = CTFontCreateWithFontDescriptor(weighted, text.size, nullptr);
+    NSColor* colour = [NSColor colorWithSRGBRed:text.colour.r
+                                          green:text.colour.g
+                                           blue:text.colour.b
+                                          alpha:text.a];
     NSDictionary* attributes = @{
-        NSFontAttributeName : font,
+        NSFontAttributeName : (__bridge NSFont*)font,
         NSForegroundColorAttributeName : colour,
-        NSKernAttributeName : @(text.kern),
+        NSKernAttributeName : @(text.tracking * text.size),
     };
     NSAttributedString* string = [[NSAttributedString alloc] initWithString:@(text.text.c_str())
                                                                  attributes:attributes];
-    return CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)string);
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)string);
+    CFRelease(font);
+    CFRelease(weighted);
+    return line;
 }
 
 double textWidth(const Text& text)
@@ -402,38 +529,99 @@ double textWidth(const Text& text)
     return width;
 }
 
-// Centred on `x`, with its baseline at `y`.
-void drawText(CGContextRef context, const Text& text, double x, double y)
+// Starting at `x`, with its baseline at `y`.
+void drawTextAt(CGContextRef context, const Text& text, double x, double y)
 {
     CTLineRef line = makeLine(text);
     CGContextSaveGState(context);
     CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
-    CGContextSetTextPosition(
-        context,
-        x - CTLineGetTypographicBounds(line, nullptr, nullptr, nullptr) / 2 + text.kern / 2, y);
+    CGContextSetTextPosition(context, x, y);
     CTLineDraw(line, context);
     CGContextRestoreGState(context);
     CFRelease(line);
 }
 
+// Centred on `x`, with its baseline at `y`.
+void drawText(CGContextRef context, const Text& text, double x, double y)
+{
+    // The tracking follows the last letter too; it is not part of the text's visible width.
+    drawTextAt(context, text, x - (textWidth(text) - text.tracking * text.size) / 2, y);
+}
+
+// The paper: black, lifted towards the centre to the surface grey.
 CGImageRef makeBackground()
 {
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef context = CGBitmapContextCreate(
         nullptr, kVideoWidth, kVideoHeight, 8, 0, space,
         static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) | kCGBitmapByteOrder32Little);
-    const std::array<CGFloat, 8> colours{0.10, 0.12, 0.19, 1, 0.027, 0.031, 0.047, 1};
+    const std::array<CGFloat, 8> colours{kSurface.r, kSurface.g, kSurface.b, 1, 0, 0, 0, 1};
     const std::array<CGFloat, 2> stops{0, 1};
     CGGradientRef gradient =
         CGGradientCreateWithColorComponents(space, colours.data(), stops.data(), 2);
-    const CGPoint centre = CGPointMake(kVideoWidth / 2.0, kVideoHeight * 0.55);
-    CGContextDrawRadialGradient(context, gradient, centre, 0, centre, kVideoWidth * 0.75,
+    const CGPoint centre = CGPointMake(kVideoWidth / 2.0, kVideoHeight * 0.5);
+    CGContextDrawRadialGradient(context, gradient, centre, 0, centre, kVideoWidth * 0.6,
                                 kCGGradientDrawsAfterEndLocation);
     CGImageRef image = CGBitmapContextCreateImage(context);
     CGGradientRelease(gradient);
     CGContextRelease(context);
     CGColorSpaceRelease(space);
     return image;
+}
+
+// The Orizon mark, from ui/src/brand/mark.svg, on its 64-unit square. Its path is read as the file
+// writes it: moves and cubic curves in absolute coordinates, closed; any other command stops the
+// tool naming it.
+CGPathRef markPath()
+{
+    static CGPathRef path = [] {
+        const std::filesystem::path file = uiFile("src/brand/mark.svg");
+        const std::string svg = readText(file);
+        std::smatch found;
+        if (!std::regex_search(svg, found, std::regex(R"path( d="([^"]+)")path"))) {
+            throw std::runtime_error(file.string() + ": no path");
+        }
+        const std::string d = found[1].str();
+        CGMutablePathRef shape = CGPathCreateMutable();
+        std::size_t at = 0;
+        const auto skip = [&] {
+            while (at < d.size() && (d[at] == ' ' || d[at] == ',')) {
+                ++at;
+            }
+        };
+        const auto number = [&] {
+            skip();
+            std::size_t used = 0;
+            const double value = std::stod(d.substr(at), &used);
+            at += used;
+            return value;
+        };
+        char command = 0;
+        for (skip(); at < d.size(); skip()) {
+            if (std::isalpha(static_cast<unsigned char>(d[at])) != 0) {
+                command = d[at++];
+            }
+            if (command == 'M') {
+                const double x = number();
+                CGPathMoveToPoint(shape, nullptr, x, number());
+            } else if (command == 'C') {
+                std::array<double, 6> c{};
+                for (double& value : c) {
+                    value = number();
+                }
+                CGPathAddCurveToPoint(shape, nullptr, c[0], c[1], c[2], c[3], c[4], c[5]);
+            } else if (command == 'Z') {
+                CGPathCloseSubpath(shape);
+                command = 0; // A new subpath starts with its own move.
+            } else {
+                throw std::runtime_error(file.string() + ": path command '" +
+                                         std::string(1, command == 0 ? d[at] : command) +
+                                         "' is not read");
+            }
+        }
+        return static_cast<CGPathRef>(shape);
+    }();
+    return path;
 }
 
 void drawCursor(CGContextRef context, Point at, double alpha, double press, bool held)
@@ -487,8 +675,11 @@ enum class Place : std::uint8_t
     kBottom,
 };
 
-// A caption over the page: a headline and a line explaining it, on a dark panel, rising in and
-// fading out.
+// A caption over the page, drawn as the plugin draws its popovers: the popover grey, its radius,
+// a faint rim with a dark outer edge, and its drop. The grey is read from the tokens; the radius,
+// rim, edge and drop are copies of --sl-radius-popover, --sl-popover-rim-edge, --sl-popover-edge
+// and --sl-popover-drop. A headline in the ink, a line explaining it in
+// the grey ink, rising in and fading out.
 void drawCaption(CGContextRef context, const std::string& headline, const std::string& detail,
                  Place place, double visible)
 {
@@ -496,56 +687,93 @@ void drawCaption(CGContextRef context, const std::string& headline, const std::s
         return;
     }
     const Text title{
-        .text = headline, .size = 50, .weight = NSFontWeightBold, .kern = -0.6, .a = visible};
+        .text = headline, .size = 30 * kCss, .weight = 600, .tracking = -0.025, .a = visible};
     const Text line{.text = detail,
-                    .size = 28,
-                    .weight = NSFontWeightMedium,
-                    .r = 0.80,
-                    .g = 0.84,
-                    .b = 0.90,
+                    .size = 17 * kCss,
+                    .weight = 400,
+                    .tracking = -0.005,
+                    .colour = palette().ink2,
                     .a = visible};
-    const double width = std::max(textWidth(title), textWidth(line)) + 96;
-    const double height = 142;
+    const bool alone = detail.empty(); // A headline alone sits in a shorter panel.
+    const double width = std::max(textWidth(title), alone ? 0.0 : textWidth(line)) + 40 * kCss;
+    const double height = (alone ? 64 : 94) * kCss;
     const double top =
-        (place == Place::kTop ? 96 : kVideoHeight - 290 - height) + 16 * (1 - visible);
+        (place == Place::kTop ? 64 : kVideoHeight - 170 - height) + 12 * (1 - visible);
     const CGRect panel = CGRectMake(kVideoWidth / 2.0 - width / 2, top, width, height);
-    CGPathRef shape = CGPathCreateWithRoundedRect(panel, 22, 22, nullptr);
+    const double radius = 14 * kCss;
+    CGPathRef shape = CGPathCreateWithRoundedRect(panel, radius, radius, nullptr);
     CGContextSaveGState(context);
-    CGColorRef shadow = rgba(0, 0, 0, 0.5 * visible);
-    CGContextSetShadowWithColor(context, CGSizeMake(0, 10), 40, shadow);
-    fill(context, shape, 0.035, 0.04, 0.06, 0.86 * visible);
+    CGColorRef drop = rgba(0, 0, 0, 0.55 * visible);
+    CGContextSetShadowWithColor(context, CGSizeMake(0, 16 * kCss), 40 * kCss, drop);
+    fill(context, shape, palette().popover.r, palette().popover.g, palette().popover.b,
+         0.97 * visible);
     CGContextSetShadowWithColor(context, CGSizeZero, 0, nullptr);
-    CGColorRelease(shadow);
-    CGColorRef edge = rgba(1, 1, 1, 0.12 * visible);
-    CGContextSetStrokeColorWithColor(context, edge);
-    CGContextSetLineWidth(context, 1.5);
+    CGColorRelease(drop);
+    CGColorRef outer = rgba(0, 0, 0, 0.65 * visible);
+    CGContextSetStrokeColorWithColor(context, outer);
+    CGContextSetLineWidth(context, 2);
     CGContextAddPath(context, shape);
     CGContextStrokePath(context);
-    CGColorRelease(edge);
+    CGColorRelease(outer);
+    CGPathRef inner = CGPathCreateWithRoundedRect(CGRectInset(panel, 1.5, 1.5), radius - 1.5,
+                                                  radius - 1.5, nullptr);
+    CGColorRef rim = rgba(1, 1, 1, 0.05 * visible);
+    CGContextSetStrokeColorWithColor(context, rim);
+    CGContextSetLineWidth(context, 1.5);
+    CGContextAddPath(context, inner);
+    CGContextStrokePath(context);
+    CGColorRelease(rim);
+    CGPathRelease(inner);
     CGContextRestoreGState(context);
     CGPathRelease(shape);
-    drawText(context, title, kVideoWidth / 2.0, top + 66);
-    drawText(context, line, kVideoWidth / 2.0, top + 112);
+    if (alone) {
+        drawText(context, title, kVideoWidth / 2.0, top + 42 * kCss);
+    } else {
+        drawText(context, title, kVideoWidth / 2.0, top + 40 * kCss);
+        drawText(context, line, kVideoWidth / 2.0, top + 70 * kCss);
+    }
 }
 
-void drawLogo(CGContextRef context, double alpha, double y, const std::string& line)
+// The lockup as the plugin's toolbar shows it, at display size: the mark, then "Sineless" in
+// Geist at the website's display-xl size and tracking. `line` sits below it in the grey ink, and
+// `link`, if any, below that in Geist Mono in the accent.
+void drawLockup(CGContextRef context, double alpha, double y, const std::string& line,
+                const std::string& link = "")
 {
     if (alpha <= 0.0) {
         return;
     }
-    drawText(context,
-             {.text = "SINELESS", .size = 136, .weight = NSFontWeightHeavy, .kern = 24, .a = alpha},
-             kVideoWidth / 2.0, y);
+    const Text word{
+        .text = "Sineless", .size = 76 * kCss, .weight = 600, .tracking = -0.04, .a = alpha};
+    const double markSize = word.size * 0.78;
+    const double gap = word.size * 0.3;
+    const double wordWidth = textWidth(word) - word.tracking * word.size;
+    const double left = kVideoWidth / 2.0 - (markSize + gap + wordWidth) / 2;
+    CGContextSaveGState(context);
+    // The mark's square spans the letters' height: from the baseline to the cap height.
+    CGContextTranslateCTM(context, left, y - markSize * 0.92);
+    CGContextScaleCTM(context, markSize / 64.0, markSize / 64.0);
+    fill(context, markPath(), palette().ink.r, palette().ink.g, palette().ink.b, alpha);
+    CGContextRestoreGState(context);
+    drawTextAt(context, word, left + markSize + gap, y);
     drawText(context,
              {.text = line,
-              .size = 36,
-              .weight = NSFontWeightMedium,
-              .kern = 1,
-              .r = 0.72,
-              .g = 0.76,
-              .b = 0.84,
+              .size = 20 * kCss,
+              .weight = 400,
+              .tracking = -0.01,
+              .colour = palette().ink2,
               .a = alpha},
-             kVideoWidth / 2.0, y + 78);
+             kVideoWidth / 2.0, y + 32 * kCss);
+    if (!link.empty()) {
+        drawText(context,
+                 {.text = link,
+                  .size = 16 * kCss,
+                  .weight = 400,
+                  .mono = true,
+                  .colour = palette().accent,
+                  .a = alpha},
+                 kVideoWidth / 2.0, y + 74 * kCss);
+    }
 }
 
 // The camera: how much the page is magnified and which point of it (CSS pixels) is centred.
@@ -771,9 +999,8 @@ int run(const Options& options)
         // page draws them, and frames follow the stepped time rather than a display.
         orizon::editor::EditorCore::setNativeTraces(false);
 
-        // The tracks, in the set's order, in their colours. Kick Off is the kick a second
-        // microphone hears: the set moves its clip 0.0117 beats (281 samples) later and mutes it,
-        // so it is made here from the kick. A track not shown stays out of Multi until needed.
+        // The tracks, in their colours in the set. The first is the window filmed ("this
+        // track"); a track not shown stays out of Multi until needed.
         struct Member
         {
             const char* name;
@@ -781,33 +1008,45 @@ int run(const Options& options)
             bool shown;
         };
         const std::vector<Member> members = {
-            {.name = "Kick", .colour = 0xF2453D, .shown = true},
-            {.name = "Kick Off", .colour = 0xB06EE6, .shown = false},
-            {.name = "Bass", .colour = 0x5468F0, .shown = true},
-            {.name = "Sub", .colour = 0x2EA8F2, .shown = true},
-            {.name = "Clap", .colour = 0xF2792E, .shown = true},
-            {.name = "Hat", .colour = 0xF5DE47, .shown = true},
-            {.name = "Pluck", .colour = 0xEE4FD3, .shown = true},
-            {.name = "Sweep Up", .colour = 0xA8ADB8, .shown = false},
+            {.name = "Kick", .colour = 0xFF3A34, .shown = true},
+            {.name = "Bass", .colour = 0x5EFFE0, .shown = true},
+            {.name = "Snare", .colour = 0xF39628, .shown = true},
+            {.name = "Closed Hat", .colour = 0xFAF734, .shown = true},
+            {.name = "Pluck", .colour = 0x83FF60, .shown = true},
+            {.name = "Sub", .colour = 0x1CA1E4, .shown = false},
+            {.name = "Clap", .colour = 0xE45805, .shown = false},
+            {.name = "Open Hat", .colour = 0xF3F975, .shown = false},
+            {.name = "Sweep Up", .colour = 0x9D9D9D, .shown = false},
+            {.name = "Reverse Vocal", .colour = 0xC8C8C8, .shown = false},
         };
+        // The plugin's type, colours and mark, read before anything is filmed, so a missing
+        // file stops the tool at once.
+        fontDescriptor(false);
+        fontDescriptor(true);
+        palette();
+        markPath();
+        // The mix sets the loop: 16 bars. Every stem is as long, or the tracks would drift off
+        // the bar as the loop wraps, and a shorter one would be read past its end.
         const std::string base = options.stems + "/" + options.prefix;
-        std::vector<Stereo> tracks;
-        for (const Member& member : members) {
-            if (std::string(member.name) == "Kick Off") {
-                const Stereo& kick = tracks.front();
-                constexpr std::size_t kDelay = 281;
-                Stereo late{.left = kick.left, .right = kick.right};
-                for (std::size_t i = 0; i < kick.size(); ++i) {
-                    late.left[(i + kDelay) % kick.size()] = kick.left[i];
-                    late.right[(i + kDelay) % kick.size()] = kick.right[i];
-                }
-                tracks.push_back(std::move(late));
-            } else {
-                tracks.push_back(load(base + " " + member.name + ".wav"));
-            }
-        }
         const Stereo mixdown = load(base + ".wav");
         const std::size_t songLength = mixdown.size();
+        constexpr auto kLoopSamples = static_cast<std::size_t>(16 * 4 * 60 / kTempo * kRate);
+        if (songLength != kLoopSamples) {
+            throw std::runtime_error(base + ".wav is not 16 bars (" + std::to_string(kLoopSamples) +
+                                     " samples)");
+        }
+        const auto loadStem = [&](const std::string& path) {
+            Stereo stem = load(path);
+            if (stem.size() != songLength) {
+                throw std::runtime_error(path + " is not as long as the mix");
+            }
+            return stem;
+        };
+        std::vector<Stereo> tracks;
+        tracks.reserve(members.size() + 1); // One more: the Sub before its compressors.
+        for (const Member& member : members) {
+            tracks.push_back(loadStem(base + " " + member.name + ".wav"));
+        }
 
         std::vector<std::shared_ptr<engine::Engine>> engines;
         for (std::size_t i = 0; i < members.size(); ++i) {
@@ -819,6 +1058,19 @@ int run(const Options& options)
             engine::InstanceRegistry::shared().add(engine);
             engines.push_back(engine);
         }
+        // A second instance on the Sub track, before its two compressors (a sidechain keyed by
+        // the kick, then a 4:1 compressor), playing the sub exported with both off. It plays from
+        // the start, so it holds the song when its window opens, and joins the other instances
+        // only then.
+        constexpr std::size_t kSubIndex = 5;
+        tracks.push_back(loadStem(base + " Sub Dry.wav"));
+        const auto before = std::make_shared<engine::Engine>();
+        before->prepare(kRate);
+        before->setTrackInfo({.name = members[kSubIndex].name,
+                              .colour = members[kSubIndex].colour,
+                              .index = static_cast<int>(kSubIndex)});
+        engines.push_back(before);
+        bool beforeJoined = false;
         engine::Engine& own = *engines.front();
         // The first track's Multi shows the tracks marked shown, as ticked in its Views popover.
         std::vector<bool> ticked;
@@ -829,7 +1081,7 @@ int run(const Options& options)
         const auto showTracks = [&] {
             std::vector<std::uint64_t> ids;
             for (const auto& member : engine::InstanceRegistry::shared().members()) {
-                for (std::size_t i = 1; i < engines.size(); ++i) {
+                for (std::size_t i = 1; i < ticked.size(); ++i) {
                     if (member.engine == engines[i] && ticked[i]) {
                         ids.push_back(member.serial);
                     }
@@ -843,6 +1095,11 @@ int run(const Options& options)
         set(own, SettingId::kTimeBase, "beats");
         set(own, SettingId::kBeatSpan, "oneBar");
         set(own, SettingId::kViewLayout, "stacked");
+        set(own, SettingId::kTraceShape, "filled");
+        if (const auto mid =
+                engine::settingFromJson(SettingId::kChannelViews, nlohmann::json::array({"mid"}))) {
+            own.settings().set(SettingId::kChannelViews, *mid);
+        }
 
         // The window goes on the sharpest screen, so the page is filmed at its backing scale.
         NSScreen* screen = NSScreen.mainScreen;
@@ -870,18 +1127,32 @@ int run(const Options& options)
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
 
-        auto editor = std::make_unique<editor::BareView>(engines.front());
-        editor->resize(static_cast<int>(kEditorWidth), static_cast<int>(kEditorHeight));
-        @autoreleasepool {
-            editor->open((__bridge void*)content);
-        }
-        auto* webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
-        waitUntil(
-            [&] { return evaluate(webView, "String(typeof window.orizonDebug)") == "object"; },
-            10.0);
-        evaluate(webView, kPageHelpers);
+        // The window filmed: the kick's, until the film turns to another instance's.
+        std::unique_ptr<editor::BareView> editor;
+        WKWebView* webView = nil;
+        double framesDrawn = 0.0;
+        const auto openWindow = [&](const std::shared_ptr<engine::Engine>& target) {
+            if (editor) {
+                @autoreleasepool {
+                    editor->close();
+                }
+            }
+            editor = std::make_unique<editor::BareView>(target);
+            editor->resize(static_cast<int>(kEditorWidth), static_cast<int>(kEditorHeight));
+            @autoreleasepool {
+                editor->open((__bridge void*)content);
+            }
+            webView = (__bridge WKWebView*)editor->core.webView()->nativeView();
+            waitUntil(
+                [&] { return evaluate(webView, "String(typeof window.orizonDebug)") == "object"; },
+                10.0);
+            evaluate(webView, kPageHelpers);
+            framesDrawn = 0.0;
+        };
+        openWindow(engines.front());
 
         // The film's state, moved by the script.
+        int missing = 0; // Controls the script looked for and did not find.
         double now = 0.0;
         Track<double> zoom(1.0);
         Track<Point> focus(Point{.x = kEditorWidth / 2, .y = kEditorHeight / 2});
@@ -905,6 +1176,7 @@ int run(const Options& options)
                 json("centre(" + quote(selector) + (text.empty() ? "" : "," + quote(text)) + ")");
             if (value.size() < 2) {
                 std::fprintf(stderr, "not found: %s %s\n", selector.c_str(), text.c_str());
+                ++missing;
                 return Point{.x = kEditorWidth / 2, .y = kEditorHeight / 2};
             }
             return Point{.x = value[0].get<double>(), .y = value[1].get<double>()};
@@ -916,7 +1188,10 @@ int run(const Options& options)
                                                  value[2].get<double>(), value[3].get<double>());
         };
         const auto pageCall = [&](const std::string& call) {
-            evaluate(webView, "window.showcase." + call);
+            if (evaluate(webView, "window.showcase." + call) == "not found") {
+                std::fprintf(stderr, "not found: %s\n", call.c_str());
+                ++missing;
+            }
         };
         const auto at = [](Point p) { return std::to_string(p.x) + "," + std::to_string(p.y); };
         const auto moveTo = [&](Point target, double duration) {
@@ -956,152 +1231,253 @@ int run(const Options& options)
         };
         CGRect trace{};
         Point kickHit{};
+        const auto typeSpan = [&](const char* bars) {
+            pressAt = now;
+            pageCall(std::string("type('#beat-span-field','") + bars + "')");
+        };
+        const auto shape = [&](const char* name) {
+            pageCall("click('#layout-details')");
+            pageCall(std::string("click('#trace-shape-choice button','") + name + "')");
+            pageCall("click('#layout-details')");
+        };
+        // Where the time cursors land, in page pixels: two upward zero crossings of the kick one
+        // cycle apart, as filmed in the zoom the cursors shot uses (measured from a render). The
+        // cursors snap to the crossings themselves.
+        constexpr double kCycleStartX = 470.7;
+        constexpr double kCycleEndX = 718.0;
+        // Where the sub's first note starts in the bar, which its compressor takes down most, and
+        // how long to zoom into it to show a few of its cycles.
+        constexpr double kNoteStart = 0.13;
+        // A closed hat's hit in the bar, just after its onset at 3/8, for the zoom to samples.
+        constexpr double kHatHit = 0.3765;
+        constexpr double kNoteZoom = 0.15;
+        // The trailer, building up: it's an oscilloscope; every track; in time with the song;
+        // readouts under the pointer; down to the sample; cursors and the Meter; where tracks
+        // cancel; what an effect changed. The bass plays while the film is at 4.8-20.8 s, under
+        // Multi and the span.
         std::vector<Cue> cues = {
-            // Single: the page arrives as the drop lands.
-            {.at = 6.0, .run = [&] { look(1.04, middle, 6.0); }},
-            // Multi.
-            {.at = 12.0, .run = [&] { look(1.0, middle, 1.0); }},
-            {.at = 12.2, .run = [&] { cursorShown = now; }},
-            // The Mode field's popover holds Single | Multi; it closes after the choice.
-            {.at = 12.4, .run = [&] { moveTo(centre("#mode-details"), 0.6); }},
-            {.at = 13.0, .run = [&] { click("#mode-details"); }},
-            {.at = 13.1, .run = [&] { moveTo(centre("#display-mode button", "multi"), 0.4); }},
-            {.at = 13.6, .run = [&] { click("#display-mode button", "multi"); }},
-            {.at = 14.0, .run = [&] { click("#mode-details"); }},
-            {.at = 15.0, .run = [&] { look(1.06, {.x = middle.x, .y = middle.y + 20}, 5.0); }},
-            // Freeze at the end of a bar, then zoom into the kick's attack.
-            {.at = 20.6, .run = [&] { moveTo(centre("#freeze"), 1.0); }},
-            {.at = 21.92,
+            // One wave: the kick, alone, as the page arrives under the name.
+            {.at = 0.0, .run = [&] { look(1.04, middle, 5.0); }},
+            // Every track: Mode -> Multi, overlaid for a moment.
+            {.at = 5.0, .run = [&] { look(1.0, middle, 0.6); }},
+            {.at = 5.2, .run = [&] { cursorShown = now; }},
+            {.at = 5.3, .run = [&] { moveTo(centre("#mode-details"), 0.6); }},
+            {.at = 6.0, .run = [&] { click("#mode-details"); }},
+            {.at = 6.1, .run = [&] { moveTo(centre("#display-mode button", "multi"), 0.4); }},
+            {.at = 6.6, .run = [&] { click("#display-mode button", "multi"); }},
+            {.at = 7.0, .run = [&] { click("#mode-details"); }},
+            {.at = 9.0, .run = [&] { moveTo(centre("#layout-details"), 0.6); }},
+            {.at = 9.7, .run = [&] { click("#layout-details"); }},
+            {.at = 9.8, .run = [&] { moveTo(centre("#layout button", "overlay"), 0.4); }},
+            {.at = 10.3, .run = [&] { click("#layout button", "overlay"); }},
+            {.at = 10.7, .run = [&] { click("#layout-details"); }},
+            {.at = 12.6,
              .run =
                  [&] {
-                     click("#freeze");
-                     live = false;
+                     pageCall("click('#layout-details')");
+                     pageCall("click('#layout button','stack')");
+                     pageCall("click('#layout-details')");
                  }},
-            {.at = 22.6,
+            // In time with the song: the span widens from one bar to two, then four.
+            {.at = 13.2, .run = [&] { moveTo(centre("#beat-span-field"), 0.7); }},
+            {.at = 14.9, .run = [&] { typeSpan("2"); }},
+            {.at = 17.0, .run = [&] { typeSpan("4"); }},
+            {.at = 20.0, .run = [&] { typeSpan("1"); }},
+            // Readouts under the pointer: Hover on, then along the kick.
+            {.at = 20.6, .run = [&] { moveTo(centre("#hover-toggle"), 0.8); }},
+            {.at = 21.5, .run = [&] { click("#hover-toggle"); }},
+            {.at = 21.8,
              .run =
                  [&] {
                      trace = box("#trace");
                      const auto lane = centre("#lane-labels span", "kick");
-                     kickHit = {.x = trace.origin.x + 3, .y = lane.y + 30};
-                     moveTo(kickHit, 1.0);
-                     look(1.6, {.x = kickHit.x + 320, .y = kickHit.y + 40}, 1.4);
+                     moveTo({.x = trace.origin.x + trace.size.width * 0.12, .y = lane.y + 34}, 0.7);
                  }},
-            {.at = 24.4,
-             .run =
-                 [&] {
-                     zoomUntil = 28.6;
-                     zoomRate = -1.1;
-                 }},
-            {.at = 29.6, .run = [&] { look(1.0, middle, 1.0); }},
-            {.at = 30.0, .run = [&] { pageCall("reset()"); }},
-            // Hover.
-            {.at = 31.0, .run = [&] { moveTo(centre("#hover-toggle"), 1.0); }},
-            {.at = 32.2, .run = [&] { click("#hover-toggle"); }},
-            {.at = 32.8,
-             .run =
-                 [&] {
-                     const auto sub = centre("#lane-labels span", "sub");
-                     moveTo({.x = kEditorWidth * 0.22, .y = sub.y + 30}, 0.9);
-                     look(1.25, {.x = middle.x, .y = sub.y - 40}, 1.2);
-                 }},
-            {.at = 33.8,
+            {.at = 22.6,
              .run =
                  [&] {
                      hovering = true;
-                     moveTo({.x = kEditorWidth * 0.66, .y = cursor.target().y - 8}, 4.4);
+                     moveTo({.x = trace.origin.x + trace.size.width * 0.8, .y = cursor.target().y},
+                            4.6);
                  }},
-            {.at = 38.4,
+            {.at = 27.4,
              .run =
                  [&] {
                      hovering = false;
                      pageCall("leave()");
                      pageCall("click('#hover-toggle')");
-                     look(1.0, middle, 1.0);
                  }},
-            // Time cursors: A onto the bar's first kick, B a beat later.
-            {.at = 38.8, .run = [&] { moveTo(centre("#time-cursors"), 1.0); }},
-            {.at = 40.0, .run = [&] { click("#time-cursors"); }},
-            {.at = 40.5,
+            // Down to the sample: freeze at a bar's end, zoom into the kick's attack in lines
+            // (zoomed to samples, a kick's filled area is a solid block).
+            {.at = 27.7, .run = [&] { moveTo(centre("#freeze"), 0.8); }},
+            {.at = 28.72,
+             .run =
+                 [&] {
+                     click("#freeze");
+                     live = false;
+                 }},
+            // Into a closed hat, the most detailed sound in the bar, until its samples show.
+            {.at = 29.1,
+             .run =
+                 [&] {
+                     trace = box("#trace");
+                     const auto lane = centre("#lane-labels span", "closed hat");
+                     const Point hat{.x = trace.origin.x + trace.size.width * kHatHit,
+                                     .y = lane.y + 30};
+                     moveTo(hat, 1.0);
+                     look(1.4, {.x = hat.x, .y = hat.y - 40}, 1.4);
+                     shape("line");
+                 }},
+            {.at = 30.4,
+             .run =
+                 [&] {
+                     zoomUntil = 30.85;
+                     zoomRate = -1.1;
+                 }},
+            // Then the kick: back out, and into its start until a few cycles show, for the
+            // cursors (the zoom their places were measured in).
+            {.at = 32.9,
+             .run =
+                 [&] {
+                     pageCall("reset()");
+                     const auto lane = centre("#lane-labels span", "kick");
+                     kickHit = {.x = trace.origin.x + 3, .y = lane.y + 30};
+                     moveTo(kickHit, 0.4);
+                     look(1.0, middle, 0.6);
+                 }},
+            {.at = 33.4,
+             .run =
+                 [&] {
+                     zoomUntil = 33.6;
+                     zoomRate = -1.1;
+                 }},
+            // Time cursors across one cycle: its length, frequency and note.
+            {.at = 33.7, .run = [&] { look(1.0, middle, 0.6); }},
+            {.at = 33.8, .run = [&] { moveTo(centre("#time-cursors"), 0.8); }},
+            {.at = 34.7, .run = [&] { click("#time-cursors"); }},
+            {.at = 35.0,
              .run =
                  [&] {
                      moveTo({.x = centre("#cursor-a").x,
                              .y = trace.origin.y + trace.size.height * 0.42},
-                            0.8);
+                            0.7);
                  }},
-            {.at = 41.5,
+            {.at = 35.8,
              .run =
                  [&] {
                      grab("#cursor-a");
-                     moveTo({.x = trace.origin.x + 2, .y = cursor.target().y}, 1.2);
+                     moveTo({.x = kCycleStartX, .y = cursor.target().y}, 0.9);
                  }},
-            {.at = 42.9, .run = [&] { release(); }},
-            {.at = 43.1,
+            {.at = 36.8, .run = [&] { release(); }},
+            {.at = 37.0,
              .run =
                  [&] {
                      moveTo({.x = centre("#cursor-b").x,
                              .y = trace.origin.y + trace.size.height * 0.42},
-                            0.8);
+                            0.7);
                  }},
-            {.at = 44.0,
+            {.at = 37.8,
              .run =
                  [&] {
                      grab("#cursor-b");
-                     moveTo(
-                         {.x = trace.origin.x + trace.size.width / 4 + 2, .y = cursor.target().y},
-                         1.4);
+                     moveTo({.x = kCycleEndX, .y = cursor.target().y}, 0.9);
                  }},
-            {.at = 45.6, .run = [&] { release(); }},
-            // Level cursors: the first onto the kick's peak.
-            {.at = 46.4, .run = [&] { moveTo(centre("#level-cursors"), 0.9); }},
-            {.at = 47.5, .run = [&] { click("#level-cursors"); }},
-            {.at = 48.0,
-             .run =
-                 [&] {
-                     const auto line = box(".level-cursor");
-                     moveTo({.x = line.origin.x + line.size.width * 0.55,
-                             .y = line.origin.y + line.size.height / 2},
-                            0.8);
-                 }},
-            {.at = 49.0,
-             .run =
-                 [&] {
-                     grab(".level-cursor");
-                     const double lane = trace.size.height / 6;
-                     moveTo({.x = cursor.target().x,
-                             .y = trace.origin.y + lane * 0.5 - lane * 0.5 * 0.72},
-                            1.4);
-                 }},
-            {.at = 50.6, .run = [&] { release(); }},
-            // Compare: the two kick microphones alone.
-            {.at = 52.4,
+            {.at = 38.8, .run = [&] { release(); }},
+            // The readout, close up. Then the whole bar again, and the Meter on it: loudness
+            // needs more than the few cycles zoomed into.
+            {.at = 39.1, .run = [&] { look(1.9, centre("#cursor-readout"), 1.0); }},
+            {.at = 41.8,
              .run =
                  [&] {
                      pageCall("click('#time-cursors')");
-                     pageCall("click('#level-cursors')");
-                     pageCall("click('#freeze')");
-                     live = true;
-                     for (const char* name : {"Bass", "Sub", "Clap", "Hat", "Pluck"}) {
-                         show(name, false);
-                     }
-                     show("Kick Off", true);
-                     look(1.0, middle, 1.0);
+                     pageCall("reset()");
+                     shape("filled");
+                     pageCall("click('#meter-toggle')");
                  }},
-            // Compare: the switch in Multi's Views popover, then the popover closes.
-            {.at = 52.8, .run = [&] { moveTo(centre("#views-details"), 0.5); }},
-            {.at = 53.3, .run = [&] { click("#views-details"); }},
-            {.at = 53.4, .run = [&] { moveTo(centre("#compare button", "on"), 0.4); }},
-            {.at = 53.9, .run = [&] { click("#compare button", "on"); }},
-            {.at = 54.3, .run = [&] { click("#views-details"); }},
-            {.at = 55.0,
+            {.at = 42.0, .run = [&] { look(1.6, centre("#cursor-readout"), 0.8); }},
+            {.at = 45.8,
              .run =
                  [&] {
-                     const auto out = centre("#lane-labels span", "kick off");
-                     moveTo({.x = out.x + 70, .y = out.y + 2}, 0.9);
-                     look(1.35, {.x = kEditorWidth * 0.33, .y = kEditorHeight * 0.45}, 1.4);
+                     pageCall("click('#meter-toggle')");
+                     pageCall("click('#freeze')");
+                     live = true;
+                     look(1.0, middle, 0.8);
                  }},
-            {.at = 57.4, .run = [&] { moveTo(centre(".preview-fix"), 0.8); }},
-            {.at = 58.4, .run = [&] { click(".preview-fix"); }},
-            {.at = 60.6, .run = [&] { look(1.0, middle, 0.8); }},
+            // Where tracks cancel: the kick and its sub layer alone, overlaid, Compare on Sum.
+            // In this song they cancel by up to 21 dB where both sound.
+            {.at = 46.2,
+             .run =
+                 [&] {
+                     for (const char* name : {"Bass", "Snare", "Closed Hat", "Pluck"}) {
+                         show(name, false);
+                     }
+                     show("Sub", true);
+                 }},
+            {.at = 46.3, .run = [&] { moveTo(centre("#views-details"), 0.5); }},
+            {.at = 46.9, .run = [&] { click("#views-details"); }},
+            {.at = 47.0, .run = [&] { moveTo(centre("#compare button", "sum"), 0.4); }},
+            {.at = 47.5, .run = [&] { click("#compare button", "sum"); }},
+            {.at = 47.9, .run = [&] { click("#views-details"); }},
+            {.at = 48.4, .run = [&] { moveTo(centre("#layout-details"), 0.5); }},
+            {.at = 49.0, .run = [&] { click("#layout-details"); }},
+            {.at = 49.1, .run = [&] { moveTo(centre("#layout button", "overlay"), 0.4); }},
+            {.at = 49.6, .run = [&] { click("#layout button", "overlay"); }},
+            {.at = 50.0, .run = [&] { click("#layout-details"); }},
+            {.at = 50.4,
+             .run =
+                 [&] {
+                     moveTo({.x = kEditorWidth * 0.85, .y = kEditorHeight * 0.9}, 1.0);
+                     look(1.0, middle, 1.0);
+                 }},
+            // What an effect changed: the window of the sub before its compressors, in Multi
+            // with the sub after them, Compare on Diff.
+            {.at = 58.2,
+             .run =
+                 [&] {
+                     engine::InstanceRegistry::shared().add(before);
+                     beforeJoined = true;
+                     std::vector<std::uint64_t> after;
+                     for (const auto& member : engine::InstanceRegistry::shared().members()) {
+                         if (member.engine == engines[kSubIndex]) {
+                             after.push_back(member.serial);
+                         }
+                     }
+                     before->setShown(std::move(after));
+                     set(*before, SettingId::kDisplayMode, "multi");
+                     set(*before, SettingId::kTimeBase, "beats");
+                     set(*before, SettingId::kBeatSpan, "oneBar");
+                     set(*before, SettingId::kViewLayout, "stacked");
+                     set(*before, SettingId::kTraceShape, "filled");
+                     set(*before, SettingId::kCompare, "on");
+                     set(*before, SettingId::kCompareLane, "difference");
+                     openWindow(before);
+                     look(1.0, middle, 0.1);
+                 }},
+            // Then freeze, and zoom into a note's start, where the compressor bites hardest:
+            // its peaks come down by about 2.5 dB, a quarter of their height.
+            {.at = 63.4,
+             .run =
+                 [&] {
+                     pageCall("click('#freeze')");
+                     live = false;
+                     trace = box("#trace");
+                     const auto lane = centre("#lane-labels span", "difference");
+                     moveTo({.x = trace.origin.x + trace.size.width * kNoteStart, .y = lane.y + 40},
+                            0.1);
+                 }},
+            {.at = 63.6,
+             .run =
+                 [&] {
+                     zoomUntil = 63.6 + kNoteZoom;
+                     zoomRate = -1.1;
+                 }},
+            {.at = 64.2,
+             .run =
+                 [&] {
+                     const auto lane = centre("#lane-labels span", "difference");
+                     look(1.15, {.x = 0, .y = lane.y + 40}, 1.2);
+                 }},
+            {.at = 70.2, .run = [&] { look(1.0, middle, 0.8); }},
         };
         std::size_t nextCue = 0;
 
@@ -1113,43 +1489,62 @@ int run(const Options& options)
             const char* headline;
             const char* detail;
         };
-        const std::array<Caption, 7> captions{{
-            {.from = 6.8,
-             .to = 12.0,
+        const std::array<Caption, 11> captions{{
+            {.from = 7.0,
+             .to = 13.0,
              .place = Place::kBottom,
-             .headline = "A real-time oscilloscope for your DAW",
-             .detail = "Insert it on any track to watch the waveform as it plays."},
-            {.from = 14.2,
-             .to = 20.8,
+             .headline = "Every track. All at once.",
+             .detail = "Each track with Sineless gets a lane in its colour, lined up in time."},
+            {.from = 13.6,
+             .to = 20.6,
              .place = Place::kBottom,
-             .headline = "Every track, lined up on the beat",
-             .detail =
-                 "Each track with Sineless gets its own lane, in its colour, on one timeline."},
-            {.from = 22.4,
-             .to = 31.0,
+             .headline = "In time with your song.",
+             .detail = "The sweep follows your host's bars, from an eighth of a bar to 16."},
+            {.from = 22.0,
+             .to = 27.6,
              .place = Place::kBottom,
-             .headline = "Freeze, then zoom down to the sample",
-             .detail = "⌘ + scroll zooms around the pointer. Double-click to zoom back out."},
-            {.from = 32.6,
-             .to = 38.4,
+             .headline = "Point anywhere to read it.",
+             .detail = "Hover shows the time and level under the pointer."},
+            {.from = 29.4,
+             .to = 33.4,
+             .place = Place::kBottom,
+             .headline = "Freeze, then zoom to the sample.",
+             .detail = "Every sample, joined by the wave it makes."},
+            {.from = 35.2,
+             .to = 41.6,
+             .place = Place::kBottom,
+             .headline = "Measure time, frequency and pitch.",
+             .detail = "Time cursors snap to zero crossings and peaks."},
+            {.from = 42.2,
+             .to = 45.8,
+             .place = Place::kBottom,
+             .headline = "And meter what's on screen.",
+             .detail = "Peak, true peak, RMS, crest, loudness and correlation."},
+            {.from = 50.6,
+             .to = 57.4,
              .place = Place::kTop,
-             .headline = "Read time and level anywhere",
-             .detail = "Turn on Hover and point at a trace."},
-            {.from = 40.3,
-             .to = 46.2,
-             .place = Place::kBottom,
-             .headline = "Measure with time cursors",
-             .detail = "Drag A and B to read the time and frequency between them."},
-            {.from = 47.8,
-             .to = 52.4,
-             .place = Place::kBottom,
-             .headline = "…and level cursors",
-             .detail = "Drag them onto peaks to read levels, and their difference, in dB."},
-            {.from = 54.4,
-             .to = 60.8,
+             .headline = "See where tracks cancel.",
+             .detail = "Compare shades where their sum falls, and says how deep."},
+            {.from = 59.4,
+             .to = 63.6,
              .place = Place::kTop,
-             .headline = "Spot phase problems between tracks",
-             .detail = "Compare finds each track's offset and polarity, and previews the fix."},
+             .headline = "See what every plugin does.",
+             .detail = "One Sineless before an effect, one after, and the difference."},
+            {.from = 64.4,
+             .to = 70.2,
+             .place = Place::kTop,
+             .headline = "Here, a compressor on the sub.",
+             .detail = "Red is what it took away: the top of every peak."},
+            {.from = 70.6,
+             .to = 73.8,
+             .place = Place::kBottom,
+             .headline = "Free. Open source. Zero latency.",
+             .detail = ""},
+            {.from = 73.8,
+             .to = 77.0,
+             .place = Place::kBottom,
+             .headline = "macOS and Windows. VST3 and AU.",
+             .detail = ""},
         }};
 
         Encoder encoder(options.out);
@@ -1157,7 +1552,6 @@ int run(const Options& options)
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         const auto songStart = static_cast<std::uint64_t>((kSongStart - kPreroll) * kRate);
         std::uint64_t sample = 0; // Played so far, from the preroll's start.
-        double framesDrawn = 0.0;
         const auto drawn = [&] {
             const std::string text =
                 evaluate(webView, "String(window.orizonDebug.perf.framesDrawn)");
@@ -1264,26 +1658,29 @@ int run(const Options& options)
             CGContextScaleCTM(context, 1, -1);
             drawImage(context, background, CGRectMake(0, 0, kVideoWidth, kVideoHeight));
 
-            // Intro: the name while the sweep rises, then the page as the drop lands. Outro: the
-            // page gives way to the name.
-            drawLogo(context, shown(now, 0.4, 5.4, 0.8, 0.6), 520 - 30 * smooth((now - 4.8) / 0.6),
-                     "by Orizon Audio");
-            const double arrive = easeOut((now - 5.2) / 1.4);
-            const double opacity = smooth((now - 5.2) / 0.8) * (1 - smooth((now - 61.0) / 0.8));
-            const double settleScale = 1.05 - 0.05 * arrive + 0.03 * smooth((now - 61.0) / 0.8);
+            // Intro: the page arrives as the drop lands, and the name shows over it, dimmed, for a
+            // few seconds. A dip to dark as the film turns to another window. Outro: the page
+            // gives way to the name, the tagline and the address.
+            const double wordmark = shown(now, 0.9, 4.6, 0.6, 0.6);
+            const double dip = shown(now, 57.6, 58.8, 0.5, 0.5);
+            const double arrive = easeOut((now - 0.1) / 2.0);
+            const double opacity = smooth((now - 0.1) / 1.2) * (1 - smooth((now - 77.0) / 0.8)) *
+                                   (1 - 0.65 * wordmark) * (1 - dip);
+            const double settleScale = 1.03 - 0.03 * arrive + 0.03 * smooth((now - 77.0) / 0.8);
             const Camera view = framed({.zoom = zoom.at(now), .focus = focus.at(now)});
             drawPage(context, page, view, settleScale, opacity);
+            drawLockup(context, wordmark, 560, "An oscilloscope for your mix");
             for (const Caption& caption : captions) {
                 drawCaption(context, caption.headline, caption.detail, caption.place,
                             shown(now, caption.from, caption.to, 0.45, 0.45));
             }
             const double cursorAlpha = cursorShown < 0.0 ? 0.0
                                                          : smooth((now - cursorShown) / 0.4) *
-                                                               (1 - smooth((now - 60.6) / 0.4));
+                                                               (1 - smooth((now - 57.2) / 0.4));
             const double press = now - pressAt < 0.4 ? (now - pressAt) / 0.4 : 0.0;
             drawCursor(context, toVideo(view, settleScale, pointer), cursorAlpha, press, dragging);
-            drawLogo(context, smooth((now - 61.6) / 0.8), 500,
-                     "Free and open source  ·  VST3  ·  macOS and Windows");
+            drawLockup(context, smooth((now - 77.6) / 0.8), 540, "See every wave you mix.",
+                       "orizonaudio.com");
             const double black = smooth((now - (kSeconds - 0.7)) / 0.7);
             if (black > 0.0) {
                 CGColorRef shade = rgba(0, 0, 0, black);
@@ -1322,9 +1719,15 @@ int run(const Options& options)
             editor->close();
         }
         for (const auto& engine : engines) {
-            engine::InstanceRegistry::shared().remove(*engine);
+            if (engine != before || beforeJoined) {
+                engine::InstanceRegistry::shared().remove(*engine);
+            }
         }
         std::printf("wrote %s\n", options.out.c_str());
+        if (missing > 0) {
+            std::fprintf(stderr, "showcase: %d controls not found; shots are missing\n", missing);
+            return 1;
+        }
     }
     return 0;
 }
