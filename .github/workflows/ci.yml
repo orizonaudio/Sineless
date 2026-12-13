@@ -127,6 +127,29 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  # The pictures of the editor's page (scripts/screenshot.ts): the release's README picture and the
+  # website's, taken in Chromium from the page built as a release builds it. Run on every change but
+  # documentation, as a change to the page, the protocol's settings, the editor's default size or the
+  # browser or build tools can break them, and a release whose README picture cannot be made makes
+  # no draft. Chromium's headless shell alone; it draws WebGL in software on this runner, and the
+  # shot's held clock keeps the picture independent of the runner's speed.
+  shots:
+    name: shots
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.tested != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Install Chromium's headless shell
+        run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:shots
+
   # The app tests (skipped for now, below) run the real page in WebKit, as WKWebView does on
   # macOS, and Chromium, as WebView2 does on Windows. On macOS, whose runner has a GPU both browsers
   # draw the page on, as the product does; Linux's runner has none, and drawing in software there
