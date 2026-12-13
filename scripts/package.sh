@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # Builds the release bundles (the VST3 plugin and the Audio Unit), zips them and wraps them in an
-# installer for GitHub Releases. Neither has a Developer ID signature; the bundles are signed ad
-# hoc, which seals each whole bundle (the linker only signs the binary).
+# installer for GitHub Releases.
+#
+# Signed with a Developer ID (scripts/macos-signing.sh: SIGN_APP_IDENTITY, SIGN_INSTALLER_IDENTITY
+# and NOTARY_PROFILE, as the release workflow sets them from its apple-signing environment), the
+# bundles and the installer are signed and the installer notarized, in one submission: Apple issues
+# a ticket for it and for each bundle inside it, so the installer and the zip's copies of the
+# bundles are stapled from it, and the downloads are checked as Gatekeeper meets them. Otherwise
+# the bundles are signed ad hoc (a pull request's dry run, local builds), which seals each whole
+# bundle (the linker only signs the binary) but leaves macOS to quarantine the downloads.
 #
 # The installer puts each bundle in the user's own ~/Library/Audio/Plug-Ins (VST3 and Components)
 # without asking for a password, and what Installer writes carries no quarantine flag, so unlike
@@ -15,6 +22,12 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+
+# Before building, so that a release run without its signing inputs fails at once.
+# shellcheck source=scripts/macos-signing.sh
+source scripts/macos-signing.sh
+mode="$(signing_mode)"
+echo "Signing: $mode"
 
 cmake --preset release
 cmake --build --preset release -j "$(sysctl -n hw.ncpu)"
@@ -41,25 +54,18 @@ for bundle in "${built[@]}"; do
     minimum="$(vtool -show-build "$binary" | awk '/minos/ { print $2; exit }')"
     [[ "$minimum" == "14.0" ]] ||
         { echo "$binary: minimum macOS is $minimum, expected 14.0" >&2; exit 1; }
-    codesign --force --sign - "$bundle"
-    codesign --verify --strict "$bundle"
+    sign_bundle "$mode" "$bundle"
 done
 
 work="build/release/pkg"
 rm -rf "$work"
 mkdir -p "$work/zip" "$work/resources"
 
-# The zip: both bundles at its top.
+# The zip's bundles, copies of the built ones: signed with a Developer ID, these copies are stapled
+# below, so the built bundles stay equal to what the installer carries. The zip is made after that.
 for i in "${!names[@]}"; do
     ditto "${built[$i]}" "$work/zip/${names[$i]}"
 done
-archive="build/release/Sineless-$version-macOS.zip"
-rm -f "$archive"
-ditto -c -k --norsrc --noextattr "$work/zip" "$archive"
-top="$(zipinfo -1 "$archive" | awk -F/ '{ print $1 }' | sort -u | tr '\n' ' ')"
-[[ "$top" == "Sineless.component Sineless.vst3 " ]] ||
-    { echo "The zip holds $top at its top, expected both bundles alone" >&2; exit 1; }
-echo "Packaged $archive ($(du -h "$archive" | cut -f1))"
 
 # The installer: one component package per format, each built from a folder holding only its
 # bundle. Not relocatable: Installer would otherwise "upgrade" a bundle it finds elsewhere, such
@@ -129,8 +135,16 @@ cat > "$work/distribution.xml" <<XML
 XML
 package="build/release/Sineless-$version-macOS.pkg"
 rm -f "$package"
-productbuild --distribution "$work/distribution.xml" --resources "$work/resources" \
-    --package-path "$work" "$package"
+# Signed with the Developer ID Installer identity; the component packages need no signature of
+# their own inside a signed product archive.
+if [[ "$mode" == developer-id ]]; then
+    productbuild --sign "$SIGN_INSTALLER_IDENTITY" --timestamp \
+        --distribution "$work/distribution.xml" --resources "$work/resources" \
+        --package-path "$work" "$package"
+else
+    productbuild --distribution "$work/distribution.xml" --resources "$work/resources" \
+        --package-path "$work" "$package"
+fi
 
 # Checks: it installs only into the home folder, and carries each bundle as signed and checked
 # above.
@@ -150,11 +164,65 @@ for i in "${!names[@]}"; do
     diff -r "${built[$i]}" "$payload"
 done
 
+# As a user meets a download: copied from a browser, so quarantined.
+quarantine() { xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$1"; }
+
+if [[ "$mode" == developer-id ]]; then
+    # The installer's signature: the Developer ID Installer identity, with a trusted timestamp.
+    signature="$(pkgutil --check-signature "$package")"
+    grep -qF "$SIGN_INSTALLER_IDENTITY" <<<"$signature" ||
+        { echo "$package is not signed by $SIGN_INSTALLER_IDENTITY" >&2; exit 1; }
+    grep -q "Signed with a trusted timestamp" <<<"$signature" ||
+        { echo "$package has no trusted timestamp" >&2; exit 1; }
+    # One submission, of the installer; then its ticket, and each bundle's, stapled.
+    notarize "$package"
+    xcrun stapler staple "$package"
+    xcrun stapler validate "$package"
+    for name in "${names[@]}"; do
+        xcrun stapler staple "$work/zip/$name"
+        xcrun stapler validate "$work/zip/$name"
+    done
+fi
+
+# The zip: both bundles at its top.
+archive="build/release/Sineless-$version-macOS.zip"
+rm -f "$archive"
+ditto -c -k --norsrc --noextattr "$work/zip" "$archive"
+top="$(zipinfo -1 "$archive" | awk -F/ '{ print $1 }' | sort -u | tr '\n' ' ')"
+[[ "$top" == "Sineless.component Sineless.vst3 " ]] ||
+    { echo "The zip holds $top at its top, expected both bundles alone" >&2; exit 1; }
+echo "Packaged $archive ($(du -h "$archive" | cut -f1))"
+
+if [[ "$mode" == developer-id ]]; then
+    # Gatekeeper's verdict on the downloads, quarantined as a browser leaves them: the installer
+    # and each bundle from the zip must be accepted as notarized (spctl's "open" assessment is the
+    # one that applies to a plug-in bundle; "execute" takes apps only), the bundles stapled, so an
+    # offline Mac loads them too.
+    gatekeeper="$work/gatekeeper"
+    mkdir -p "$gatekeeper"
+    cp "$package" "$gatekeeper/Sineless.pkg"
+    quarantine "$gatekeeper/Sineless.pkg"
+    assessment="$(spctl --assess --type install -vv "$gatekeeper/Sineless.pkg" 2>&1)" || true
+    grep -q "accepted" <<<"$assessment" && grep -q "source=Notarized Developer ID" <<<"$assessment" ||
+        { echo "Gatekeeper refuses the installer: $assessment" >&2; exit 1; }
+    ditto -x -k "$archive" "$gatekeeper/unzipped"
+    for name in "${names[@]}"; do
+        bundle="$gatekeeper/unzipped/$name"
+        quarantine "$bundle"
+        assessment="$(spctl --assess --type open --context context:primary-signature -vv \
+            "$bundle" 2>&1)" || true
+        grep -q "accepted" <<<"$assessment" && grep -q "source=Notarized Developer ID" <<<"$assessment" ||
+            { echo "Gatekeeper refuses $name from the zip: $assessment" >&2; exit 1; }
+        xcrun stapler validate "$bundle"
+        codesign --verify --strict "$bundle"
+    done
+    echo "Gatekeeper accepts the installer and both bundles from the zip as notarized"
+fi
+
 if [[ "${INSTALL_CHECK:-}" == 1 ]]; then
     # As a user meets it: the installer downloaded by a browser, so quarantined.
     downloaded="$work/downloaded.pkg"
     cp "$package" "$downloaded"
-    quarantine() { xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$1"; }
     quarantine "$downloaded"
     plugins="$HOME/Library/Audio/Plug-Ins"
     # Each installed bundle equals the built one, signed, with no quarantine flag on any file.

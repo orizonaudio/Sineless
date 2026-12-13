@@ -9,6 +9,11 @@ name: Release
 # "Releasing" in CONTRIBUTING.md. Run by hand, or on a pull request that changes this workflow or
 # the scripts it runs, it is a dry run: it builds and checks every download and keeps them as the
 # run's artifacts, but attests nothing and creates no release.
+#
+# The macOS downloads are signed with a Developer ID and notarized (scripts/package.sh) from the
+# apple-signing environment, which holds the certificates and the notarization key and which only
+# main and v* tags may use: a tag push and a run by hand on main or a tag sign; a pull request,
+# and a run by hand on another branch, build ad hoc as before. A tag push never builds ad hoc.
 on:
   push:
     tags: ["v*"]
@@ -16,6 +21,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/package.sh
+      - scripts/macos-signing.sh
       - scripts/package.ps1
       - scripts/installer.iss
       - scripts/windows-env.ps1
@@ -42,6 +48,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.check.outputs.version }}
+      signing: ${{ steps.signing.outputs.signing }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,6 +75,19 @@ jobs:
             exit 1
           }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Whether release-macos signs, so names the apple-signing environment: only from refs that
+      # environment allows (main, v* tags), and never for a pull request, whose ref it refuses.
+      # Here, since a job's environment cannot read env.
+      - id: signing
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$EVENT" != pull_request && ( "$REF" == refs/heads/main || "$REF" == refs/tags/v* ) ]]; then
+            echo "signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signing=false" >> "$GITHUB_OUTPUT"
+          fi
 
   # Each download is built and checked by its packaging script, as by hand: on macOS both
   # architectures and the minimum macOS; on Windows, x64 (ARM64 is not built for now), the binary's
@@ -77,6 +97,7 @@ jobs:
     name: release-macos
     needs: version
     runs-on: macos-15
+    environment: ${{ needs.version.outputs.signing == 'true' && 'apple-signing' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,9 +106,51 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: npm ci
+      # The Developer ID identities and the notarization key, in a keychain of this job's own that
+      # exists only around the package step, as in GitHub's guide to Apple certificates on its
+      # runners (which already trust Apple's Developer ID intermediate certificate).
+      - name: Developer ID keychain
+        if: needs.version.outputs.signing == 'true'
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
+        run: |
+          keychain="$RUNNER_TEMP/developer-id.keychain-db"
+          password="$(openssl rand -base64 24)"
+          echo "::add-mask::$password"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          printf '%s\n' "$NOTARY_API_KEY" > "$RUNNER_TEMP/notary.p8"
+          security create-keychain -p "$password" "$keychain"
+          # Locked again after six hours, GitHub's limit for a job.
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -f pkcs12 \
+            -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain"
+          # A team key names its issuer; an individual key must not.
+          if [[ -n "$NOTARY_API_ISSUER" ]]; then set -- --issuer "$NOTARY_API_ISSUER"; else set --; fi
+          xcrun notarytool --version
+          xcrun notarytool store-credentials sineless --keychain "$keychain" \
+            --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_API_KEY_ID" "$@"
+          rm "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary.p8"
+          echo "NOTARY_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
       - run: scripts/package.sh
         env:
           INSTALL_CHECK: "1"
+          # Empty when not signing, so a dry run is plainly ad hoc; required when signing and on
+          # every tag push, so a release never falls back to ad hoc (scripts/macos-signing.sh).
+          SIGN_APP_IDENTITY: ${{ needs.version.outputs.signing == 'true' && vars.SIGN_APP_IDENTITY || '' }}
+          SIGN_INSTALLER_IDENTITY: ${{ needs.version.outputs.signing == 'true' && vars.SIGN_INSTALLER_IDENTITY || '' }}
+          NOTARY_PROFILE: ${{ needs.version.outputs.signing == 'true' && 'sineless' || '' }}
+          REQUIRE_DEVELOPER_ID: ${{ (needs.version.outputs.signing == 'true' || (github.event_name == 'push' && github.ref_type == 'tag')) && '1' || '' }}
+      # Before the next step, so nothing else runs while the identities are unlocked.
+      - name: Remove the Developer ID keychain
+        if: always() && needs.version.outputs.signing == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/developer-id.keychain-db" || true
       # The editor's page alone, for a browser: the website's controls reference shows it in a
       # frame, running on its built-in mock, from a sub-folder of the site. So its files are named
       # relative to the page (Vite's base "./"); the plugin's own build keeps absolute paths. Vite

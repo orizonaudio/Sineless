@@ -34,6 +34,12 @@ case "$name $*" in
   # the glue tests must load.
   "robocopy "*) mkdir -p "\${2//\\\\//}/Contents/x86_64-win" ;;
   "dumpbin "*) echo "    clang_rt.asan_dynamic-x86_64.dll" ;;
+  # macOS signing (scripts/macos-signing.sh): the keychain's identities, a signature's details
+  # (which codesign prints on stderr) and the notary service's answer, as each test gives them.
+  "security find-identity -v") printf '%s\\n' "\${STUB_IDENTITIES:-}" ;;
+  "codesign -dvv "*) printf '%s\\n' "\${STUB_SIGNATURE:-}" >&2 ;;
+  "xcrun notarytool submit "*) printf '%s\\n' "\${STUB_NOTARY_ANSWER:-}" ;;
+  "xcrun notarytool log "*) echo "The notarization log" ;;
 esac
 `;
 

@@ -29,7 +29,7 @@ For the multi-track lanes to line up, put Sineless last on each track. Multi lis
 
 ## Install
 
-Releases are not signed yet, so the steps below get past macOS's and Windows's warnings. Before that, check the download is the one released: its SHA-256 must match the release page's (also in `SHA256SUMS.txt`).
+Check the download is the one released: its SHA-256 must match the release page's (also in `SHA256SUMS.txt`).
 
 ```bash
 shasum -a 256 ~/Downloads/Sineless-<version>-macOS.pkg
@@ -46,32 +46,21 @@ Get-FileHash $HOME\Downloads\Sineless-<version>-Windows-Setup.exe
 With the installer:
 
 1. Download `Sineless-<version>-macOS.pkg` from the releases page and open it.
-2. Releases are not signed with an Apple Developer ID yet, so the first time macOS says it could not verify the installer and does not open it. Click **Done**, then open **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** next to the message about the installer, and confirm. Open the installer again.
-3. It installs Sineless for your user only, without asking for a password: the VST3 plugin in `~/Library/Audio/Plug-Ins/VST3/` and the Audio Unit in `~/Library/Audio/Plug-Ins/Components/`. To install only one of them, untick the other on the **Installation Type** step.
-4. Rescan plugins in your host. Sineless appears under Orizon Audio.
+2. It installs Sineless for your user only, without asking for a password: the VST3 plugin in `~/Library/Audio/Plug-Ins/VST3/` and the Audio Unit in `~/Library/Audio/Plug-Ins/Components/`. To install only one of them, untick the other on the **Installation Type** step.
+3. Rescan plugins in your host. Sineless appears under Orizon Audio.
 
 Or from the zip:
 
 1. Download `Sineless-<version>-macOS.zip` from the releases page and unzip it.
 2. Move `Sineless.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `Sineless.component` to `~/Library/Audio/Plug-Ins/Components/` (either one alone is fine).
-3. Releases are not signed with an Apple Developer ID yet, so macOS quarantines the download. Clear the quarantine flag in Terminal:
-
-   ```bash
-   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Sineless.vst3
-   ```
-
-   ```bash
-   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/Sineless.component
-   ```
-
-4. Rescan plugins in your host. Sineless appears under Orizon Audio.
+3. Rescan plugins in your host. Sineless appears under Orizon Audio.
 
 ### Windows
 
 With the installer:
 
 1. Close your host, then download `Sineless-<version>-Windows-Setup.exe` from the releases page and open it.
-2. Releases are not code-signed yet, so Windows may say "Windows protected your PC". Click **More info**, then **Run anyway**, and allow the installer to make changes.
+2. The installer is not code-signed yet, so Windows may say "Windows protected your PC". Click **More info**, then **Run anyway**, and allow the installer to make changes.
 3. It installs Sineless in `C:\Program Files\Common Files\VST3\`, for all users.
 4. Rescan plugins in your host. Sineless appears under Orizon Audio. To remove it, use **Settings → Apps → Installed apps → Sineless → Uninstall**.
 
