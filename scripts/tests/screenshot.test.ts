@@ -2,7 +2,13 @@
 // as a release builds it: run by the shots project (vitest.config.ts) and CI's shots job, which
 // install the browser.
 import { request } from "node:http";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -11,6 +17,11 @@ import { build } from "vite";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 import { settings } from "../../protocol/src/settings.ts";
+import {
+  chosenSizeHeader,
+  defaultEditorHeight,
+  readmeShot,
+} from "../release-screenshot.ts";
 import { openShot, serveFolder, shoot, type Shot } from "../screenshot.ts";
 
 let browser: Browser;
@@ -180,6 +191,27 @@ describe("a shot fails, naming what is wrong, when", () => {
     } finally {
       await served.close();
       rmSync(blank, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the README's picture", () => {
+  test("is taken as the release takes it, at the editor's default size and twice its pixels", async () => {
+    const shot = readmeShot(
+      defaultEditorHeight(readFileSync(chosenSizeHeader, "utf8")),
+    );
+    const png = await shoot(browser, page.url, shot);
+    expect(pngSize(png)).toEqual([shot.width * 2, shot.height * 2]);
+    // Frozen, with the mock's tracks in their lanes, not an empty or waiting screen.
+    const shown = await openShot(browser, page.url, shot);
+    try {
+      const frame = await shown.evaluate("window.orizonDebug.lastFrame");
+      expect(frame).toMatchObject({ frozen: true });
+      expect(
+        (frame as { lanes: readonly unknown[] }).lanes.length,
+      ).toBeGreaterThan(1);
+    } finally {
+      await shown.context().close();
     }
   });
 });

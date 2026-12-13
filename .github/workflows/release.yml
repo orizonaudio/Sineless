@@ -21,6 +21,8 @@ on:
       - scripts/windows-env.ps1
       - scripts/release-on-main.ts
       - scripts/release-version.ts
+      - scripts/release-screenshot.ts
+      - scripts/screenshot.ts
   workflow_dispatch:
 
 permissions:
@@ -100,6 +102,14 @@ jobs:
             exit 1
           fi
           (cd build/release/web && zip -r -X "../Sineless-$VERSION-web.zip" .)
+      # The README's picture of the editor, from that page (scripts/release-screenshot.ts), under the
+      # same name in every release, so the README can show the latest's. Not a download: it stays out
+      # of the checksums and the attestation. A picture that cannot be made fails the job, and no
+      # draft is made.
+      - name: README picture
+        run: |
+          npx playwright install --only-shell chromium
+          node scripts/release-screenshot.ts build/release/web build/release/Sineless-screenshot.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
@@ -107,6 +117,7 @@ jobs:
             build/release/Sineless-${{ needs.version.outputs.version }}-macOS.zip
             build/release/Sineless-${{ needs.version.outputs.version }}-macOS.pkg
             build/release/Sineless-${{ needs.version.outputs.version }}-web.zip
+            build/release/Sineless-screenshot.png
           if-no-files-found: error
 
   windows:
@@ -193,4 +204,4 @@ jobs:
           gh release create "$TAG" --repo "$REPOSITORY" --draft --verify-tag \
             --title "Sineless $VERSION" --generate-notes --notes-file checksums.md \
             dist/Sineless-*.zip dist/Sineless-*.pkg dist/Sineless-*.exe dist/SHA256SUMS.txt \
-            "dist/Sineless-$VERSION.intoto.jsonl"
+            "dist/Sineless-$VERSION.intoto.jsonl" dist/Sineless-screenshot.png

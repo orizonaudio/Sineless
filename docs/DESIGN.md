@@ -42,7 +42,7 @@ latency.
 | VST3 subcategory | `Fx\|Analyzer` |
 | Audio Unit | Effect (`aufx`), subtype `Snls`, manufacturer `Oriz`, factory `SinelessFactory`; the codes are saved in projects and never change |
 | Repository | github.com/orizonaudio/Sineless |
-| Release assets | `Sineless-<version>-macOS.zip`, `Sineless-<version>-Windows.zip`, `Sineless-<version>-web.zip` (the editor's page for a browser), `SHA256SUMS.txt`, build provenance |
+| Release assets | `Sineless-<version>-macOS.zip`, `Sineless-<version>-Windows.zip`, `Sineless-<version>-web.zip` (the editor's page for a browser), `Sineless-screenshot.png` (the README's picture), `SHA256SUMS.txt`, build provenance |
 
 The CMake project (`OrizonOscilloscope`) and npm package (`orizon-oscilloscope`) keep their
 original internal names.
@@ -800,6 +800,13 @@ flowchart LR
   relative to it, which runs in a browser on its built-in mock (§5, `ui`). The website's controls
   reference shows it in a frame, from that release's zip, started in the state each page describes;
   `release-macos` fails if the build names an absolute path.
+- Each release also carries `Sineless-screenshot.png`, the README's picture of the editor, taken
+  from that page in Chromium (`scripts/release-screenshot.ts`), under the same name in every
+  release so the README shows the latest's. A shot (`scripts/screenshot.ts`) starts the page in the
+  settings it names, presses the buttons it names and freezes it at a time it names, on a clock it
+  holds, so the same shot is the same picture on any machine; the website runs that file from the
+  release's source for pictures of its own. CI's `shots` job takes the pictures on every change but
+  documentation, and `release-macos` fails, making no draft, if the README's cannot be made.
 - Each release carries `SHA256SUMS.txt` and a build provenance attestation, also attached as
   `Sineless-<version>.intoto.jsonl` so a download can be checked from the files alone with
   `gh attestation verify`.
