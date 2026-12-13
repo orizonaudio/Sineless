@@ -27,6 +27,8 @@ export const unitTests = {
   ],
   exclude: [
     "ui/tests/app/**",
+    // Started in a real browser, by the shots project (vitest.config.ts).
+    "scripts/tests/screenshot.test.ts",
     ...(process.platform === "win32" ? posixScriptTests : []),
   ],
 };
