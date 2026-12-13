@@ -22,6 +22,7 @@
     "scripts/mutation-run.ts",
     "scripts/release-on-main.ts",
     "scripts/release-version.ts",
+    "scripts/release-screenshot.ts",
     "scripts/screenshot.ts",
     "scripts/ci-retry.ts",
     "scripts/frame-barcode/*.ts",
