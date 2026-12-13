@@ -47,7 +47,7 @@ With the installer:
 
 1. Download `Sineless-<version>-macOS.pkg` from the releases page and open it.
 2. Releases are not signed with an Apple Developer ID yet, so the first time macOS says it could not verify the installer and does not open it. Click **Done**, then open **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** next to the message about the installer, and confirm. Open the installer again.
-3. It installs Sineless for your user only, without asking for a password: the VST3 plugin in `~/Library/Audio/Plug-Ins/VST3/` and the Audio Unit in `~/Library/Audio/Plug-Ins/Components/`. To install only one of them, click **Customize**.
+3. It installs Sineless for your user only, without asking for a password: the VST3 plugin in `~/Library/Audio/Plug-Ins/VST3/` and the Audio Unit in `~/Library/Audio/Plug-Ins/Components/`. To install only one of them, untick the other on the **Installation Type** step.
 4. Rescan plugins in your host. Sineless appears under Orizon Audio.
 
 Or from the zip:

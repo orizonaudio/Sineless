@@ -5,10 +5,10 @@
 #
 # The installer puts each bundle in the user's own ~/Library/Audio/Plug-Ins (VST3 and Components)
 # without asking for a password, and what Installer writes carries no quarantine flag, so unlike
-# the zip it needs no Terminal step. Each format is a choice, selected by default, that Customize
-# can leave out. With INSTALL_CHECK=1 (the release workflow, on a runner thrown away afterwards)
-# it is also installed and the installed bundles checked; `installer` ignores HOME, so that
-# installs into the real home folder.
+# the zip it needs no Terminal step. Each format is a choice, selected by default, that Installer
+# shows before installing, so either can be left out. With INSTALL_CHECK=1 (the release workflow,
+# on a runner thrown away afterwards) it is also installed and the installed bundles checked;
+# `installer` ignores HOME, so that installs into the real home folder.
 #
 # Output: build/release/Sineless-<version>-macOS.zip and build/release/Sineless-<version>-macOS.pkg
 set -euo pipefail
@@ -24,7 +24,7 @@ names=(Sineless.vst3 Sineless.component)
 built=(build/release/VST3/Release/Sineless.vst3 build/release/lib/Release/Sineless.component)
 identifiers=(com.orizonaudio.sineless.vst3 com.orizonaudio.sineless.component)
 folders=(VST3 Components)
-titles=("VST3 plugin" "Audio Unit")
+titles=("VST3 plugin" "AU plugin")
 
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
     "${built[0]}/Contents/Info.plist")"
@@ -107,9 +107,9 @@ done
 cat > "$work/resources/welcome.html" <<'HTML'
 <html><body style="font-family: -apple-system; font-size: 13px">
 <p>This installs <b>Sineless</b>, an open-source oscilloscope and multi-track analyser by Orizon
-Audio, as a VST3 plugin in your <code>~/Library/Audio/Plug-Ins/VST3</code> folder and as an Audio
-Unit in your <code>~/Library/Audio/Plug-Ins/Components</code> folder. No password is needed.
-Customize lets you leave either out.</p>
+Audio, as a VST3 plugin in your <code>~/Library/Audio/Plug-Ins/VST3</code> folder and as an AU
+plugin in your <code>~/Library/Audio/Plug-Ins/Components</code> folder. No password is needed.
+The next step lets you leave either out.</p>
 <p>After installing, rescan plugins in your host if Sineless does not appear.</p>
 </body></html>
 HTML
@@ -121,7 +121,7 @@ cat > "$work/distribution.xml" <<XML
     <title>Sineless $version</title>
     <welcome file="welcome.html" mime-type="text/html"/>
     <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>
-    <options customize="allow" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <options customize="always" require-scripts="false" hostArchitectures="arm64,x86_64"/>
     <volume-check><allowed-os-versions><os-version min="$minimum"/></allowed-os-versions></volume-check>
     <choices-outline>$outline</choices-outline>
     $choices
@@ -138,6 +138,12 @@ domains="$(installer -pkg "$package" -dominfo | tr -d '[:space:]')"
 [[ "$domains" == "CurrentUserHomeDirectory" ]] ||
     { echo "The installer offers $domains, not the home folder alone" >&2; exit 1; }
 pkgutil --expand-full "$package" "$work/check"
+# Installer opens on the format choices, so a user sees they can leave one out without first
+# finding the Customize button.
+customize="$(xmllint --xpath 'string(/installer-gui-script/options/@customize)' \
+    "$work/check/Distribution")"
+[[ "$customize" == "always" ]] ||
+    { echo "The installer shows the format choices only after Customize ($customize)" >&2; exit 1; }
 for i in "${!names[@]}"; do
     payload="$work/check/${identifiers[$i]}.pkg/Payload/${names[$i]}"
     codesign --verify --strict "$payload"
@@ -208,7 +214,7 @@ if [[ "${INSTALL_CHECK:-}" == 1 ]]; then
     check_installed
     echo "Installed and checked both bundles over older copies"
 
-    # Customize: either format can be left out, and only the other is then installed.
+    # Either format can be left out, and only the other is then installed.
     for left in "${!names[@]}"; do
         for i in "${!names[@]}"; do
             rm -rf "${plugins:?}/${folders[$i]}/${names[$i]}"
@@ -231,7 +237,7 @@ CHOICES
         for i in "${!names[@]}"; do
             installed="$plugins/${folders[$i]}/${names[$i]}"
             if [[ "$i" == "$left" && -e "$installed" ]]; then
-                echo "Customize did not leave out the ${titles[$i]}" >&2
+                echo "Leaving out the ${titles[$i]} still installed it" >&2
                 exit 1
             elif [[ "$i" != "$left" && ! -e "$installed" ]]; then
                 echo "Leaving out the ${titles[$left]} left out the ${titles[$i]} as well" >&2
