@@ -789,9 +789,9 @@ flowchart LR
   macOS also the Audio Unit, `Sineless.component`, universal.
 - Each platform's release on GitHub Releases is a zip and an installer. The macOS installer
   installs both formats for the user, without a password, into `~/Library/Audio/Plug-Ins/VST3`
-  and `~/Library/Audio/Plug-Ins/Components` (either can be left out under Customize); the Windows
-  installer installs into `C:\Program Files\Common Files\VST3` for all users. From a zip, users
-  move the bundles into those folders.
+  and `~/Library/Audio/Plug-Ins/Components`, opening on a checkbox for each so that either can be
+  left out; the Windows installer installs into `C:\Program Files\Common Files\VST3` for all
+  users. From a zip, users move the bundles into those folders.
 - At run time the plugin writes to disk only on Windows: WebView2's profile, in
   `%LOCALAPPDATA%\Orizon Audio\Sineless\WebView2-<n>` (8.7).
 - The macOS bundle is ad-hoc signed (no Developer ID, so users clear the quarantine flag); the
