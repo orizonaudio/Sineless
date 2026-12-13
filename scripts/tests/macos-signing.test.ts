@@ -189,18 +189,37 @@ describe("notarize", () => {
     expect(result.output).toContain("The notarization log");
   });
 
-  test.each([
-    ["Invalid", answer("Invalid")],
-    // The wait ran out: Apple has not answered, so the release is not notarized yet.
-    ["still In Progress", answer("In Progress")],
-  ])("fails a submission %s, and prints its log", (_, notaryAnswer) => {
-    const result = run("notarize Sineless.pkg", [
-      ...inputs,
-      ["STUB_NOTARY_ANSWER", notaryAnswer],
-    ]);
-    expect(result.status).not.toBe(0);
-    expect(result.output).toContain("The notarization log");
-  });
+  // notarytool's exit status may say failure while it still prints its answer (a rejection, a wait
+  // that ran out), so each case runs with submit succeeding and failing: either way the log,
+  // the only account of why, is printed before the run stops.
+  test.each(
+    [
+      ["Invalid", answer("Invalid")],
+      // The wait ran out: Apple has not answered, so the release is not notarized yet.
+      ["still In Progress", answer("In Progress")],
+    ].flatMap(([name, notaryAnswer]) =>
+      [false, true].map(
+        (exitsNonZero) =>
+          [
+            `${name ?? ""}${exitsNonZero ? ", notarytool exiting non-zero" : ""}`,
+            notaryAnswer ?? "",
+            exitsNonZero,
+          ] as const,
+      ),
+    ),
+  )(
+    "fails a submission %s, and prints its log",
+    (_, notaryAnswer, exitsNonZero) => {
+      const result = run("notarize Sineless.pkg", [
+        ...inputs,
+        ["STUB_NOTARY_ANSWER", notaryAnswer],
+        ["STUB_FAIL", exitsNonZero ? "^xcrun notarytool submit" : ""],
+      ]);
+      expect(result.status).not.toBe(0);
+      expect(result.output).toContain("The notarization log");
+      expect(result.output).toContain("was not notarized");
+    },
+  );
 
   test("fails when the notary service takes no submission", () => {
     // No id: the key was refused or the service could not be reached.
@@ -210,6 +229,8 @@ describe("notarize", () => {
         "STUB_NOTARY_ANSWER",
         "Error: HTTP status code: 401. Unable to authenticate.",
       ],
+      // As notarytool does when it cannot sign in.
+      ["STUB_FAIL", "^xcrun notarytool submit"],
     ]);
     expect(result.status).not.toBe(0);
     expect(result.output).toContain("did not take the submission");
