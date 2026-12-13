@@ -37,6 +37,17 @@ export default defineConfig({
     projects: [
       { test: unitTests },
       {
+        // The pictures of the editor's page (scripts/screenshot.ts): Node starts Chromium and
+        // drives the page built as a release builds it. Run by `npm run test:shots` and CI's shots
+        // job, which install the browser; the unit project, which no browser is installed for,
+        // leaves the file out.
+        test: {
+          name: "shots",
+          include: ["scripts/tests/screenshot.test.ts"],
+          testTimeout: 60000,
+        },
+      },
+      {
         // The page's brand, as an official build has it (ui/vite.config.ts).
         resolve: {
           alias: {

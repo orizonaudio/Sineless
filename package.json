@@ -12,6 +12,7 @@
     "typecheck": "tsc -b",
     "test": "vitest run --project unit",
     "test:app": "vitest run --project app",
+    "test:shots": "vitest run --project shots",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
