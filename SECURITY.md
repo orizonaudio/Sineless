@@ -24,5 +24,5 @@ trigger:
 - plugin state loaded from a project file someone else made;
 - the editor's embedded web page reaching anything other than its own bundled content.
 
-Releases are not yet signed with an Apple Developer ID or a Windows code-signing certificate;
-that is known and not a vulnerability report.
+macOS releases are signed with an Apple Developer ID and notarized. Windows releases are not yet
+signed with a code-signing certificate; that is known and not a vulnerability report.

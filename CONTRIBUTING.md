@@ -87,7 +87,7 @@ Open a **Release** issue from its template first: it lists every step below and 
 1. Set the version in `project(... VERSION x.y.z ...)` in `CMakeLists.txt`, and as the placeholder of the version field in the bug report and host compatibility issue templates.
 2. Run `scripts/check.sh`. Every check must pass.
 3. Run `scripts/soak.sh` (about 12 minutes): memory must not grow faster than 0.5 MB a minute, frames must stay steady, and reopening the editor must leave nothing behind. After changing something long-lived (capture buffers, the musical clock, the page's memory use), also run the hour-long `scripts/soak.sh 60`.
-4. Once the version change has merged, tag that commit of `main` `vx.y.z` and push the tag (`git tag vx.y.z <commit>`, then `git push origin vx.y.z`). The Release workflow (`.github/workflows/release.yml`) checks that the tagged commit is on `main` and that the tag matches the version in `CMakeLists.txt`, then builds both zips and both installers on GitHub's runners with `scripts/package.sh` (the VST3 plugin and the Audio Unit, each with both architectures and a macOS 14.0 minimum; the installer installs both into the user's home folder without a password, either of them left out by unticking it on the Installation Type step, which the runner checks by installing it) and `scripts\package.ps1` (the x64 binary, of the right machine type and not needing the Visual C++ runtime DLLs; ARM64 is not built for now; the installer, built with Inno Setup from `scripts\installer.iss`, which the runner installs, checks and uninstalls). It attests where they were built and creates a draft release with them, their SHA-256 checksums and notes from the merged pull requests. To try it before tagging, run the workflow by hand from the Actions tab: it builds and checks every download and keeps them with the run, but creates no release.
+4. Once the version change has merged, tag that commit of `main` `vx.y.z` and push the tag (`git tag vx.y.z <commit>`, then `git push origin vx.y.z`). The Release workflow (`.github/workflows/release.yml`) checks that the tagged commit is on `main` and that the tag matches the version in `CMakeLists.txt`, then builds both zips and both installers on GitHub's runners with `scripts/package.sh` (the VST3 plugin and the Audio Unit, each with both architectures and a macOS 14.0 minimum; the installer installs both into the user's home folder without a password, either of them left out by unticking it on the Installation Type step, which the runner checks by installing it; the bundles and the installer signed with the Developer ID and the installer notarized, which the runner checks Gatekeeper accepts, see "Signing the macOS downloads") and `scripts\package.ps1` (the x64 binary, of the right machine type and not needing the Visual C++ runtime DLLs; ARM64 is not built for now; the installer, built with Inno Setup from `scripts\installer.iss`, which the runner installs, checks and uninstalls). It attests where they were built and creates a draft release with them, their SHA-256 checksums and notes from the merged pull requests. To try it before tagging, run the workflow by hand from the Actions tab: it builds and checks every download and keeps them with the run, but creates no release. Run on `main`, it also signs and notarizes the macOS downloads; run on another branch, it signs them ad hoc.
 5. Install the draft's downloads and run the smoke test in [HOSTS.md](HOSTS.md):
    - in Ableton Live on macOS, for every release;
    - in Logic Pro or GarageBand too when the release changes anything that builds into the Audio Unit or its package (`formats/au/`, the macOS editor in `editor/src/mac/`, `cmake/AudioUnitVersion.cmake`, `cmake/Branding.cmake`, `scripts/package.sh`, `scripts/validate-au.sh`);
@@ -97,3 +97,21 @@ Open a **Release** issue from its template first: it lists every step below and 
 6. Publish the draft release.
 
 The packaging scripts also run locally, writing `build/release/Sineless-<version>-macOS.zip`, `build/release/Sineless-<version>-macOS.pkg`, `build\release\Sineless-<version>-Windows.zip` and `build\release\Sineless-<version>-Windows-Setup.exe` (with Inno Setup installed: `winget install JRSoftware.InnoSetup`).
+
+### Signing the macOS downloads
+
+The release workflow signs the macOS bundles with the Developer ID Application certificate and the installer with the Developer ID Installer certificate, and has Apple notarize the installer (`scripts/macos-signing.sh`, AD-33). What it needs is in the repository's `apple-signing` environment, which only `main` and `v*` tags may use, so a pull request never reaches it:
+
+| Name | Kind | What it is |
+| --- | --- | --- |
+| `DEVELOPER_ID_P12` | Secret | Both certificates with their private keys, exported from Keychain Access as one `.p12`, in base64 |
+| `DEVELOPER_ID_P12_PASSWORD` | Secret | The `.p12`'s password |
+| `NOTARY_API_KEY` | Secret | The App Store Connect API key (`AuthKey_<id>.p8`) notarytool signs in with |
+| `NOTARY_API_KEY_ID` | Secret | Its key ID |
+| `NOTARY_API_ISSUER` | Secret | Its issuer ID (a team key's; empty for an individual key) |
+| `SIGN_APP_IDENTITY` | Variable | `Developer ID Application: <name> (<team ID>)` |
+| `SIGN_INSTALLER_IDENTITY` | Variable | `Developer ID Installer: <name> (<team ID>)` |
+
+A run that uses the environment, and every tag push, either signs and notarizes or fails; it never falls back to ad hoc. To package signed locally, with the certificates in the login keychain and the key stored by `xcrun notarytool store-credentials <profile>`, set `SIGN_APP_IDENTITY`, `SIGN_INSTALLER_IDENTITY` and `NOTARY_PROFILE=<profile>` before `scripts/package.sh`.
+
+The certificates last about a year (Keychain Access shows when each expires). Before then, create new ones in the developer account's Certificates page, each from a new certificate signing request, export both as one `.p12` and replace the two `DEVELOPER_ID_P12` secrets. A certificate that may have leaked is revoked there and replaced the same way. Downloads already released keep working after either, since their signatures are timestamped.
