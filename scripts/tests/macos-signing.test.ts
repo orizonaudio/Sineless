@@ -38,6 +38,15 @@ afterEach(() => {
   layout = undefined;
 });
 
+// The codesign call that signs `bundle`, as its words: what is passed counts, not in which order.
+const signingCall = (calls: string[], bundle: string) =>
+  calls.find(
+    (call) =>
+      call.startsWith("codesign ") &&
+      call.includes(" --sign ") &&
+      call.endsWith(` ${bundle}`),
+  ) ?? "";
+
 // Sources the script as scripts/package.sh does, under the same shell options, and runs `command`.
 // Every input is given, empty unless set, so the developer's own environment cannot leak in.
 const run = (command: string, env: [string, string][] = []) => {
@@ -122,7 +131,8 @@ describe("sign_bundle", () => {
   test("signs a dry run's bundle ad hoc", () => {
     const result = run("sign_bundle ad-hoc Sineless.vst3");
     expect(result.status).toBe(0);
-    expect(result.calls).toContain("codesign --force --sign - Sineless.vst3");
+    expect(signingCall(result.calls, "Sineless.vst3")).toContain("--sign - ");
+    expect(result.calls).toContain("codesign --verify --strict Sineless.vst3");
   });
 
   test("signs a release's bundle with the Developer ID, the hardened runtime and a timestamp", () => {
@@ -131,10 +141,25 @@ describe("sign_bundle", () => {
       ["STUB_SIGNATURE", signature()],
     ]);
     expect(result.status).toBe(0);
-    expect(result.calls).toContain(
-      `codesign --force --options runtime --timestamp --sign ${application} Sineless.component`,
+    const signing = signingCall(result.calls, "Sineless.component");
+    expect(signing).toContain(`--sign ${application} `);
+    expect(signing.split(" ")).toEqual(
+      expect.arrayContaining(["--options", "runtime", "--timestamp"]),
     );
     expect(result.calls.join("\n")).not.toContain("--deep");
+    // The signature is checked before the bundle is packaged.
+    expect(result.calls).toContain(
+      "codesign --verify --strict Sineless.component",
+    );
+  });
+
+  test("refuses a release's bundle whose signature does not verify", () => {
+    const result = run("sign_bundle developer-id Sineless.vst3", [
+      ...inputs,
+      ["STUB_SIGNATURE", signature()],
+      ["STUB_FAIL", "^codesign --verify"],
+    ]);
+    expect(result.status).not.toBe(0);
   });
 
   test.each([
@@ -177,29 +202,58 @@ describe("notarize", () => {
     expect(result.output).toContain("The notarization log");
   });
 
+  test("fails when the notary service takes no submission", () => {
+    // No id: the key was refused or the service could not be reached.
+    const result = run("notarize Sineless.pkg", [
+      ...inputs,
+      [
+        "STUB_NOTARY_ANSWER",
+        "Error: HTTP status code: 401. Unable to authenticate.",
+      ],
+    ]);
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain("did not take the submission");
+    expect(result.calls.join("\n")).not.toContain("notarytool log");
+  });
+
+  test("still accepts an accepted submission whose log cannot be read", () => {
+    const result = run("notarize Sineless.pkg", [
+      ...inputs,
+      ["STUB_NOTARY_ANSWER", answer("Accepted")],
+      ["STUB_FAIL", "^xcrun notarytool log"],
+    ]);
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("could not be read");
+  });
+
   // The release workflow stores the profile in a keychain of its own (NOTARY_KEYCHAIN); a local
   // run finds it in the default keychain. notarytool must be pointed at the profile's keychain, or
   // it cannot find the profile and the release is never notarized.
   test.each([
-    [
-      "in the release's own keychain",
-      "/runner/temp/developer-id.keychain-db",
-      "--keychain-profile sineless --keychain /runner/temp/developer-id.keychain-db",
-    ],
-    ["in the default keychain", "", "--keychain-profile sineless"],
-  ])("finds the notarization profile %s", (_, keychain, profile) => {
+    ["in the release's own keychain", "/runner/temp/developer-id.keychain-db"],
+    ["in the default keychain", ""],
+  ])("finds the notarization profile %s", (_, keychain) => {
     const result = run("notarize Sineless.pkg", [
       ...inputs,
       ["NOTARY_KEYCHAIN", keychain],
       ["STUB_NOTARY_ANSWER", answer("Accepted")],
     ]);
     expect(result.status).toBe(0);
-    const submit = result.calls.find((call) =>
-      call.startsWith("xcrun notarytool submit "),
+    // Both calls name the profile, and its keychain when the release has one of its own.
+    const notarytool = result.calls.filter((call) =>
+      call.startsWith("xcrun notarytool "),
     );
-    expect(submit).toContain(`Sineless.pkg ${profile} --wait`);
-    expect(result.calls).toContain(
-      `xcrun notarytool log 0f8c3b52-1111-2222-3333-444455556666 ${profile}`,
-    );
+    expect(notarytool.map((call) => call.split(" ")[2])).toEqual([
+      "submit",
+      "log",
+    ]);
+    for (const call of notarytool) {
+      expect(call).toContain("--keychain-profile sineless");
+      if (keychain === "") {
+        expect(call.split(" ")).not.toContain("--keychain");
+      } else {
+        expect(call).toContain(`--keychain ${keychain}`);
+      }
+    }
   });
 });
