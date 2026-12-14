@@ -4,7 +4,7 @@
 
 Sineless™ is an open-source oscilloscope by Orizon Audio, as a VST3 plugin and, on macOS, an Audio Unit. It shows the audio on its track in real time and passes it through unchanged, with zero latency.
 
-![Sineless's multi-track view, frozen in Beats mode: four tracks stacked in their colours, with the time cursors A and B and their readout](assets/sineless.png)
+![Sineless's multi-track view, frozen in Beats mode: four tracks stacked in their colours, with the time cursors A and B and their readout](https://github.com/orizonaudio/Sineless/releases/latest/download/Sineless-screenshot.png)
 
 - Three time bases: Beats sweeps in time with the host; Trig holds a repeating signal still from 0.5 ms to 1 s, with Auto, Normal and Single trigger modes; Free scrolls continuously from 100 ms to 4 s.
 - Tempo-synced sweep: a span in beats or bars, up to 16 bars, aligned to the host's bar lines, with a beat grid and playhead.
