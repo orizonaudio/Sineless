@@ -1030,6 +1030,8 @@ describe("the song's scenes", () => {
       Math.round(beat + 3.1 * sixteenth),
     );
     expect(afterKick).toBeGreaterThan(2 * held);
+    // The 4:1 still lowers the held note, so the difference does not vanish there.
+    expect(held).toBeGreaterThan(afterKick / 10);
   });
 
   test.each(scenes)(
@@ -1185,7 +1187,7 @@ describe("the song's scenes", () => {
 
   // The Bass plays low cycles at about the Sub's pitch through every note of the phrase: not a
   // level, not a sweep. Each cycle a rising crossing, gaps between notes left out.
-  test("the Bass plays cycles at about the Sub's pitch throughout the phrase", () => {
+  test("the Bass plays loud cycles at about the Sub's pitch throughout the phrase", () => {
     const track = (name: string) =>
       songTracks.find(
         (candidate) => candidate.name === name,
@@ -1213,29 +1215,48 @@ describe("the song's scenes", () => {
     for (const length of cycles) {
       expect(Math.abs(length / period - 1)).toBeLessThan(0.1);
     }
-  });
-
-  // The Closed Hat ticks on every off-beat eighth and is gone well before the next.
-  test("the Closed Hat ticks on each off-beat and dies away before the next", () => {
-    const hat = (
-      songTracks.find(
-        (track) => track.name === "Closed Hat",
-      ) as (typeof songTracks)[number]
-    ).sample;
+    // And loud: every beat holds a note that reaches near full scale.
     const beat = 60 / songTempo;
-    const peak = (from: number, to: number) => {
-      let largest = 0;
-      for (let time = from; time < to; time += 1 / 48000) {
-        largest = Math.max(largest, Math.abs(hat(time)));
+    for (let start = 0; start < phrase; start += beat) {
+      let peak = 0;
+      for (let time = start; time < start + beat; time += 1 / 48000) {
+        peak = Math.max(peak, Math.abs(bass(time)));
       }
-      return largest;
-    };
-    for (let tick = 0.5 * beat; tick < 16 * beat; tick += beat) {
-      expect(peak(tick, tick + 0.005)).toBeGreaterThan(
-        10 * peak(tick + beat - 0.005, tick + beat),
-      );
+      expect(peak, String(start)).toBeGreaterThan(0.5);
     }
   });
+
+  // The drums are hits, not tones or bands of noise: each falls well below its peak by halfway to
+  // the next hit. The first hit and the spacing in beats: the Kick on every beat, the Clap on 2 and
+  // 4, the Closed Hat on the off-beats.
+  test.each([
+    ["Kick", 0, 1],
+    ["Clap", 1, 2],
+    ["Closed Hat", 0.5, 1],
+  ] as const)(
+    "the %s dies away between its hits all through the phrase",
+    (name, first, spacing) => {
+      const sample = (
+        songTracks.find(
+          (track) => track.name === name,
+        ) as (typeof songTracks)[number]
+      ).sample;
+      const beat = 60 / songTempo;
+      const peak = (from: number, to: number) => {
+        let largest = 0;
+        for (let time = from; time < to; time += 1 / 48000) {
+          largest = Math.max(largest, Math.abs(sample(time)));
+        }
+        return largest;
+      };
+      for (let hit = first * beat; hit < 16 * beat; hit += spacing * beat) {
+        const next = hit + spacing * beat;
+        expect(peak(hit, hit + 0.02), String(hit)).toBeGreaterThan(
+          5 * peak((hit + next) / 2, next),
+        );
+      }
+    },
+  );
 
   // The hits' noise runs from -1 to 1 and is linear between samples, so a zoom to the samples
   // draws it as the page draws audio, with no steps and no peaks between them.
