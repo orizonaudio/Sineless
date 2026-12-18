@@ -1292,7 +1292,7 @@ int run(const Options& options)
         // The window filmed: the kick's, until the film turns to another instance's.
         std::unique_ptr<editor::BareView> editor;
         WKWebView* webView = nil;
-        double framesDrawn = 0.0;
+        std::shared_ptr<engine::Engine> filmed; // The engine whose window is filmed.
         const auto openWindow = [&](const std::shared_ptr<engine::Engine>& target) {
             if (editor) {
                 @autoreleasepool {
@@ -1300,6 +1300,7 @@ int run(const Options& options)
                 }
             }
             editor = std::make_unique<editor::BareView>(target);
+            filmed = target;
             editor->resize(static_cast<int>(kEditorWidth), static_cast<int>(kEditorHeight));
             @autoreleasepool {
                 editor->open((__bridge void*)content);
@@ -1309,7 +1310,6 @@ int run(const Options& options)
                 [&] { return evaluate(webView, "String(typeof window.orizonDebug)") == "object"; },
                 10.0);
             evaluate(webView, kPageHelpers);
-            framesDrawn = 0.0;
         };
         openWindow(engines.front());
 
@@ -1838,17 +1838,26 @@ int run(const Options& options)
         std::printf("song from sample %llu; host from %.3f s\n",
                     static_cast<unsigned long long>(songStart), hostStart);
         std::uint64_t sample = 0; // Played so far, from the preroll's start.
-        const auto drawn = [&] {
-            const std::string text =
-                evaluate(webView, "String(window.orizonDebug.perf.framesDrawn)");
-            return text.empty() ? 0.0 : std::stod(text);
-        };
-        // One frame of audio into every engine, on one host clock.
+        // One frame of audio into every engine, on one host clock. The filmed engine records
+        // last: in Multi its frame places the other lanes from their own captures, which then
+        // already hold the block, not one block less.
         const auto play = [&] {
             std::vector<float> left(kBlock);
             std::vector<float> right(kBlock);
             const double seconds = hostStart + static_cast<double>(sample) / kRate;
+            std::vector<std::size_t> order;
+            order.reserve(engines.size());
             for (std::size_t track = 0; track < engines.size(); ++track) {
+                if (engines[track] != filmed) {
+                    order.push_back(track);
+                }
+            }
+            for (std::size_t track = 0; track < engines.size(); ++track) {
+                if (engines[track] == filmed) {
+                    order.push_back(track);
+                }
+            }
+            for (const std::size_t track : order) {
                 for (int i = 0; i < kBlock; ++i) {
                     const auto index =
                         (songStart + sample + static_cast<std::uint64_t>(i)) % songLength;
@@ -1873,13 +1882,56 @@ int run(const Options& options)
             }
             sample += static_cast<std::uint64_t>(kBlock);
         };
+        // A live step waits for the page to hold the frame made from its own block, not any
+        // frame: with no arrival stamped, the engine ends the sweep at its newest sample, so that
+        // frame shows the playhead at the block's end. Compared modulo the span, because a block
+        // ending on a cycle's boundary is shown as the next cycle with its cursor at the end.
+        // Within a quarter of a block: the frame before is a whole block behind.
+        constexpr double kPlayheadTolerance =
+            kBlock / 4.0 / kRate * kTempo / 60.0; // Quarter notes.
+        int stale = 0; // Steps whose own frame never came; their video frame may repeat.
         const auto step = [&](double pageTime) {
             evaluate(webView,
                      "window.showcase.now = " + std::to_string(pageTime * 1000.0) + "; ''");
             play();
-            if (live) {
-                const double before = framesDrawn;
-                waitUntil([&] { return (framesDrawn = drawn()) > before; }, 0.5);
+            if (!live) {
+                return;
+            }
+            const double wanted = (hostStart + static_cast<double>(sample) / kRate) * kTempo / 60.0;
+            std::string shown;
+            const auto ownFrame = [&] {
+                shown = evaluate(webView, "(f => f && f.cursor >= 0 ? (f.cycleStart + f.cursor * "
+                                          "f.spanQuarterNotes) + ' ' + f.spanQuarterNotes : '')"
+                                          "(window.orizonDebug.lastFrame)");
+                const std::size_t gap = shown.find(' ');
+                if (gap == std::string::npos) {
+                    return false; // No frame yet, or no sweep in time with the song.
+                }
+                const double position = std::stod(shown.substr(0, gap));
+                const double span = std::stod(shown.substr(gap + 1));
+                if (!(span > 0.0)) {
+                    return false;
+                }
+                const double off =
+                    position - wanted - span * std::floor((position - wanted) / span);
+                return std::min(off, span - off) < kPlayheadTolerance;
+            };
+            bool met = false;
+            waitUntil(
+                [&] {
+                    met = ownFrame();
+                    return met;
+                },
+                2.0);
+            if (!met) {
+                ++stale;
+                const auto block = static_cast<long long>(sample / kBlock) - 1;
+                const long long video = block - static_cast<long long>(kPreroll * kFps);
+                std::fprintf(stderr,
+                             "showcase: %s %lld: no frame of its own in 2 s; playhead wanted at "
+                             "%.4f quarter notes, the page shows \"%s\" (position, span)\n",
+                             video >= 0 ? "video frame" : "preroll step",
+                             video >= 0 ? video : block, wanted, shown.c_str());
             }
         };
 
@@ -2031,6 +2083,13 @@ int run(const Options& options)
         std::printf("wrote %s\n", options.out.c_str());
         if (missing > 0) {
             std::fprintf(stderr, "showcase: %d controls not found; shots are missing\n", missing);
+        }
+        if (stale > 0) {
+            std::fprintf(stderr,
+                         "showcase: %d steps filmed without their own frame; they may repeat\n",
+                         stale);
+        }
+        if (missing > 0 || stale > 0) {
             return 1;
         }
     }
