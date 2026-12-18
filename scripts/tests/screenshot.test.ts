@@ -150,6 +150,12 @@ const oneOfEachKind = Object.entries(refused).map(
 );
 
 describe("a shot fails, naming what is wrong, when", () => {
+  test("it names a scene the song does not have", async () => {
+    await expect(
+      shoot(browser, page.url, { ...multi, settings: { scene: "nope" } }),
+    ).rejects.toThrow("scene=nope");
+  });
+
   test("it names a setting the protocol does not have", async () => {
     await expect(
       shoot(browser, page.url, { ...multi, settings: { notASetting: "on" } }),
@@ -195,6 +201,17 @@ describe("a shot fails, naming what is wrong, when", () => {
   });
 });
 
+describe("a shot of the song", () => {
+  test("plays the scene it names, not the mock's own tracks", async () => {
+    const song = await shoot(browser, page.url, {
+      ...multi,
+      settings: { displayMode: "multi", scene: "mix" },
+    });
+    const own = await shoot(browser, page.url, multi);
+    expect(Buffer.from(song).equals(Buffer.from(own))).toBe(false);
+  });
+});
+
 describe("the README's picture", () => {
   test("is taken as the release takes it, at the editor's default size and twice its pixels", async () => {
     const shot = readmeShot(
@@ -207,9 +224,20 @@ describe("the README's picture", () => {
     try {
       const frame = await shown.evaluate("window.orizonDebug.lastFrame");
       expect(frame).toMatchObject({ frozen: true });
-      expect(
-        (frame as { lanes: readonly unknown[] }).lanes.length,
-      ).toBeGreaterThan(1);
+      // The song's mix, each of its four tracks sounding in the picture: no empty lane.
+      const names = await shown.evaluate(
+        "[...document.querySelectorAll('#lane-labels .lane-label')].map((label) => label.textContent)",
+      );
+      ["Kick", "Bass", "Clap", "Closed Hat"].forEach((name, index) => {
+        expect((names as string[])[index]?.startsWith(name)).toBe(true);
+      });
+      const lanes = (frame as { lanes: Record<string, number>[] }).lanes;
+      expect(lanes).toHaveLength(4);
+      for (const lane of lanes) {
+        expect(Math.max(...Object.values(lane).map(Math.abs))).toBeGreaterThan(
+          0.1,
+        );
+      }
     } finally {
       await shown.context().close();
     }

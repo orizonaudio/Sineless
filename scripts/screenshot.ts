@@ -15,9 +15,10 @@ import type { Browser, Page } from "playwright";
 import { mockOptionsFromQuery } from "../ui/src/bridge/mock-options.ts";
 
 export type Shot = {
-  // The mock's starting settings, each by its protocol name, as the page's address writes them
-  // (ui/src/bridge/mock-options.ts): an enum by its name, flags separated by commas, a number as
-  // decimal text.
+  // The page's address options (ui/src/bridge/mock-options.ts): the mock's starting settings, each
+  // by its protocol name, as the address writes them (an enum by its name, flags separated by
+  // commas, a number as decimal text), and `scene`, the song's tracks it plays
+  // (ui/src/bridge/mock-song.ts).
   readonly settings?: Readonly<Record<string, string>>;
   // The page's buttons, by id, pressed in this order once it has its first frame.
   readonly press?: readonly string[];
@@ -46,7 +47,11 @@ const maxWaitSteps = 5000 / stepMs;
 function shotAddress(pageUrl: string, shot: Shot): string {
   const settings = shot.settings ?? {};
   const query = new URLSearchParams(settings);
-  const accepted = mockOptionsFromQuery(`?${query.toString()}`).settings ?? {};
+  const options = mockOptionsFromQuery(`?${query.toString()}`);
+  const accepted = {
+    ...options.settings,
+    ...(options.scene === undefined ? {} : { scene: options.scene }),
+  };
   for (const [name, value] of Object.entries(settings)) {
     if (!(name in accepted)) {
       throw new Error(`The page accepts no setting ${name}=${value}`);

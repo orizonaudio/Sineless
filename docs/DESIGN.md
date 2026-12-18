@@ -804,8 +804,8 @@ flowchart LR
   `release-macos` fails if the build names an absolute path.
 - Each release also carries `Sineless-screenshot.png`, the README's picture of the editor, taken
   from that page in Chromium (`scripts/release-screenshot.ts`), under the same name in every
-  release so the README shows the latest's. A shot (`scripts/screenshot.ts`) starts the page in the
-  settings it names, presses the buttons it names and freezes it at a time it names, on a clock it
+  release so the README shows the latest's: the song's mix, its Kick, Bass, Clap and Closed Hat. A
+  shot (`scripts/screenshot.ts`) starts the page in the settings and the song's scene it names, presses the buttons it names and freezes it at a time it names, on a clock it
   holds, so the same shot is the same picture on any machine; the website runs that file from the
   release's source for pictures of its own. CI's `shots` job takes the pictures on every change but
   documentation, and `release-macos` fails, making no draft, if the README's cannot be made.
