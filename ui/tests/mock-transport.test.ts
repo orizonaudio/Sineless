@@ -901,6 +901,61 @@ describe("the song's scenes", () => {
     },
   );
 
+  // Where the Kick's tail and the Sub both sound on the first and third beats they cancel deeply,
+  // well past the page's shading threshold, not at its edge: the 25 ms the page shades over, from
+  // 30 to 200 ms after each such beat of the phrase, the deepest at least 10 dB under the two
+  // tracks' energies added.
+  test("the Kick and the Sub cancel deeply on every first and third beat of the phrase", () => {
+    const sample = (id: number) =>
+      (
+        songTracks.find(
+          (track) => track.id === id,
+        ) as (typeof songTracks)[number]
+      ).sample;
+    const kick = sample(mockScenes["kick-sub"].own);
+    const sub = sample(mockScenes["kick-sub"].shown[0]);
+    const beat = 60 / songTempo;
+    for (let hit = 0; hit < 16 * beat; hit += 2 * beat) {
+      let deepest = Infinity;
+      for (let start = 0.03; start + 0.025 <= 0.2; start += 0.025) {
+        let together = 0;
+        let apart = 0;
+        for (let sample = 0; sample < 0.025 * 48000; sample++) {
+          const time = hit + start + sample / 48000;
+          together += (kick(time) + sub(time)) ** 2;
+          apart += kick(time) ** 2 + sub(time) ** 2;
+        }
+        deepest = Math.min(deepest, together / apart);
+      }
+      expect(deepest, String(hit)).toBeLessThan(0.1);
+    }
+  });
+
+  // The first of the Sub's compressors, keyed by the Kick, ducks it under each kick: from 10 to
+  // 40 ms after every beat the Sub after it (the second Sub instance in Live's order) is well below
+  // the Sub before it (the first).
+  test("the Sub's first compressor ducks it under every kick of the phrase", () => {
+    const [dry, ducked] = songTracks
+      .filter((track) => track.name === "Sub")
+      .map((track) => track.sample) as [
+      (time: number) => number,
+      (time: number) => number,
+    ];
+    const peak = (signal: (time: number) => number, from: number) => {
+      let largest = 0;
+      for (let sample = 0; sample < 0.03 * 48000; sample++) {
+        largest = Math.max(largest, Math.abs(signal(from + sample / 48000)));
+      }
+      return largest;
+    };
+    const beat = 60 / songTempo;
+    for (let hit = 0; hit < 16 * beat; hit += beat) {
+      expect(peak(ducked, hit + 0.01), String(hit)).toBeLessThan(
+        0.8 * peak(dry, hit + 0.01),
+      );
+    }
+  });
+
   // Compare reports each track the scene relates to this one as related, at the scene's likeness
   // and in step, and every other track as unrelated.
   test.each(scenes)(
@@ -1226,15 +1281,17 @@ describe("the song's scenes", () => {
     }
   });
 
-  // The drums are hits, not tones or bands of noise: each falls well below its peak by halfway to
-  // the next hit. The first hit and the spacing in beats: the Kick on every beat, the Clap on 2 and
-  // 4, the Closed Hat on the off-beats.
+  // The drums are hits, not tones, bands of noise or silence: each sounds at its hit, as loud as a
+  // lane shows (the README picture's test asks the same), and falls well below that by halfway to
+  // the next. The first hit and the spacing in beats: the Kick on every beat, the Clap and the
+  // Snare on 2 and 4, the Closed Hat on the off-beats.
   test.each([
     ["Kick", 0, 1],
     ["Clap", 1, 2],
+    ["Snare", 1, 2],
     ["Closed Hat", 0.5, 1],
   ] as const)(
-    "the %s dies away between its hits all through the phrase",
+    "the %s sounds at each hit and dies away before the next, all through the phrase",
     (name, first, spacing) => {
       const sample = (
         songTracks.find(
@@ -1251,8 +1308,10 @@ describe("the song's scenes", () => {
       };
       for (let hit = first * beat; hit < 16 * beat; hit += spacing * beat) {
         const next = hit + spacing * beat;
-        expect(peak(hit, hit + 0.02), String(hit)).toBeGreaterThan(
-          5 * peak((hit + next) / 2, next),
+        const atHit = peak(hit, hit + 0.02);
+        expect(atHit, String(hit)).toBeGreaterThan(0.1);
+        expect(atHit, String(hit)).toBeGreaterThan(
+          4 * peak((hit + next) / 2, next),
         );
       }
     },
