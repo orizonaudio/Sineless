@@ -931,6 +931,34 @@ describe("the song's scenes", () => {
     }
   });
 
+  // The Sub's notes die away from the beat line they are held to, so the Sub plays notes, not a
+  // drone: on every beat line with two sixteenths to the next note (all but each bar's last beat),
+  // the Sub at the end of that gap is well below the Sub just before the line.
+  test("the Sub's notes die away between them all through the phrase", () => {
+    const dry = (
+      songTracks.find(
+        (track) => track.name === "Sub",
+      ) as (typeof songTracks)[number]
+    ).sample;
+    const peak = (from: number, to: number) => {
+      let largest = 0;
+      for (let time = from; time < to; time += 1 / 48000) {
+        largest = Math.max(largest, Math.abs(dry(time)));
+      }
+      return largest;
+    };
+    const beat = 60 / songTempo;
+    for (let index = 1; index <= 16; index++) {
+      if (index % 4 === 3) {
+        continue;
+      }
+      const line = index * beat;
+      expect(peak(line - 0.02, line), String(line)).toBeGreaterThan(
+        3 * peak(line + 0.2, line + 0.24),
+      );
+    }
+  });
+
   // The first of the Sub's compressors, keyed by the Kick, ducks it under each kick: from 10 to
   // 40 ms after every beat the Sub after it (the second Sub instance in Live's order) is well below
   // the Sub before it (the first).
@@ -1278,6 +1306,15 @@ describe("the song's scenes", () => {
         peak = Math.max(peak, Math.abs(bass(time)));
       }
       expect(peak, String(start)).toBeGreaterThan(0.5);
+    }
+    // And notes, not a drone: every note has ended a sixteenth after the beat line it reaches, as
+    // none starts there.
+    for (let line = beat; line <= phrase; line += beat) {
+      let after = 0;
+      for (let time = line + 0.03; time < line + 0.12; time += 1 / 48000) {
+        after = Math.max(after, Math.abs(bass(time)));
+      }
+      expect(after, String(line)).toBeLessThan(0.01);
     }
   });
 
