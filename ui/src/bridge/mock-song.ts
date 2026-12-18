@@ -17,7 +17,7 @@ const sixteenth = beat / 4;
 const phraseSixteenths = 64;
 const phrase = phraseSixteenths * sixteenth;
 // The rate the noise is indexed at, whatever the host's: a hit is the same at every rate.
-const noiseRate = 48000;
+export const noiseRate = 48000;
 
 // `time` within `period`, from 0: the page asks for times before 0 too (the first bar after a page
 // loads, and a view frozen early then panned back).
@@ -71,7 +71,7 @@ function hashed(index: number, seed: number): number {
   value = (value ^ (value >>> 16)) >>> 0;
   return value / 0x80000000 - 1;
 }
-function noise(since: number, seed: number): number {
+export function noise(since: number, seed: number): number {
   const at = since * noiseRate;
   const index = Math.floor(at);
   const fraction = at - index;

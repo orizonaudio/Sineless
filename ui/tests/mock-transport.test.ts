@@ -18,6 +18,9 @@ import {
 } from "../../protocol/src/limits.ts";
 import {
   mockScenes,
+  noise,
+  noiseRate,
+  songTempo,
   songTracks,
   type MockScene,
 } from "../src/bridge/mock-song.ts";
@@ -872,27 +875,65 @@ describe("the song's scenes", () => {
     },
   );
 
-  test("the Kick and the Sub cancel where the page shades them: on the first and third beats", () => {
-    const frame = frozenFrame(
-      "kick-sub",
-      { displayMode: "multi", compare: "on" },
-      3.99,
-    );
-    const cancelling = sumCancellation(frame);
-    const perBeat = [0, 0, 0, 0];
-    cancelling?.shaded.forEach((shaded, column) => {
-      if (shaded) {
-        const beat = Math.floor((column / frame.pointCount) * 4);
-        perBeat[beat] = (perBeat[beat] ?? 0) + 1;
-      }
-    });
-    expect(perBeat[0]).toBeGreaterThan(0);
-    expect(perBeat[2]).toBeGreaterThan(0);
-    expect(perBeat[1]).toBe(0);
-    expect(perBeat[3]).toBe(0);
-    // It flips against the kick every beat, so no one shift or flip lines it up.
-    expect(frame.comparison?.matches[1]?.related).toBe(false);
-  });
+  // The phrase's first bar too, where the Sub's note comes from the end of the phrase before.
+  test.each([1.99, 3.99])(
+    "the Kick and the Sub cancel where the page shades them: on the first and third beats of the bar to %s s",
+    (now) => {
+      const frame = frozenFrame(
+        "kick-sub",
+        { displayMode: "multi", compare: "on" },
+        now,
+      );
+      const cancelling = sumCancellation(frame);
+      const perBeat = [0, 0, 0, 0];
+      cancelling?.shaded.forEach((shaded, column) => {
+        if (shaded) {
+          const beat = Math.floor((column / frame.pointCount) * 4);
+          perBeat[beat] = (perBeat[beat] ?? 0) + 1;
+        }
+      });
+      expect(perBeat[0]).toBeGreaterThan(0);
+      expect(perBeat[2]).toBeGreaterThan(0);
+      expect(perBeat[1]).toBe(0);
+      expect(perBeat[3]).toBe(0);
+      // It flips against the kick every beat, so no one shift or flip lines it up.
+      expect(frame.comparison?.matches[1]?.related).toBe(false);
+    },
+  );
+
+  // Compare reports each track the scene relates to this one as related, at the scene's likeness
+  // and in step, and every other track as unrelated.
+  test.each(scenes)(
+    "%s's Compare reports the related tracks it shows as related, the others as unrelated",
+    (scene) => {
+      const spec: {
+        own: number;
+        shown: readonly number[];
+        related: Readonly<Record<number, { correlation: number }>>;
+      } = mockScenes[scene];
+      const frame = frozenFrame(
+        scene,
+        { displayMode: "multi", compare: "on" },
+        3.99,
+      );
+      const shown = songTracks.filter(
+        (track) => track.id === spec.own || spec.shown.includes(track.id),
+      );
+      expect(frame.comparison?.matches).toHaveLength(shown.length);
+      shown.forEach((track, index) => {
+        const match = frame.comparison?.matches[index];
+        const related = spec.related[track.id];
+        if (track.id === spec.own) {
+          return;
+        }
+        expect(match?.related, track.name).toBe(related !== undefined);
+        if (related !== undefined) {
+          expect(match?.correlation).toBeCloseTo(related.correlation, 2);
+          expect(match?.offset).toBe(0);
+        }
+      });
+    },
+  );
 
   test.each(scenes)(
     "%s's readouts in Multi measure this instance's own track",
@@ -1141,6 +1182,76 @@ describe("the song's scenes", () => {
       }
     },
   );
+
+  // The Bass plays low cycles at about the Sub's pitch through every note of the phrase: not a
+  // level, not a sweep. Each cycle a rising crossing, gaps between notes left out.
+  test("the Bass plays cycles at about the Sub's pitch throughout the phrase", () => {
+    const track = (name: string) =>
+      songTracks.find(
+        (candidate) => candidate.name === name,
+      ) as (typeof songTracks)[number];
+    const period = track("Sub").triggerPeriod;
+    const bass = track("Bass").sample;
+    const phrase = (16 * 60) / songTempo;
+    const cycles: number[] = [];
+    let previous = bass(0);
+    let crossing = Number.NaN;
+    for (let sample = 1; sample < phrase * 48000; sample++) {
+      const time = sample / 48000;
+      const value = bass(time);
+      if (previous < 0 && value > 0) {
+        const length = time - crossing;
+        if (length < 1.5 * period) {
+          cycles.push(length);
+        }
+        crossing = time;
+      }
+      previous = value;
+    }
+    // Twenty notes in the phrase, the shortest a sixteenth: some 100 cycles or more.
+    expect(cycles.length).toBeGreaterThan(100);
+    for (const length of cycles) {
+      expect(Math.abs(length / period - 1)).toBeLessThan(0.1);
+    }
+  });
+
+  // The Closed Hat ticks on every off-beat eighth and is gone well before the next.
+  test("the Closed Hat ticks on each off-beat and dies away before the next", () => {
+    const hat = (
+      songTracks.find(
+        (track) => track.name === "Closed Hat",
+      ) as (typeof songTracks)[number]
+    ).sample;
+    const beat = 60 / songTempo;
+    const peak = (from: number, to: number) => {
+      let largest = 0;
+      for (let time = from; time < to; time += 1 / 48000) {
+        largest = Math.max(largest, Math.abs(hat(time)));
+      }
+      return largest;
+    };
+    for (let tick = 0.5 * beat; tick < 16 * beat; tick += beat) {
+      expect(peak(tick, tick + 0.005)).toBeGreaterThan(
+        10 * peak(tick + beat - 0.005, tick + beat),
+      );
+    }
+  });
+
+  // The hits' noise runs from -1 to 1 and is linear between samples, so a zoom to the samples
+  // draws it as the page draws audio, with no steps and no peaks between them.
+  test("the hits' noise is linear between its samples, within full scale", () => {
+    for (const seed of [0, 0x1c1a, 0xc1a7]) {
+      for (let index = 0; index < 2000; index++) {
+        const first = noise(index / noiseRate, seed);
+        const next = noise((index + 1) / noiseRate, seed);
+        for (const fraction of [0.25, 0.5, 0.75]) {
+          const value = noise((index + fraction) / noiseRate, seed);
+          expect(Math.abs(value)).toBeLessThanOrEqual(1);
+          expect(value).toBeCloseTo(first + (next - first) * fraction, 9);
+        }
+      }
+    }
+  });
 
   test.each(songTracks.map((track) => [track.name, track.id, track] as const))(
     "%s (%i) stays finite and within full scale, and repeats every phrase, before time 0 too",
