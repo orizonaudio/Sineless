@@ -33,7 +33,11 @@ import type { ControlMessage } from "../src/bridge/transport.ts";
 import { sumCancellation } from "../src/render/trace-geometry.ts";
 import { viewOrder } from "../src/view/screen-state.ts";
 
-function connect(options: MockOptions = {}): {
+// A page `viewWidth` CSS pixels wide, at a pixel ratio of 2.
+function connect(
+  options: MockOptions = {},
+  viewWidth = 400,
+): {
   transport: MockTransport;
   messages: ControlMessage[];
   frames: Frame[];
@@ -56,7 +60,7 @@ function connect(options: MockOptions = {}): {
   transport.send({
     type: "hello",
     protocolVersion: 1,
-    viewWidth: 400,
+    viewWidth,
     pixelRatio: 2,
   });
   transport.requestFrame();
@@ -769,13 +773,19 @@ describe("mockSummingGain", () => {
 describe("the song's scenes", () => {
   const scenes = Object.keys(mockScenes) as MockScene[];
 
+  // By default a page 100 pixels wide: 200 columns, 10 ms each over a bar, enough to tell beats
+  // and sixteenths apart. Each column synthesises every track the scene shows, and mutation
+  // testing instruments the song, so 800 columns took these tests past vitest's 5 s there. A
+  // 10 ms Trigger window is raw only on the full width (`rawWidth`).
   function inScene(
     scene: MockScene,
     settings: MockOptions["settings"] = {},
     now = 1.0,
+    viewWidth = 100,
   ) {
-    return connect({ scene, settings, now: () => now });
+    return connect({ scene, settings, now: () => now }, viewWidth);
   }
+  const rawWidth = 400;
 
   // The latest frame, frozen at `now`.
   function frozenFrame(
@@ -946,6 +956,7 @@ describe("the song's scenes", () => {
         triggerSpan: 0.01,
       },
       1.0,
+      rawWidth,
     );
     transport.requestFrame();
     const frame = frames.at(-1) as Frame;
@@ -1018,6 +1029,7 @@ describe("the song's scenes", () => {
         channelViews: ["left", "right", "side"],
       },
       1.3,
+      rawWidth,
     );
     const frame = frames.at(-1) as Frame;
     const left = frame.views.get(ChannelView.left) as Float32Array;
@@ -1085,6 +1097,7 @@ describe("the song's scenes", () => {
           scene,
           { timeBase: "trigger", triggerSpan: 0.01 },
           now,
+          rawWidth,
         );
         const frame = frames.at(-1) as Frame;
         expect(frame.mode).toBe(FrameMode.raw);
