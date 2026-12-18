@@ -1100,7 +1100,8 @@ describe("the song's scenes", () => {
 
 // Without a scene the mock plays its test tracks exactly as before the song was added: these are
 // the frames it sent then, by hash, in each display mode, live and frozen. A change meant to alter
-// them writes them again, as the recorded sessions are.
+// them replaces the hashes by hand with the ones the failing cases print, after checking the new
+// frames show what the change intends.
 describe("the mock without a scene", () => {
   const sent: Record<string, readonly [string, string]> = {
     single: ["ea42790f62d33fa7", "5b4f1b2f4b477cdd"],
