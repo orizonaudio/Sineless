@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, test } from "vitest";
 
 import {
@@ -17,6 +19,11 @@ import {
   minPointsPerSample,
 } from "../../protocol/src/limits.ts";
 import {
+  mockScenes,
+  songTracks,
+  type MockScene,
+} from "../src/bridge/mock-song.ts";
+import {
   mockFundamental,
   mockSummingGain,
   MockTransport,
@@ -25,6 +32,7 @@ import {
   type MockOptions,
 } from "../src/bridge/mock-transport.ts";
 import type { ControlMessage } from "../src/bridge/transport.ts";
+import { sumCancellation } from "../src/render/trace-geometry.ts";
 import { viewOrder } from "../src/view/screen-state.ts";
 
 function connect(options: MockOptions = {}): {
@@ -755,5 +763,401 @@ describe("mockSummingGain", () => {
     [1, 0],
   ])("is NaN, not 0, for silent tracks (%s, %s)", (sum, parts) => {
     expect(mockSummingGain(sum, parts)).toBeNaN();
+  });
+});
+
+// The song's scenes (mock-song.ts): the tracks the pictures of the editor and the website's live
+// plugin show, which a user reads as a mix, a cancelling pair and a compressor's work.
+describe("the song's scenes", () => {
+  const scenes = Object.keys(mockScenes) as MockScene[];
+
+  function inScene(
+    scene: MockScene,
+    settings: MockOptions["settings"] = {},
+    now = 1.0,
+  ) {
+    return connect({ scene, settings, now: () => now });
+  }
+
+  // The latest frame, frozen at `now`.
+  function frozenFrame(
+    scene: MockScene,
+    settings: MockOptions["settings"],
+    now: number,
+  ): Frame {
+    const { transport, frames } = inScene(scene, settings, now);
+    transport.send({ type: "freeze", frozen: true });
+    transport.requestFrame();
+    return frames.at(-1) as Frame;
+  }
+
+  // The largest magnitude of a lane or view's points from `first` to `last` (columns of a min/max
+  // frame, points of a raw one).
+  function peakOf(
+    frame: Frame,
+    values: Float32Array,
+    first = 0,
+    last = frame.pointCount,
+  ): number {
+    const per = frame.mode === FrameMode.minMax ? 2 : 1;
+    let peak = 0;
+    for (let index = first * per; index < last * per; index++) {
+      peak = Math.max(peak, Math.abs(values[index] ?? 0));
+    }
+    return peak;
+  }
+
+  // Where a raw trace crosses zero going up.
+  function risingCrossings(values: Float32Array): number[] {
+    const crossings: number[] = [];
+    for (let index = 1; index < values.length; index++) {
+      if ((values[index - 1] ?? 0) < 0 && (values[index] ?? 0) >= 0) {
+        crossings.push(index);
+      }
+    }
+    return crossings;
+  }
+
+  const ownLane = (scene: MockScene, frame: Frame): Float32Array => {
+    const spec = mockScenes[scene];
+    const shown = songTracks.filter(
+      (track) =>
+        track.id === spec.own ||
+        (spec.shown as readonly number[]).includes(track.id),
+    );
+    return frame.lanes[
+      shown.findIndex((track) => track.id === spec.own)
+    ] as Float32Array;
+  };
+
+  test.each(scenes)(
+    "%s lists the song's twelve instances in Live's order, the Subs numbered, as the scene picks them",
+    (scene) => {
+      const { messages } = inScene(scene);
+      const tracks = messages
+        .filter((message) => message.type === "tracks")
+        .at(-1)?.["tracks"] as {
+        id: number;
+        name: string;
+        colour: number;
+        own: boolean;
+        instance: number;
+        shown: boolean;
+      }[];
+      const spec = mockScenes[scene];
+      expect(tracks.map(({ name, colour }) => ({ name, colour }))).toEqual(
+        songTracks.map(({ name, colour }) => ({ name, colour })),
+      );
+      expect(
+        tracks
+          .filter((track) => track.name === "Sub")
+          .map((track) => track.instance),
+      ).toEqual([1, 2, 3]);
+      expect(
+        tracks.filter((track) => track.own).map((track) => track.id),
+      ).toEqual([spec.own]);
+      expect(
+        tracks
+          .filter((track) => track.shown && !track.own)
+          .map((track) => track.id),
+      ).toEqual(spec.shown);
+    },
+  );
+
+  test("the Kick and the Sub cancel where the page shades them: on the first and third beats", () => {
+    const frame = frozenFrame(
+      "kick-sub",
+      { displayMode: "multi", compare: "on" },
+      3.99,
+    );
+    const cancelling = sumCancellation(frame);
+    const perBeat = [0, 0, 0, 0];
+    cancelling?.shaded.forEach((shaded, column) => {
+      if (shaded) {
+        const beat = Math.floor((column / frame.pointCount) * 4);
+        perBeat[beat] = (perBeat[beat] ?? 0) + 1;
+      }
+    });
+    expect(perBeat[0]).toBeGreaterThan(0);
+    expect(perBeat[2]).toBeGreaterThan(0);
+    expect(perBeat[1]).toBe(0);
+    expect(perBeat[3]).toBe(0);
+    // It flips against the kick every beat, so no one shift or flip lines it up.
+    expect(frame.comparison?.matches[1]?.related).toBe(false);
+  });
+
+  test.each(scenes)(
+    "%s's readouts in Multi measure this instance's own track",
+    (scene) => {
+      const frame = frozenFrame(scene, { displayMode: "multi" }, 3.99);
+      const own = peakOf(frame, ownLane(scene, frame));
+      expect(Math.abs(frame.peak - own) / own).toBeLessThan(0.05);
+    },
+  );
+
+  test("the null depth of the Sub's compressors is the difference's level against the Sub before them", () => {
+    const { transport, frames } = inScene(
+      "sub-compressor",
+      {
+        displayMode: "multi",
+        compare: "on",
+        compareLane: "difference",
+        timeBase: "trigger",
+        triggerSpan: 0.01,
+      },
+      1.0,
+    );
+    transport.requestFrame();
+    const frame = frames.at(-1) as Frame;
+    expect(frame.mode).toBe(FrameMode.raw);
+    const energy = (values: Float32Array) =>
+      values.reduce((total, value) => total + value * value, 0);
+    const difference = frame.lanes.at(-1) as Float32Array;
+    const expected =
+      10 *
+      Math.log10(energy(difference) / energy(frame.lanes[0] as Float32Array));
+    expect(frame.comparison?.nullDepth).toBeCloseTo(expected, 0);
+  });
+
+  test("the difference of the Sub's compressors is largest just after each kick, where the first ducks it", () => {
+    const frame = frozenFrame(
+      "sub-compressor",
+      { displayMode: "multi", compare: "on", compareLane: "difference" },
+      3.99,
+    );
+    const difference = frame.lanes.at(-1) as Float32Array;
+    const beat = frame.pointCount / 4;
+    const sixteenth = beat / 4;
+    // The 100 ms after the second beat, against the middle of the note that follows it (held from
+    // the beat's third sixteenth to the next beat line), where only the 4:1 acts.
+    const afterKick = peakOf(frame, difference, beat, beat + beat / 5);
+    const held = peakOf(
+      frame,
+      difference,
+      Math.round(beat + 2.9 * sixteenth),
+      Math.round(beat + 3.1 * sixteenth),
+    );
+    expect(afterKick).toBeGreaterThan(2 * held);
+  });
+
+  test.each(scenes)(
+    "%s's Preview fix changes nothing, as no track is reported inverted or late",
+    (scene) => {
+      const { transport, frames } = inScene(
+        scene,
+        { displayMode: "multi", compare: "on" },
+        3.99,
+      );
+      transport.send({ type: "freeze", frozen: true });
+      transport.requestFrame();
+      const before = frames.at(-1) as Frame;
+      transport.send({ type: "previewFix", on: true });
+      transport.requestFrame();
+      const fixed = frames.at(-1) as Frame;
+      expect(fixed.lanes).toEqual(before.lanes);
+      expect(fixed.comparison?.fixedGain).toBe(before.comparison?.sumGain);
+    },
+  );
+
+  test("Single shows this instance's own track: the Kick's hits, not a tone", () => {
+    const { frames } = inScene("mix", {}, 3.99);
+    const frame = frames.at(-1) as Frame;
+    const left = frame.views.get(ChannelView.left) as Float32Array;
+    const beat = frame.pointCount / 4;
+    expect(peakOf(frame, left, beat, beat + 10)).toBeGreaterThan(
+      10 * peakOf(frame, left, beat - 10, beat),
+    );
+  });
+
+  test("Single shows the Sub's 49 Hz when it is this instance, the same on both channels", () => {
+    const { frames } = inScene(
+      "sub-compressor",
+      {
+        timeBase: "trigger",
+        triggerSpan: 0.01,
+        channelViews: ["left", "right", "side"],
+      },
+      1.3,
+    );
+    const frame = frames.at(-1) as Frame;
+    const left = frame.views.get(ChannelView.left) as Float32Array;
+    // 0.49 cycles in 10 ms: never more than one rising crossing (the tone has two).
+    expect(risingCrossings(left).length).toBeLessThanOrEqual(1);
+    expect(frame.views.get(ChannelView.right)).toEqual(left);
+    expect(
+      peakOf(frame, frame.views.get(ChannelView.side) as Float32Array),
+    ).toBe(0);
+  });
+
+  test("a mono track in a scene still shows L alone, its own track", () => {
+    const { frames } = connect({
+      scene: "mix",
+      inputChannels: 1,
+      now: () => 3.99,
+    });
+    const frame = frames.at(-1) as Frame;
+    expect([...frame.views.keys()]).toEqual([ChannelView.left]);
+    const beat = frame.pointCount / 4;
+    const left = frame.views.get(ChannelView.left) as Float32Array;
+    expect(peakOf(frame, left, beat, beat + 10)).toBeGreaterThan(0.5);
+  });
+
+  test.each(scenes)(
+    "Trigger holds %s's own track still from one trigger to the next",
+    (scene) => {
+      const crossingsAt = (now: number) => {
+        const { frames } = inScene(
+          scene,
+          { timeBase: "trigger", triggerSpan: 0.01 },
+          now,
+        );
+        const frame = frames.at(-1) as Frame;
+        expect(frame.mode).toBe(FrameMode.raw);
+        return risingCrossings(
+          frame.views.get(ChannelView.left) as Float32Array,
+        );
+      };
+      const first = crossingsAt(1.0);
+      expect(first.length).toBeGreaterThan(0);
+      expect(crossingsAt(1.75)).toEqual(first);
+    },
+  );
+
+  // What Compare reports of a related track is the likeness of the two signals as the page draws
+  // them, so a retuned Sub cannot leave the readout saying something else.
+  test.each(scenes)(
+    "%s reports the correlation its related tracks have with this one",
+    (scene) => {
+      const spec: {
+        own: number;
+        related: Readonly<Record<number, { correlation: number }>>;
+      } = mockScenes[scene];
+      const signal = (id: number) =>
+        songTracks.find((track) => track.id === id)?.sample ?? (() => 0);
+      const own = signal(spec.own);
+      for (const [id, match] of Object.entries(spec.related)) {
+        const other = signal(Number(id));
+        let products = 0;
+        let ownSquares = 0;
+        let otherSquares = 0;
+        for (let sample = 0; sample < 8 * 48000; sample += 7) {
+          const time = sample / 48000;
+          products += own(time) * other(time);
+          ownSquares += own(time) ** 2;
+          otherSquares += other(time) ** 2;
+        }
+        expect(products / Math.sqrt(ownSquares * otherSquares)).toBeCloseTo(
+          match.correlation,
+          2,
+        );
+      }
+    },
+  );
+
+  test.each(songTracks.map((track) => [track.name, track.id, track] as const))(
+    "%s (%i) stays finite and within full scale, and repeats every phrase, before time 0 too",
+    (_name, _id, track) => {
+      for (let time = -30; time < 20; time += 0.0137) {
+        const value = track.sample(time);
+        expect(Number.isFinite(value) && Math.abs(value) <= 1).toBe(true);
+        expect(Math.abs(track.sample(time + 8) - value)).toBeLessThan(1e-6);
+      }
+    },
+  );
+
+  test("the first bar after the page loads draws the song where the beats fall, before time 0 too", () => {
+    const { frames } = inScene("mix", { displayMode: "multi" }, 0.3);
+    const frame = frames.at(-1) as Frame;
+    for (const lane of frame.lanes) {
+      expect(lane.every((value) => Number.isFinite(value))).toBe(true);
+    }
+    // The Kick's lane: a hit at every beat, those of the bar before time 0 included.
+    const kickLane = frame.lanes[0] as Float32Array;
+    const beat = frame.pointCount / 4;
+    for (const start of [0, beat, 2 * beat, 3 * beat]) {
+      expect(peakOf(frame, kickLane, start, start + 10)).toBeGreaterThan(0.5);
+    }
+  });
+
+  test("a view frozen early and panned back past time 0 draws the song no louder than it plays", () => {
+    const { transport, frames } = inScene(
+      "mix",
+      { displayMode: "multi", timeBase: "trigger", triggerSpan: 1 },
+      1.0,
+    );
+    transport.send({ type: "freeze", frozen: true });
+    transport.send({ type: "pan", seconds: frozenHoldSeconds });
+    transport.requestFrame();
+    const frame = frames.at(-1) as Frame;
+    expect(frame.panReach).toBeGreaterThan(0);
+    for (const lane of frame.lanes) {
+      expect(
+        lane.every((value) => Number.isFinite(value) && Math.abs(value) <= 1),
+      ).toBe(true);
+    }
+  });
+});
+
+// Without a scene the mock plays its test tracks exactly as before the song was added: these are
+// the frames it sent then, by hash, in each display mode, live and frozen. A change meant to alter
+// them writes them again, as the recorded sessions are.
+describe("the mock without a scene", () => {
+  const sent: Record<string, readonly [string, string]> = {
+    single: ["ea42790f62d33fa7", "5b4f1b2f4b477cdd"],
+    multi: ["e2016370cfb826c1", "6e315cbd58bf9f61"],
+    sum: ["eeafed9a3c2fdc59", "1f5fbeb60a1fd6fa"],
+    difference: ["5d79585ea05fc98b", "80a351048e854d73"],
+    trigger: ["97883ef49a8139b1", "31c2e3705ce0945a"],
+    meter: ["f591b948d7384360", "b6444f088adc2ca8"],
+  };
+  const settingsOf: Record<string, MockOptions["settings"]> = {
+    single: {},
+    multi: { displayMode: "multi" },
+    sum: { displayMode: "multi", compare: "on" },
+    difference: {
+      displayMode: "multi",
+      compare: "on",
+      compareLane: "difference",
+    },
+    trigger: { timeBase: "trigger" },
+    meter: { meter: "on" },
+  };
+
+  test.each(
+    Object.keys(sent).flatMap(
+      (name) =>
+        [
+          [name, false],
+          [name, true],
+        ] as const,
+    ),
+  )("sends the same %s frame as before (frozen: %s)", (name, frozen) => {
+    let frame: ArrayBuffer | undefined;
+    const transport = new MockTransport({
+      now: () => 1.3,
+      schedule: (work) => {
+        work();
+      },
+      settings: settingsOf[name] ?? {},
+    });
+    transport.onMessage(() => undefined);
+    transport.onFrame((sentFrame) => {
+      frame = sentFrame;
+    });
+    transport.send({
+      type: "hello",
+      protocolVersion: 1,
+      viewWidth: 400,
+      pixelRatio: 2,
+    });
+    if (frozen) {
+      transport.send({ type: "freeze", frozen: true });
+    }
+    transport.requestFrame();
+    const hash = createHash("sha256")
+      .update(new Uint8Array(frame ?? new ArrayBuffer(0)))
+      .digest("hex")
+      .slice(0, 16);
+    expect(hash).toBe(sent[name]?.[frozen ? 1 : 0]);
   });
 });

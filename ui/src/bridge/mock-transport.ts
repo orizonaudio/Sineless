@@ -35,14 +35,20 @@ import {
 } from "../../../protocol/src/limits.ts";
 import { protocolVersion } from "../../../protocol/src/version.ts";
 import { clampPan, viewOrder, type ViewName } from "../view/screen-state.ts";
+import {
+  mockScenes,
+  songTempo,
+  songTracks,
+  type MockScene,
+} from "./mock-song.ts";
 import type { ControlMessage, Transport } from "./transport.ts";
 
 export const mockSampleRate = 48000;
 // The synthetic signal: L is a 220 Hz tone, R adds its octave, so every view repeats every
 // 220 Hz period and the display stays as steady as a triggered one.
 export const mockFundamental = 220;
-// The simulated transport: 120 BPM in 4/4.
-export const mockTempo = 120;
+// The simulated transport: 120 BPM in 4/4, the song's tempo (mock-song.ts).
+export const mockTempo = songTempo;
 export const mockBarQuarterNotes = 4;
 
 function signal(channel: "left" | "right", time: number): number {
@@ -123,6 +129,9 @@ export const mockTracks: readonly (Omit<LaneLabel, "instance"> & {
   // What the Compare view finds against this track; its offset in samples follows from `delay`.
   readonly match?: Omit<Match, "offset">;
   readonly delay?: number; // Seconds.
+  // The period a trigger on this track, as this instance's, holds still at; the tone's period
+  // when not given (the fixture's Single draws the tone).
+  readonly triggerPeriod?: number;
 })[] = [
   {
     id: 1,
@@ -202,6 +211,16 @@ const bassAfter: (typeof mockTracks)[number] = {
     Math.tanh(3 * Math.sin(2 * Math.PI * 55 * time)),
 };
 
+// What ownTrack would give with no track this instance's: the constructor always lists one, and
+// removeTrack keeps it, so only the type needs it.
+const noTrack: (typeof mockTracks)[number] = {
+  id: 0,
+  name: "",
+  colour: null,
+  own: true,
+  sample: () => 0,
+};
+
 // A summing gain in dB from the sum's energy and the tracks' energies added, raw as the engine's
 // summingGain sends it: -Infinity when the sum cancels exactly, NaN when the tracks are silent.
 // The gain floor is the formatter's.
@@ -252,6 +271,10 @@ export interface MockOptions {
   // page. A preview version with a vendor's site by default; false sends nothing, as a page that
   // has not heard yet.
   readonly about?: Omit<AboutMessage, "type"> | false;
+  // The song's instances in place of mockTracks (mock-song.ts): which one this instance is, which
+  // others it shows, and what Compare finds against it. With a scene, trackCount, bassAfter and
+  // tracksBefore do nothing; names still apply. None by default.
+  readonly scene?: MockScene;
   // The instances in the host: mockTracks, then the far hi-hat microphone, then plain sines.
   // mockTracks' four by default.
   readonly trackCount?: number;
@@ -319,6 +342,8 @@ export class MockTransport implements Transport {
   private readonly frameBarcode: boolean;
   private readonly about: Omit<AboutMessage, "type"> | false;
   private tracks: typeof mockTracks;
+  // The song's scene the mock plays, if any (MockOptions.scene).
+  readonly scene: MockScene | undefined;
   // How far back the frozen view is panned, within its reach (see frame panReach).
   private panSeconds = 0;
   // The last live Trigger or Free window before a freeze (none when frozen in Beats mode), whether
@@ -359,13 +384,35 @@ export class MockTransport implements Transport {
       }).observe(document.documentElement);
     }
     Object.assign(this.settings, options.settings);
+    this.scene = options.scene;
+    const named = <Track extends { id: number; name: string }>(
+      track: Track,
+    ): Track => ({ ...track, name: options.names?.[track.id] ?? track.name });
+    if (options.scene !== undefined) {
+      // The song in Live's order, this instance and the others as the scene says.
+      const scene: {
+        own: number;
+        shown: readonly number[];
+        related: Readonly<Record<number, Omit<Match, "offset">>>;
+      } = mockScenes[options.scene];
+      this.tracks = songTracks.map((track) =>
+        named({
+          ...track,
+          own: track.id === scene.own,
+          ...(scene.related[track.id] === undefined
+            ? {}
+            : { match: scene.related[track.id] }),
+        }),
+      );
+      if (options.othersShown !== false) {
+        this.shown = scene.shown;
+      }
+      return;
+    }
     const group = [
       ...tracksOf(options.trackCount ?? mockTracks.length),
       ...(options.bassAfter === true ? [bassAfter] : []),
-    ].map((track) => ({
-      ...track,
-      name: options.names?.[track.id] ?? track.name,
-    }));
+    ].map(named);
     const others = group.filter((track) => !track.own);
     const before = options.tracksBefore ?? 0;
     this.tracks = [
@@ -563,6 +610,24 @@ export class MockTransport implements Transport {
     return { invalidSamples: this.brokenSamples, invalidLanes: lanes };
   }
 
+  // This instance's track: the fixture's kick, or the scene's own.
+  private ownTrack(): (typeof mockTracks)[number] {
+    return this.tracks.find((track) => track.own) ?? noTrack;
+  }
+
+  // A view of this track's channels at `time`: the fixture's tone (viewSample), or in a scene this
+  // track's own, which is mono, so L, R and M are the track and S is silent.
+  private channelSample(
+    view: ChannelView,
+    time: number,
+    mono: boolean,
+  ): number {
+    if (this.scene === undefined) {
+      return viewSample(view, time, mono);
+    }
+    return view === ChannelView.side ? 0 : this.ownTrack().sample(time);
+  }
+
   // The tracks Multi shows, in the host's order: this one and the others ticked.
   private shownTracks(): typeof mockTracks {
     return this.tracks.filter(
@@ -640,7 +705,7 @@ export class MockTransport implements Transport {
   // The trigger point of a live triggered window of `span` at `time`: the last period
   // boundary a span back.
   private triggerTime(time: number, span: number): number {
-    const period = 1 / mockFundamental;
+    const period = this.ownTrack().triggerPeriod ?? 1 / mockFundamental;
     return Math.floor((time - span) / period) * period;
   }
 
@@ -911,7 +976,8 @@ export class MockTransport implements Transport {
     // The readouts measure what the engine's do, whatever the trigger source.
     const mono = this.inputChannels === 1;
     const source = this.drawnChoice("readoutSource", multi);
-    let readoutSignal = (time: number) => viewSample(source, time, mono);
+    let readoutSignal = (time: number) =>
+      this.channelSample(source, time, mono);
     let comparison: FrameContent["comparison"];
     // The last lane as the settings ask: the shown tracks' sum, or this track minus the others,
     // each lined up with this one first while Align is on.
@@ -933,7 +999,7 @@ export class MockTransport implements Transport {
       for (const track of this.shownTracks()) {
         lanes.push(points(lanedUp(track)));
       }
-      readoutSignal = kick;
+      readoutSignal = this.ownTrack().sample;
     }
     if (compared.length > 0) {
       const sum = (fix: boolean) => (time: number) =>
@@ -964,6 +1030,7 @@ export class MockTransport implements Transport {
         return mockSummingGain(together, apart);
       };
       // The difference's level against this track's, over the window: its null depth.
+      const ownSample = this.ownTrack().sample;
       const depth = () => {
         let left = 0;
         let own = 0;
@@ -971,7 +1038,7 @@ export class MockTransport implements Transport {
         for (let sample = 0; sample < sampleCount; sample += stride) {
           const time = sampleTime(sample);
           left += difference(time) ** 2;
-          own += kick(time) ** 2;
+          own += ownSample(time) ** 2;
         }
         return compared.length < 2 ? Number.NaN : mockSummingGain(left, own);
       };
@@ -997,7 +1064,7 @@ export class MockTransport implements Transport {
         if (names.includes(name)) {
           views.set(
             view,
-            points((time) => viewSample(view, time, mono)),
+            points((time) => this.channelSample(view, time, mono)),
           );
         }
       }
@@ -1018,10 +1085,10 @@ export class MockTransport implements Transport {
     let readoutSamples = 0;
     const leftOf = multi
       ? readoutSignal
-      : (time: number) => viewSample(ChannelView.left, time, mono);
+      : (time: number) => this.channelSample(ChannelView.left, time, mono);
     const rightOf = multi
       ? readoutSignal
-      : (time: number) => viewSample(ChannelView.right, time, mono);
+      : (time: number) => this.channelSample(ChannelView.right, time, mono);
     for (let sample = 0; sample < sampleCount; sample += readoutStride) {
       const value = readoutSignal(sampleTime(sample));
       sumOfSquares += value * value;

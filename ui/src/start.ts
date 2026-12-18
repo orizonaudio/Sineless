@@ -41,6 +41,9 @@ declare global {
       perf?: Perf;
       frameTimes?: Pick<FrameTimes, "start" | "stop" | "summary">;
       requestFrame?: () => void;
+      // The song's scene the mock plays, so that a page embedding the editor can check it got the
+      // one it asked for (the website's tests).
+      scene?: string;
     };
   }
 }
@@ -52,6 +55,7 @@ export function startSineless(transport: Transport): void {
 
   const debug: NonNullable<Window["orizonDebug"]> = {
     frameCount: 0,
+    ...(transport.scene === undefined ? {} : { scene: transport.scene }),
     perf,
     // For the editor's benchmark: when the display ticked, and when new frames were drawn.
     frameTimes: {

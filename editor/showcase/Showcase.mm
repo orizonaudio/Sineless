@@ -1161,8 +1161,9 @@ int run(const Options& options)
         const Film film = options.film == "vertical" ? vertical() : trailer();
         const Video& video = film.video;
 
-        // The tracks, in their colours in the set. The first is the window filmed ("this
-        // track"); a track not shown stays out of Multi until needed.
+        // The tracks, in their colours in the set (the page's mock models the same song in the same
+        // colours, ui/src/bridge/mock-song.ts). The first is the window filmed ("this track"); a
+        // track not shown stays out of Multi until needed.
         struct Member
         {
             const char* name;
