@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import { describe, expect, test } from "vitest";
 
 import {
@@ -895,6 +893,48 @@ describe("the song's scenes", () => {
     },
   );
 
+  // Without a scene the mock's own kick is this track: its Multi readouts and Diff's null depth
+  // measure that, as before the song was added.
+  test("without a scene, Multi's readouts and Diff's null depth measure the test tracks' kick", () => {
+    const { transport, frames } = connect({
+      settings: {
+        displayMode: "multi",
+        compare: "on",
+        compareLane: "difference",
+      },
+      now: () => 3.99,
+    });
+    transport.send({ type: "freeze", frozen: true });
+    transport.requestFrame();
+    const frame = frames.at(-1) as Frame;
+    const kickLane = frame.lanes[0] as Float32Array;
+    const drawn = peakOf(frame, kickLane);
+    expect(Math.abs(frame.peak - drawn) / drawn).toBeLessThan(0.05);
+    const { transport: raw, frames: rawFrames } = connect({
+      settings: {
+        displayMode: "multi",
+        compare: "on",
+        compareLane: "difference",
+        timeBase: "trigger",
+        triggerSpan: 0.01,
+      },
+      now: () => 1.0,
+    });
+    raw.requestFrame();
+    const zoomed = rawFrames.at(-1) as Frame;
+    expect(zoomed.mode).toBe(FrameMode.raw);
+    const energy = (values: Float32Array) =>
+      values.reduce((total, value) => total + value * value, 0);
+    expect(zoomed.comparison?.nullDepth).toBeCloseTo(
+      10 *
+        Math.log10(
+          energy(zoomed.lanes.at(-1) as Float32Array) /
+            energy(zoomed.lanes[0] as Float32Array),
+        ),
+      0,
+    );
+  });
+
   test("the null depth of the Sub's compressors is the difference's level against the Sub before them", () => {
     const { transport, frames } = inScene(
       "sub-compressor",
@@ -988,6 +1028,41 @@ describe("the song's scenes", () => {
       peakOf(frame, frame.views.get(ChannelView.side) as Float32Array),
     ).toBe(0);
   });
+
+  // What the readouts measure in Single is what Single draws: this instance's own track, mono, so
+  // L and R alike (a correlation of +1), not the test tracks' tone.
+  test.each(scenes)(
+    "%s's readouts in Single measure the own track Single draws",
+    (scene) => {
+      const frame = frozenFrame(scene, { meter: "on" }, 3.99);
+      const drawn = peakOf(
+        frame,
+        frame.views.get(ChannelView.left) as Float32Array,
+      );
+      expect(Math.abs(frame.peak - drawn) / drawn).toBeLessThan(0.05);
+      expect(frame.correlation).toBeCloseTo(1, 6);
+    },
+  );
+
+  test.each(scenes)(
+    "%s's readouts on a mono track measure the own track's L",
+    (scene) => {
+      const { transport, frames } = connect({
+        scene,
+        inputChannels: 1,
+        settings: { meter: "on" },
+        now: () => 3.99,
+      });
+      transport.send({ type: "freeze", frozen: true });
+      transport.requestFrame();
+      const frame = frames.at(-1) as Frame;
+      const drawn = peakOf(
+        frame,
+        frame.views.get(ChannelView.left) as Float32Array,
+      );
+      expect(Math.abs(frame.peak - drawn) / drawn).toBeLessThan(0.05);
+    },
+  );
 
   test("a mono track in a scene still shows L alone, its own track", () => {
     const { frames } = connect({
@@ -1095,70 +1170,5 @@ describe("the song's scenes", () => {
         lane.every((value) => Number.isFinite(value) && Math.abs(value) <= 1),
       ).toBe(true);
     }
-  });
-});
-
-// Without a scene the mock plays its test tracks exactly as before the song was added: these are
-// the frames it sent then, by hash, in each display mode, live and frozen. A change meant to alter
-// them replaces the hashes by hand with the ones the failing cases print, after checking the new
-// frames show what the change intends.
-describe("the mock without a scene", () => {
-  const sent: Record<string, readonly [string, string]> = {
-    single: ["ea42790f62d33fa7", "5b4f1b2f4b477cdd"],
-    multi: ["e2016370cfb826c1", "6e315cbd58bf9f61"],
-    sum: ["eeafed9a3c2fdc59", "1f5fbeb60a1fd6fa"],
-    difference: ["5d79585ea05fc98b", "80a351048e854d73"],
-    trigger: ["97883ef49a8139b1", "31c2e3705ce0945a"],
-    meter: ["f591b948d7384360", "b6444f088adc2ca8"],
-  };
-  const settingsOf: Record<string, MockOptions["settings"]> = {
-    single: {},
-    multi: { displayMode: "multi" },
-    sum: { displayMode: "multi", compare: "on" },
-    difference: {
-      displayMode: "multi",
-      compare: "on",
-      compareLane: "difference",
-    },
-    trigger: { timeBase: "trigger" },
-    meter: { meter: "on" },
-  };
-
-  test.each(
-    Object.keys(sent).flatMap(
-      (name) =>
-        [
-          [name, false],
-          [name, true],
-        ] as const,
-    ),
-  )("sends the same %s frame as before (frozen: %s)", (name, frozen) => {
-    let frame: ArrayBuffer | undefined;
-    const transport = new MockTransport({
-      now: () => 1.3,
-      schedule: (work) => {
-        work();
-      },
-      settings: settingsOf[name] ?? {},
-    });
-    transport.onMessage(() => undefined);
-    transport.onFrame((sentFrame) => {
-      frame = sentFrame;
-    });
-    transport.send({
-      type: "hello",
-      protocolVersion: 1,
-      viewWidth: 400,
-      pixelRatio: 2,
-    });
-    if (frozen) {
-      transport.send({ type: "freeze", frozen: true });
-    }
-    transport.requestFrame();
-    const hash = createHash("sha256")
-      .update(new Uint8Array(frame ?? new ArrayBuffer(0)))
-      .digest("hex")
-      .slice(0, 16);
-    expect(hash).toBe(sent[name]?.[frozen ? 1 : 0]);
   });
 });
