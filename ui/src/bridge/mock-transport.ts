@@ -615,17 +615,15 @@ export class MockTransport implements Transport {
     return this.tracks.find((track) => track.own) ?? noTrack;
   }
 
-  // A view of this track's channels at `time`: the fixture's tone (viewSample), or in a scene this
-  // track's own, which is mono, so L, R and M are the track and S is silent.
-  private channelSample(
-    view: ChannelView,
-    time: number,
-    mono: boolean,
-  ): number {
+  // The views of this track's channels: the fixture's tone (viewSample), or in a scene this track's
+  // own, which is mono, so L, R and M are the track and S is silent. Chosen once a frame: the frame
+  // calls it for every sample.
+  private channelSampler(): typeof viewSample {
     if (this.scene === undefined) {
-      return viewSample(view, time, mono);
+      return viewSample;
     }
-    return view === ChannelView.side ? 0 : this.ownTrack().sample(time);
+    const own = this.ownTrack().sample;
+    return (view, time) => (view === ChannelView.side ? 0 : own(time));
   }
 
   // The tracks Multi shows, in the host's order: this one and the others ticked.
@@ -975,9 +973,9 @@ export class MockTransport implements Transport {
     const lanes: Float32Array[] = [];
     // The readouts measure what the engine's do, whatever the trigger source.
     const mono = this.inputChannels === 1;
+    const channelSample = this.channelSampler();
     const source = this.drawnChoice("readoutSource", multi);
-    let readoutSignal = (time: number) =>
-      this.channelSample(source, time, mono);
+    let readoutSignal = (time: number) => channelSample(source, time, mono);
     let comparison: FrameContent["comparison"];
     // The last lane as the settings ask: the shown tracks' sum, or this track minus the others,
     // each lined up with this one first while Align is on.
@@ -1064,7 +1062,7 @@ export class MockTransport implements Transport {
         if (names.includes(name)) {
           views.set(
             view,
-            points((time) => this.channelSample(view, time, mono)),
+            points((time) => channelSample(view, time, mono)),
           );
         }
       }
@@ -1085,10 +1083,10 @@ export class MockTransport implements Transport {
     let readoutSamples = 0;
     const leftOf = multi
       ? readoutSignal
-      : (time: number) => this.channelSample(ChannelView.left, time, mono);
+      : (time: number) => channelSample(ChannelView.left, time, mono);
     const rightOf = multi
       ? readoutSignal
-      : (time: number) => this.channelSample(ChannelView.right, time, mono);
+      : (time: number) => channelSample(ChannelView.right, time, mono);
     for (let sample = 0; sample < sampleCount; sample += readoutStride) {
       const value = readoutSignal(sampleTime(sample));
       sumOfSquares += value * value;
