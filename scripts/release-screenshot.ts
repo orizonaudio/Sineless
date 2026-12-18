@@ -20,11 +20,12 @@ export function defaultEditorHeight(header: string): number {
   return Number(height);
 }
 
-// Several tracks in Multi, Beats (the default time base), with the time cursors and their readout,
-// at the editor's default size, at twice its pixels as on a Retina display.
+// The song's mix in Multi (the Kick, the Bass, the Clap and the Closed Hat), Beats (the default time
+// base), with the time cursors and their readout, at the editor's default size, at twice its pixels
+// as on a Retina display.
 export function readmeShot(height: number): Shot {
   return {
-    settings: { displayMode: "multi" },
+    settings: { displayMode: "multi", scene: "mix" },
     press: ["time-cursors"],
     // Late in the second bar, so the sweep has drawn nearly the whole screen since the bar line.
     at: 3.9,
