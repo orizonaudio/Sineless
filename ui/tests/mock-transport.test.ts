@@ -1284,12 +1284,14 @@ describe("the song's scenes", () => {
   // The drums are hits, not tones, bands of noise or silence: each sounds at its hit, as loud as a
   // lane shows (the README picture's test asks the same), and falls well below that by halfway to
   // the next. The first hit and the spacing in beats: the Kick on every beat, the Clap and the
-  // Snare on 2 and 4, the Closed Hat on the off-beats.
+  // Snare on 2 and 4, the Closed Hat on the off-beats, the Open Hat on the last off-beat of the
+  // second and fourth bars.
   test.each([
     ["Kick", 0, 1],
     ["Clap", 1, 2],
     ["Snare", 1, 2],
     ["Closed Hat", 0.5, 1],
+    ["Open Hat", 7.5, 8],
   ] as const)(
     "the %s sounds at each hit and dies away before the next, all through the phrase",
     (name, first, spacing) => {
