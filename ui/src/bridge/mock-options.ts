@@ -1,6 +1,6 @@
 // The mock's starting state, read from the page's address, so that a page showing the editor in a
 // browser (the website's reference) can open it in the state it describes: each setting by its
-// protocol name, and the version About reports. The plugin's own page never reads it: there the
+// protocol name, the version About reports, and the song's scene it plays (mock-song.ts). The plugin's own page never reads it: there the
 // native channel exists and the mock is not made (browser-transport.ts).
 import type { SettingValue } from "../../../protocol/src/messages.ts";
 import {
@@ -9,6 +9,7 @@ import {
   settingOf,
 } from "../../../protocol/src/setting-values.ts";
 import type { SettingName } from "../../../protocol/src/settings.ts";
+import { isMockScene } from "./mock-song.ts";
 import type { MockOptions } from "./mock-transport.ts";
 
 // Decimal text only: Number() would also take "", " " (both 0) and "0x10".
@@ -29,9 +30,10 @@ function settingValue(name: SettingName, text: string): unknown {
   }
 }
 
-// The options for the mock from a query string such as "?displayMode=multi&version=1.2.3". A
-// setting the protocol does not name, or a value it would refuse, is left out, as the mock leaves
-// out an invalid setSetting; so is a version that is not x.y.z.
+// The options for the mock from a query string such as "?displayMode=multi&version=1.2.3&scene=mix".
+// A setting the protocol does not name, or a value it would refuse, is left out, as the mock leaves
+// out an invalid setSetting; so is a version that is not x.y.z, and a scene the song does not have
+// (the mock then plays its own test tracks).
 export function mockOptionsFromQuery(search: string): MockOptions {
   const query = new URLSearchParams(search);
   const settings: Partial<Record<SettingName, SettingValue>> = {};
@@ -45,8 +47,10 @@ export function mockOptionsFromQuery(search: string): MockOptions {
     }
   }
   const version = query.get("version");
+  const scene = query.get("scene");
   return {
     settings,
+    ...(scene !== null && isMockScene(scene) ? { scene } : {}),
     ...(version !== null && releaseVersion.test(version)
       ? { about: { version, contact: true } }
       : {}),

@@ -15,6 +15,9 @@ export interface Transport {
   requestFrame(): void;
   onMessage(handler: (message: ControlMessage) => void): void;
   onFrame(handler: (frame: ArrayBuffer) => void): void;
+  // The song's scene the mock plays (mock-song.ts), as the page's address chose it; none on the
+  // native channel, or when the address names none the mock has.
+  readonly scene?: string | undefined;
 }
 
 // What the native side provides: a channel to post to, an object on which it calls

@@ -314,6 +314,7 @@ async function startOn<Back extends Transport>(
   let waiting = false; // A request held back.
   let deliver: (message: ControlMessage) => void = () => undefined;
   const watched: Transport = {
+    scene: transport.scene,
     onMessage(handler) {
       deliver = handler;
       transport.onMessage((message) => {

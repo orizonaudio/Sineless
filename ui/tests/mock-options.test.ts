@@ -11,6 +11,7 @@ import {
 } from "../../protocol/src/setting-values.ts";
 import type { SettingName } from "../../protocol/src/settings.ts";
 import { mockOptionsFromQuery } from "../src/bridge/mock-options.ts";
+import { mockScenes } from "../src/bridge/mock-song.ts";
 
 // A value as an address writes it.
 function asText(value: SettingValue): string {
@@ -118,6 +119,29 @@ describe("mock options from the address", () => {
     }
     for (const version of ["1.2", "v1.2.3", "1.2.3-beta", ""]) {
       expect(mockOptionsFromQuery(`?version=${version}`).about).toBeUndefined();
+    }
+  });
+
+  test.each(Object.keys(mockScenes))(
+    "the song's %s scene starts as the address names it",
+    (scene) => {
+      expect(
+        mockOptionsFromQuery(`?scene=${scene}&displayMode=multi`),
+      ).toMatchObject({
+        scene,
+        settings: { displayMode: "multi" },
+      });
+    },
+  );
+
+  test("a scene the song does not have leaves the mock's own tracks", () => {
+    for (const search of [
+      "?scene=nope",
+      "?scene=",
+      "?scene=MIX",
+      "?scene=toString",
+    ]) {
+      expect(mockOptionsFromQuery(search).scene).toBeUndefined();
     }
   });
 });
