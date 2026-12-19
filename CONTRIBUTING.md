@@ -95,6 +95,7 @@ Open a **Release** issue from its template first: it lists every step below and 
 
    Run the full protocol there instead, in each host you can, before a release that changes what Sineless takes from hosts (the transport, tempo, track details, state, the editor's sizing) or its memory (the sweeps, capture buffers), after a tested host's major update, and at least once a quarter in Live on macOS and on Windows; on Windows, run the scripted REAPER test (`scripts/windows`) with it. Record the hosts and the test in the matrix in HOSTS.md.
 6. Publish the draft release.
+7. Check that [orizonaudio.com](https://orizonaudio.com/products/sineless/) shows the new version and its downloads. Publishing tells the website to rebuild (`.github/workflows/notify-website.yml`), which takes about half an hour; if the site still offers the previous version after that, the rebuild failed and the site needs building again.
 
 The packaging scripts also run locally, writing `build/release/Sineless-<version>-macOS.zip`, `build/release/Sineless-<version>-macOS.pkg`, `build\release\Sineless-<version>-Windows.zip` and `build\release\Sineless-<version>-Windows-Setup.exe` (with Inno Setup installed: `winget install JRSoftware.InnoSetup`).
 
