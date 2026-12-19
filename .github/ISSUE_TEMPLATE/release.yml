@@ -6,7 +6,8 @@ body:
   - type: markdown
     attributes:
       value: >-
-        One issue per release, opened when the version changes and closed once it is published.
+        One issue per release, opened when the version changes and closed once it is published
+        and the website shows it.
         The steps are in "Releasing" in
         [CONTRIBUTING.md](https://github.com/orizonaudio/Sineless/blob/main/CONTRIBUTING.md#releasing)
         and the smoke test and protocol in
@@ -66,3 +67,4 @@ body:
       options:
         - label: HOSTS.md records each host tested and which test ran.
         - label: The draft is published.
+        - label: orizonaudio.com shows the new version and its downloads.
