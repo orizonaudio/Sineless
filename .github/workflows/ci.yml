@@ -227,7 +227,7 @@ jobs:
       # starts with this one, so "linux" would also restore linux-tsan's. The shards build the
       # same, so one saves it.
       - if: env.RUN == 'true'
-        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           save: ${{ env.SAVE_CACHES == 'true' && matrix.shard == 1 }}
           key: linux-asan # Shared with the lint, which uses the same configuration.
@@ -285,7 +285,7 @@ jobs:
       - if: env.CODE == 'true'
         run: npm ci
       - if: env.CODE == 'true'
-        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           save: ${{ env.SAVE_CACHES }}
           # The lint uses the AddressSanitizer build's configuration, as the linux job does (it
@@ -310,7 +310,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           save: ${{ env.SAVE_CACHES }}
           key: fuzz
@@ -362,7 +362,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           save: ${{ env.SAVE_CACHES }}
           key: macos-main # Not "macos", which would also restore macos-glue's (see the linux job).
@@ -397,7 +397,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           save: ${{ env.SAVE_CACHES }}
           key: macos-glue
@@ -427,7 +427,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           save: ${{ env.SAVE_CACHES }}
           key: macos-unbranded
@@ -633,7 +633,7 @@ jobs:
           cache: npm
       - run: npm ci # The editor embeds the page, built with Vite.
       - run: sudo tools/mutation/install-mull.sh
-      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           save: ${{ env.SAVE_CACHES }}
           key: mutation-cpp
@@ -785,7 +785,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           save: ${{ env.SAVE_CACHES }}
           key: mutation-au
@@ -850,7 +850,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - if: steps.bench.outputs.present == 'true'
-        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           save: ${{ env.SAVE_CACHES }}
           key: engine-work
